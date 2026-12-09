@@ -1,0 +1,899 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const { randomBytes, scryptSync } = require('node:crypto');
+const {
+  createInitialState,
+  createServer: createServerWithOptions,
+  continueSimulation,
+  simulateReturn,
+  startPosition
+} = require('../server');
+
+const createServer = (options = {}) => createServerWithOptions({
+  ...options,
+  supabaseEnabled: false
+});
+
+test('serve o logótipo Amigos de Fé como PNG', async (context) => {
+  const server = createServer();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+    });
+  });
+
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/assets/amigos-de-fe.png`);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'image/png');
+  assert.deepEqual(
+    Buffer.from(await response.arrayBuffer()),
+    await fs.readFile(path.join(__dirname, '..', 'public', 'assets', 'amigos-de-fe.png'))
+  );
+});
+
+test('simula 5 créditos, posição automática e saldo final de 15 créditos', () => {
+  const state = createInitialState(new Date(2026, 0, 5, 12));
+  const first = startPosition(state, new Date(2026, 0, 5, 12));
+
+  const firstReturn = simulateReturn(state, first.id);
+  assert.equal(state.balance, 5);
+  assert.equal(first.status, 'completed');
+  assert.equal(firstReturn.recycledPosition.stage, 'recycled');
+  assert.equal(firstReturn.recycledPosition.status, 'active');
+
+  simulateReturn(state, firstReturn.recycledPosition.id);
+  assert.equal(state.balance, 15);
+  assert.equal(state.needsNextCycle, true);
+  assert.equal(state.positions[1].status, 'completed');
+
+  const next = continueSimulation(state, new Date(2026, 0, 5, 12));
+  assert.equal(next.stage, 'initial');
+  assert.equal(state.needsNextCycle, false);
+});
+
+test('exige a etapa pendente antes de iniciar outro ciclo', () => {
+  const state = createInitialState(new Date(2026, 0, 5, 12));
+  const first = startPosition(state, new Date(2026, 0, 5, 12));
+  const { recycledPosition } = simulateReturn(state, first.id);
+  simulateReturn(state, recycledPosition.id);
+
+  assert.throws(
+    () => startPosition(state, new Date(2026, 0, 5, 12)),
+    (error) => error.code === 'CYCLE_PENDING'
+  );
+  assert.equal(state.needsNextCycle, true);
+});
+
+test('cadastro, login e simulações são autenticados, persistidos e separados por conta', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'position-simulator-'));
+  const usersFile = path.join(directory, 'users.json');
+  const server = createServer({ usersFilePath: usersFile });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+    });
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+
+  const address = server.address();
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+  const unauthorized = await fetch(`${baseUrl}/api/state`);
+  assert.equal(unauthorized.status, 401);
+
+  const registration = await fetch(`${baseUrl}/api/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'Pessoa Um', email: 'UM@example.com', password: 'senha-segura-1' })
+  });
+  assert.equal(registration.status, 201);
+  const cookie = registration.headers.get('set-cookie').split(';', 1)[0];
+  const createdResponse = await fetch(`${baseUrl}/api/positions`, {
+    method: 'POST',
+    headers: { Cookie: cookie }
+  });
+  assert.equal(createdResponse.status, 201);
+
+  const secondRegistration = await fetch(`${baseUrl}/api/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'Pessoa Dois', email: 'dois@example.com', password: 'senha-segura-2' })
+  });
+  assert.equal(secondRegistration.status, 201);
+  const secondCookie = secondRegistration.headers.get('set-cookie').split(';', 1)[0];
+  const secondState = await fetch(`${baseUrl}/api/state`, { headers: { Cookie: secondCookie } });
+  assert.equal((await secondState.json()).positions.length, 0);
+
+  const logout = await fetch(`${baseUrl}/api/logout`, {
+    method: 'POST',
+    headers: { Cookie: secondCookie }
+  });
+  assert.equal(logout.status, 200);
+  const loggedOutState = await fetch(`${baseUrl}/api/state`, { headers: { Cookie: secondCookie } });
+  assert.equal(loggedOutState.status, 401);
+
+  const invalidLogin = await fetch(`${baseUrl}/api/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'um@example.com', password: 'senha-errada' })
+  });
+  assert.equal(invalidLogin.status, 401);
+  const login = await fetch(`${baseUrl}/api/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'um@example.com', password: 'senha-segura-1' })
+  });
+  assert.equal(login.status, 200);
+
+  const persisted = JSON.parse(await fs.readFile(usersFile, 'utf8'));
+  assert.equal(persisted.users['um@example.com'].state.positions.length, 1);
+  assert.notEqual(persisted.users['um@example.com'].passwordHash, 'senha-segura-1');
+});
+
+test('limita compras autenticadas a 15 posições por dia e valida de 1 a 5 por compra', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'position-simulator-'));
+  const usersFile = path.join(directory, 'users.json');
+  const server = createServer({ usersFilePath: usersFile });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+    });
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const registration = await fetch(`${baseUrl}/api/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'Pessoa', email: 'limite@example.com', password: 'senha-segura-123' })
+  });
+  const cookie = registration.headers.get('set-cookie').split(';', 1)[0];
+  const headers = { 'Content-Type': 'application/json', Cookie: cookie };
+
+  for (const [amount, positionValue, expectedCount] of [
+    [1, 5, 1],
+    [2, 10, 3],
+    [3, 5, 6],
+    [4, 10, 10],
+    [5, 5, 15]
+  ]) {
+    const purchase = await fetch(`${baseUrl}/api/positions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ amount, positionValue })
+    });
+    assert.equal(purchase.status, 201);
+    const state = await purchase.json();
+    assert.equal(state.dailyPositionCount, expectedCount);
+    assert.equal(state.positions.length, expectedCount);
+  }
+
+  const blockedPurchase = await fetch(`${baseUrl}/api/positions`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ amount: 1 })
+  });
+  assert.equal(blockedPurchase.status, 429);
+  const limitError = await blockedPurchase.json();
+  assert.equal(limitError.code, 'DAILY_POSITION_LIMIT');
+  assert.equal(limitError.error, 'O limite de posição diária acabou. Tente novamente amanhã.');
+
+  for (const amount of [0, 6, 2.5, '1']) {
+    const invalidPurchase = await fetch(`${baseUrl}/api/positions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ amount })
+    });
+    assert.equal(invalidPurchase.status, 400);
+  }
+  const invalidPlan = await fetch(`${baseUrl}/api/positions`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ amount: 1, positionValue: 7 })
+  });
+  assert.equal(invalidPlan.status, 400);
+
+  const finalState = await fetch(`${baseUrl}/api/state`, { headers });
+  const finalStateData = await finalState.json();
+  assert.equal(finalStateData.positions.length, 15);
+  assert.deepEqual(finalStateData.purchaseSummary, {
+    total: 15,
+    byValue: { 5: 9, 10: 6 }
+  });
+  const persisted = JSON.parse(await fs.readFile(usersFile, 'utf8'));
+  assert.equal(persisted.users['limite@example.com'].state.dailyPositionPurchases.length, 1);
+  assert.equal(persisted.users['limite@example.com'].state.positionPurchases.length, 5);
+
+  const reset = await fetch(`${baseUrl}/api/reset`, { method: 'POST', headers });
+  assert.equal(reset.status, 200);
+  assert.equal((await reset.json()).positions.length, 0);
+  const blockedAfterReset = await fetch(`${baseUrl}/api/positions`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ amount: 1 })
+  });
+  assert.equal(blockedAfterReset.status, 429);
+});
+
+test('valida dados do cadastro e rejeita e-mail duplicado', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'position-simulator-'));
+  const server = createServer({ usersFilePath: path.join(directory, 'users.json') });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+    });
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const invalid = await fetch(`${baseUrl}/api/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'A', email: 'invalido', password: 'curta' })
+  });
+  assert.equal(invalid.status, 400);
+
+  const registrationBody = JSON.stringify({
+    name: 'Pessoa',
+    email: 'pessoa@example.com',
+    password: 'senha-segura'
+  });
+  const first = await fetch(`${baseUrl}/api/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: registrationBody
+  });
+  assert.equal(first.status, 201);
+  const duplicate = await fetch(`${baseUrl}/api/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: registrationBody
+  });
+  assert.equal(duplicate.status, 409);
+});
+
+test('valida e persiste o telefone e mantém compatibilidade com cadastros sem o campo', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'position-simulator-'));
+  const usersFile = path.join(directory, 'users.json');
+  const server = createServer({ usersFilePath: usersFile });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+    });
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  async function register(email, phone, pixKeyType, pixKey) {
+    const body = { name: 'Pessoa', email, password: 'senha-segura-123' };
+    if (phone !== undefined) body.phone = phone;
+    if (pixKeyType !== undefined) {
+      body.pixKeyType = pixKeyType;
+      body.pixKey = pixKey;
+    }
+    return fetch(`${baseUrl}/api/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+  }
+
+  assert.equal((await register(
+    'telefone@example.com',
+    '+55 (11) 98765-4321',
+    'random',
+    'A1B2C3D4-E5F6-4789-A012-3456789ABCDE'
+  )).status, 201);
+  assert.equal((await register('telefone-invalido@example.com', '12345')).status, 400);
+  assert.equal((await register('legado@example.com')).status, 201);
+
+  const persisted = JSON.parse(await fs.readFile(usersFile, 'utf8'));
+  assert.equal(persisted.users['telefone@example.com'].phone, '+5511987654321');
+  assert.deepEqual(persisted.users['telefone@example.com'].pixKey, {
+    type: 'random',
+    value: 'a1b2c3d4-e5f6-4789-a012-3456789abcde'
+  });
+  assert.equal(persisted.users['legado@example.com'].phone, undefined);
+});
+
+test('mantém o Pix opcional e valida e persiste os três tipos de chave informados', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'position-simulator-'));
+  const usersFile = path.join(directory, 'users.json');
+  const server = createServer({ usersFilePath: usersFile, sendRecoveryEmail: null });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+    });
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  async function register(email, pixKeyType, pixKey) {
+    return fetch(`${baseUrl}/api/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Pessoa',
+        email,
+        password: 'senha-segura-123',
+        pixKeyType,
+        pixKey
+      })
+    });
+  }
+
+  assert.equal((await register('sem-pix@example.com', 'cpf', '')).status, 201);
+  assert.equal((await register('email-pix@example.com', 'email', 'CHAVE@EXAMPLE.COM')).status, 201);
+  assert.equal((await register('cpf-pix@example.com', 'cpf', '529.982.247-25')).status, 201);
+  assert.equal((await register('aleatoria-pix@example.com', 'random', 'A1B2C3D4-E5F6-4789-A012-3456789ABCDE')).status, 201);
+  assert.equal((await register('email-invalido@example.com', 'email', 'chave-invalida')).status, 400);
+  assert.equal((await register('cpf-invalido@example.com', 'cpf', '111.111.111-11')).status, 400);
+  assert.equal((await register('aleatoria-invalida@example.com', 'random', 'nao-e-uuid')).status, 400);
+  assert.equal((await register('sem-tipo@example.com', '', 'chave@example.com')).status, 400);
+
+  const persisted = JSON.parse(await fs.readFile(usersFile, 'utf8'));
+  assert.equal(persisted.users['sem-pix@example.com'].pixKey, undefined);
+  assert.deepEqual(persisted.users['email-pix@example.com'].pixKey, {
+    type: 'email',
+    value: 'chave@example.com'
+  });
+  assert.deepEqual(persisted.users['cpf-pix@example.com'].pixKey, {
+    type: 'cpf',
+    value: '52998224725'
+  });
+  assert.deepEqual(persisted.users['aleatoria-pix@example.com'].pixKey, {
+    type: 'random',
+    value: 'a1b2c3d4-e5f6-4789-a012-3456789abcde'
+  });
+});
+
+test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM após reiniciar', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'position-simulator-'));
+  const supabaseRows = new Map();
+  const legacySalt = randomBytes(16);
+  const legacyHash = scryptSync('senha-legada-segura', legacySalt, 64);
+  const localUsersFile = path.join(directory, 'first-users.json');
+  await fs.writeFile(localUsersFile, JSON.stringify({
+    users: {
+      'legacy-pix@example.com': {
+        name: 'Pessoa Migrada',
+        email: 'legacy-pix@example.com',
+        role: 'user',
+        passwordHash: `${legacySalt.toString('hex')}:${legacyHash.toString('hex')}`,
+        pixKey: { type: 'email', value: 'legada@example.com' },
+        state: createInitialState()
+      }
+    }
+  }));
+  const fetchImpl = async (input, options) => {
+    const url = new URL(input);
+    assert.equal(url.pathname, '/rest/v1/amigos_usuarios');
+    const headers = new Headers(options.headers);
+    assert.equal(headers.get('apikey'), 'test-secret-key');
+    assert.equal(headers.get('authorization'), 'Bearer test-secret-key');
+
+    if (options.method === 'GET') {
+      return new Response(JSON.stringify([...supabaseRows.values()]), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+    if (options.method === 'POST') {
+      for (const row of JSON.parse(options.body)) supabaseRows.set(row.email, row);
+      return new Response(null, { status: 201 });
+    }
+    throw new Error(`Unexpected Supabase method: ${options.method}`);
+  };
+  const servers = [];
+  context.after(async () => {
+    for (const server of servers) {
+      if (!server.listening) continue;
+      await new Promise((resolve, reject) => {
+        server.close((error) => error ? reject(error) : resolve());
+      });
+    }
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+
+  const serverOptions = {
+    supabaseUrl: 'https://test.supabase.co',
+    supabaseSecretKey: 'test-secret-key',
+    fetchImpl,
+    adminBootstrapPassword: 'Adm1n!234',
+    sendRecoveryEmail: null
+  };
+  const firstServer = createServerWithOptions({
+    ...serverOptions,
+    usersFilePath: localUsersFile
+  });
+  servers.push(firstServer);
+  await new Promise((resolve) => firstServer.listen(0, '127.0.0.1', resolve));
+  const firstUrl = `http://127.0.0.1:${firstServer.address().port}`;
+
+  const adminRegistration = await fetch(`${firstUrl}/api/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Administrador',
+      email: 'ericksanttos81@gmail.com',
+      password: 'Adm1n!234'
+    })
+  });
+  assert.equal(adminRegistration.status, 201);
+
+  const userRegistration = await fetch(`${firstUrl}/api/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Pessoa Pix',
+      email: 'pix@example.com',
+      password: 'senha-segura-123',
+      pixKeyType: 'email',
+      pixKey: 'chave@example.com'
+    })
+  });
+  assert.equal(userRegistration.status, 201);
+  assert.deepEqual(supabaseRows.get('legacy-pix@example.com').pix_key, {
+    type: 'email',
+    value: 'legada@example.com'
+  });
+  assert.deepEqual(supabaseRows.get('pix@example.com').pix_key, {
+    type: 'email',
+    value: 'chave@example.com'
+  });
+
+  await new Promise((resolve, reject) => {
+    firstServer.close((error) => error ? reject(error) : resolve());
+  });
+
+  const restartedServer = createServerWithOptions({
+    ...serverOptions,
+    usersFilePath: path.join(directory, 'restarted-users.json')
+  });
+  servers.push(restartedServer);
+  await new Promise((resolve) => restartedServer.listen(0, '127.0.0.1', resolve));
+  const restartedUrl = `http://127.0.0.1:${restartedServer.address().port}`;
+  const adminLogin = await fetch(`${restartedUrl}/api/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email: 'ERICKSANTTOS81@GMAIL.COM',
+      password: 'Adm1n!234'
+    })
+  });
+  assert.equal(adminLogin.status, 200);
+  const adminCookie = adminLogin.headers.get('set-cookie').split(';', 1)[0];
+  const overviewResponse = await fetch(`${restartedUrl}/api/admin/overview`, {
+    headers: { Cookie: adminCookie }
+  });
+  assert.equal(overviewResponse.status, 200);
+  const overview = await overviewResponse.json();
+  assert.deepEqual(overview.users.find((user) => user.email === 'pix@example.com').pixKey, {
+    type: 'email',
+    value: 'chave@example.com'
+  });
+  assert.deepEqual(overview.users.find((user) => user.email === 'legacy-pix@example.com').pixKey, {
+    type: 'email',
+    value: 'legada@example.com'
+  });
+});
+
+test('recupera a senha no modo demonstração e invalida o código após redefinir', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'position-simulator-'));
+  const usersFile = path.join(directory, 'users.json');
+  const server = createServer({ usersFilePath: usersFile, sendRecoveryEmail: null });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+    });
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const registration = await fetch(`${baseUrl}/api/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'Pessoa', email: 'pessoa@example.com', password: 'senha-antiga' })
+  });
+  const cookie = registration.headers.get('set-cookie').split(';', 1)[0];
+  const requestCode = await fetch(`${baseUrl}/api/forgot-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'PESSOA@example.com' })
+  });
+  const codeResult = await requestCode.json();
+  assert.equal(requestCode.status, 200);
+  assert.equal(codeResult.mode, 'demo');
+  assert.match(codeResult.demoCode, /^\d{8}$/);
+  const repeatedRequest = await fetch(`${baseUrl}/api/forgot-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'pessoa@example.com' })
+  });
+  assert.equal(repeatedRequest.status, 429);
+
+  const wrongCode = codeResult.demoCode === '00000000' ? '11111111' : '00000000';
+  const invalidAttempt = await fetch(`${baseUrl}/api/reset-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email: 'pessoa@example.com',
+      code: wrongCode,
+      password: 'senha-nova-segura'
+    })
+  });
+  assert.equal(invalidAttempt.status, 400);
+
+  const reset = await fetch(`${baseUrl}/api/reset-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email: 'pessoa@example.com',
+      code: codeResult.demoCode,
+      password: 'senha-nova-segura'
+    })
+  });
+  assert.equal(reset.status, 200);
+
+  const oldPasswordLogin = await fetch(`${baseUrl}/api/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'pessoa@example.com', password: 'senha-antiga' })
+  });
+  assert.equal(oldPasswordLogin.status, 401);
+  const newPasswordLogin = await fetch(`${baseUrl}/api/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'pessoa@example.com', password: 'senha-nova-segura' })
+  });
+  assert.equal(newPasswordLogin.status, 200);
+
+  const reusedCode = await fetch(`${baseUrl}/api/reset-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email: 'pessoa@example.com',
+      code: codeResult.demoCode,
+      password: 'outra-senha-segura'
+    })
+  });
+  assert.equal(reusedCode.status, 400);
+  const revokedSession = await fetch(`${baseUrl}/api/state`, { headers: { Cookie: cookie } });
+  assert.equal(revokedSession.status, 401);
+  const unknownAccount = await fetch(`${baseUrl}/api/forgot-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'inexistente@example.com' })
+  });
+  const unknownResult = await unknownAccount.json();
+  assert.equal(unknownAccount.status, 200);
+  assert.equal(unknownResult.demoCode, undefined);
+
+  await fetch(`${baseUrl}/api/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'Outra Pessoa', email: 'outra@example.com', password: 'senha-antiga' })
+  });
+  const secondRequest = await fetch(`${baseUrl}/api/forgot-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'outra@example.com' })
+  });
+  const secondCode = (await secondRequest.json()).demoCode;
+  const invalidCode = secondCode === '00000000' ? '11111111' : '00000000';
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const failedAttempt = await fetch(`${baseUrl}/api/reset-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'outra@example.com',
+        code: invalidCode,
+        password: 'senha-nova-segura'
+      })
+    });
+    assert.equal(failedAttempt.status, 400);
+  }
+  const lockedChallenge = await fetch(`${baseUrl}/api/reset-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email: 'outra@example.com',
+      code: secondCode,
+      password: 'senha-nova-segura'
+    })
+  });
+  assert.equal(lockedChallenge.status, 400);
+});
+
+test('envia código pelo serviço SMTP sem expô-lo na resposta', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'position-simulator-'));
+  const sentCodes = [];
+  const server = createServer({
+    usersFilePath: path.join(directory, 'users.json'),
+    sendRecoveryEmail: async (email, code) => sentCodes.push({ email, code })
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+    });
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  await fetch(`${baseUrl}/api/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'Pessoa', email: 'pessoa@example.com', password: 'senha-antiga' })
+  });
+  const response = await fetch(`${baseUrl}/api/forgot-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'pessoa@example.com' })
+  });
+  const result = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(result.sent, true);
+  assert.equal(result.demoCode, undefined);
+  assert.equal(sentCodes.length, 1);
+  assert.equal(sentCodes[0].email, 'pessoa@example.com');
+  assert.match(sentCodes[0].code, /^\d{8}$/);
+});
+
+test('configura o ADM pelo fluxo normal sem SMTP e restringe o painel', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'position-simulator-'));
+  const usersFile = path.join(directory, 'users.json');
+  const bootstrapPassword = 'Adm1n!234';
+  const server = createServer({
+    usersFilePath: usersFile,
+    adminBootstrapPassword: bootstrapPassword,
+    sendRecoveryEmail: null
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+    });
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const adminRegistration = await fetch(`${baseUrl}/api/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Erick',
+      email: 'ERICKSANTTOS81@GMAIL.COM',
+      password: bootstrapPassword
+    })
+  });
+  assert.equal(adminRegistration.status, 201);
+  const adminResult = await adminRegistration.json();
+  assert.equal(adminResult.user.role, 'admin');
+  const adminCookie = adminRegistration.headers.get('set-cookie').split(';', 1)[0];
+
+  const ordinaryRegistration = await fetch(`${baseUrl}/api/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Usuário Comum',
+      email: 'user@example.com',
+      password: bootstrapPassword
+    })
+  });
+  assert.equal(ordinaryRegistration.status, 201);
+  const ordinaryResult = await ordinaryRegistration.json();
+  assert.equal(ordinaryResult.user.role, 'user');
+  const ordinaryCookie = ordinaryRegistration.headers.get('set-cookie').split(';', 1)[0];
+
+  const forbiddenOverview = await fetch(`${baseUrl}/api/admin/overview`, {
+    headers: { Cookie: ordinaryCookie }
+  });
+  assert.equal(forbiddenOverview.status, 403);
+  const adminOverview = await fetch(`${baseUrl}/api/admin/overview`, {
+    headers: { Cookie: adminCookie }
+  });
+  assert.equal(adminOverview.status, 200);
+  const overview = await adminOverview.json();
+  assert.deepEqual(overview.paymentPlans.map((plan) => plan.unitValue), [5, 10]);
+  assert.equal(overview.users.length, 2);
+  assert.equal(overview.users.find((user) => user.email === 'user@example.com').role, 'user');
+  assert.equal(JSON.stringify(overview).includes('passwordHash'), false);
+
+  const removedSetupRoute = await fetch(`${baseUrl}/api/admin/setup-status`, {
+    headers: { Cookie: adminCookie }
+  });
+  assert.equal(removedSetupRoute.status, 404);
+});
+
+test('promove pelo login a conta existente do e-mail autorizado e preserva os dados', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'position-simulator-'));
+  const usersFile = path.join(directory, 'users.json');
+  const salt = randomBytes(16);
+  const oldPasswordHash = scryptSync('senha-admin-anterior', salt, 64);
+  const bootstrapPassword = 'Adm1n!234';
+  await fs.writeFile(usersFile, JSON.stringify({
+    users: {
+      'ERICKSANTTOS81@GMAIL.COM': {
+        name: 'Administrador existente',
+        email: 'ERICKSANTTOS81@GMAIL.COM',
+        role: 'user',
+        passwordHash: `${salt.toString('hex')}:${oldPasswordHash.toString('hex')}`,
+        phone: '+5511999999999',
+        pixKey: { type: 'email', value: 'pix@example.com' },
+        state: { ...createInitialState(), balance: 42 }
+      }
+    }
+  }));
+  const server = createServer({
+    usersFilePath: usersFile,
+    adminBootstrapPassword: bootstrapPassword,
+    sendRecoveryEmail: null
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+    });
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+
+  const login = await fetch(`http://127.0.0.1:${server.address().port}/api/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'Ericksanttos81@Gmail.com', password: bootstrapPassword })
+  });
+  assert.equal(login.status, 200);
+  assert.equal((await login.json()).user.role, 'admin');
+
+  const persisted = JSON.parse(await fs.readFile(usersFile, 'utf8'));
+  const promotedUser = persisted.users['ericksanttos81@gmail.com'];
+  assert.equal(promotedUser.role, 'admin');
+  assert.equal(promotedUser.adminAccessProvisioned, true);
+  assert.equal(promotedUser.phone, '+5511999999999');
+  assert.deepEqual(promotedUser.pixKey, { type: 'email', value: 'pix@example.com' });
+  assert.equal(promotedUser.state.balance, 42);
+  const savedPasswordHash = promotedUser.passwordHash;
+
+  const restartedServer = createServer({
+    usersFilePath: usersFile,
+    adminBootstrapPassword: bootstrapPassword,
+    sendRecoveryEmail: null
+  });
+  await new Promise((resolve) => restartedServer.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => {
+      restartedServer.close((error) => error ? reject(error) : resolve());
+    });
+  });
+  const restartedLogin = await fetch(`http://127.0.0.1:${restartedServer.address().port}/api/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'ERICKSANTTOS81@GMAIL.COM', password: bootstrapPassword })
+  });
+  assert.equal(restartedLogin.status, 200);
+  assert.equal((await restartedLogin.json()).user.role, 'admin');
+  const restartedData = JSON.parse(await fs.readFile(usersFile, 'utf8'));
+  assert.equal(restartedData.users['ericksanttos81@gmail.com'].passwordHash, savedPasswordHash);
+});
+
+test('sem senha inicial no servidor, o e-mail autorizado permanece usuário comum', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'position-simulator-'));
+  const server = createServer({
+    usersFilePath: path.join(directory, 'users.json'),
+    adminBootstrapPassword: '',
+    sendRecoveryEmail: null
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+    });
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/api/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Erick',
+      email: 'Ericksanttos81@Gmail.com',
+      password: 'senha-segura-1'
+    })
+  });
+  assert.equal(response.status, 201);
+  assert.equal((await response.json()).user.role, 'user');
+});
+
+test('promove a conta ADM já verificada ao iniciar, normalizando o e-mail', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'position-simulator-'));
+  const usersFile = path.join(directory, 'users.json');
+  const salt = randomBytes(16);
+  const password = 'senha-admin-existente';
+  const passwordHash = scryptSync(password, salt, 64);
+  await fs.writeFile(usersFile, JSON.stringify({
+    users: {
+      'ERICKSANTTOS81@GMAIL.COM': {
+        name: 'Administrador existente',
+        email: 'ERICKSANTTOS81@GMAIL.COM',
+        role: 'user',
+        adminEmailVerified: true,
+        passwordHash: `${salt.toString('hex')}:${passwordHash.toString('hex')}`,
+        state: createInitialState()
+      }
+    }
+  }));
+  const server = createServer({ usersFilePath: usersFile, sendRecoveryEmail: null });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+    });
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const login = await fetch(`${baseUrl}/api/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'Ericksanttos81@Gmail.com', password })
+  });
+  assert.equal(login.status, 200);
+  assert.equal((await login.json()).user.role, 'admin');
+  const cookie = login.headers.get('set-cookie').split(';', 1)[0];
+
+  const overview = await fetch(`${baseUrl}/api/admin/overview`, {
+    headers: { Cookie: cookie }
+  });
+  assert.equal(overview.status, 200);
+
+  const persisted = JSON.parse(await fs.readFile(usersFile, 'utf8'));
+  assert.equal(persisted.users['ericksanttos81@gmail.com'].role, 'admin');
+});
+
+test('não expõe códigos de recuperação da conta ADM quando SMTP não está configurado', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'position-simulator-'));
+  const usersFile = path.join(directory, 'users.json');
+  const salt = randomBytes(16);
+  const passwordHash = scryptSync('senha-admin-segura', salt, 64);
+  await fs.writeFile(usersFile, JSON.stringify({
+    users: {
+      'ericksanttos81@gmail.com': {
+        name: 'Administrador',
+        email: 'ericksanttos81@gmail.com',
+        role: 'admin',
+        adminEmailVerified: true,
+        passwordHash: `${salt.toString('hex')}:${passwordHash.toString('hex')}`,
+        state: createInitialState()
+      }
+    }
+  }));
+  const server = createServer({ usersFilePath: usersFile, sendRecoveryEmail: null });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+    });
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/api/forgot-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'ERICKSANTTOS81@GMAIL.COM' })
+  });
+  assert.equal(response.status, 503);
+  const result = await response.json();
+  assert.equal(result.demoCode, undefined);
+  assert.match(result.error, /SMTP/);
+});

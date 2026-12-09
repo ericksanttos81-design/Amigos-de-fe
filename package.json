@@ -1,0 +1,17 @@
+{
+  "name": "simulador-posicoes-educativo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Simulador educativo local com créditos fictícios, sem pagamentos ou saques reais.",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "dotenv": "^18.0.10",
+    "emailjs": "^6.0.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
