@@ -544,6 +544,9 @@
         <label class="field">E-mail
           <input name="email" type="email" autocomplete="email" maxlength="254" required>
         </label>
+        <label class="field">CPF
+          <input name="cpf" type="text" inputmode="numeric" autocomplete="off" maxlength="18" placeholder="000.000.000-00" required>
+        </label>
         <label class="field">Telefone
           <input name="phone" type="tel" autocomplete="tel" inputmode="tel" maxlength="20" placeholder="(11) 91234-5678" aria-describedby="phone-hint" required>
           <span id="phone-hint" class="field-hint">Informe DDD e número (10 ou 11 dígitos); pode incluir +55.</span>
@@ -1214,6 +1217,7 @@
           throw new Error('As senhas não coincidem.');
         }
         if (endpoint === '/api/register') {
+          values.cpf = values.cpf.replace(/[.\-\s]/g, '');
           values.phone = values.phone.trim();
           if (!isValidBrazilianPhone(values.phone)) {
             throw new Error('Informe um telefone brasileiro válido com DDD.');

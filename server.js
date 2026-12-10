@@ -245,7 +245,7 @@ function simulateReturn(state, id) {
 }
 
 function isValidCpf(value) {
-  const digits = value.replace(/\D/g, '');
+  const digits = normalizeCpf(value);
   if (!/^\d{11}$/.test(digits) || /^(\d)\1{10}$/.test(digits)) return false;
 
   const calculateDigit = (partial, initialWeight) => {
@@ -259,6 +259,15 @@ function isValidCpf(value) {
 
   return calculateDigit(digits.slice(0, 9), 10) === Number(digits[9]) &&
     calculateDigit(digits.slice(0, 10), 11) === Number(digits[10]);
+}
+
+function normalizeCpf(value) {
+  return typeof value === 'string' ? value.replace(/[.\-\s]/g, '') : '';
+}
+
+function getUserCpf(user) {
+  const cpf = user.cpf || (user.pixKey && user.pixKey.type === 'cpf' ? user.pixKey.value : '');
+  return normalizeCpf(cpf);
 }
 
 function isValidPixKey(type, value) {
@@ -337,7 +346,12 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
       ...(body ? { body: JSON.stringify(body) } : {})
     });
     if (!response.ok) {
-      throw new Error(`Supabase amigos_usuarios ${method} falhou (HTTP ${response.status}).`);
+      const responseBody = await response.text();
+      const error = new Error(`Supabase amigos_usuarios ${method} falhou (HTTP ${response.status}).`);
+      error.status = response.status;
+      error.isCpfConflict = response.status === 409 &&
+        responseBody.includes('amigos_usuarios_cpf_unique');
+      throw error;
     }
     if (response.status === 204) return null;
     const content = await response.text();
@@ -348,6 +362,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     const rows = Object.entries(store.users).map(([email, user]) => ({
       email: normalizeEmailAddress(user.email || email),
       name: typeof user.name === 'string' ? user.name : '',
+      cpf: normalizeCpf(user.cpf) || null,
       pix_key: user.pixKey || null,
       user_data: user
     }));
@@ -358,7 +373,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
   }
 
   async function load(filePath) {
-    const rows = await request('GET', '?select=email,name,pix_key,user_data');
+    const rows = await request('GET', '?select=email,name,cpf,pix_key,user_data');
     if (!Array.isArray(rows)) {
       throw new Error('Resposta inválida do Supabase amigos_usuarios.');
     }
@@ -371,6 +386,8 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
         }
         const user = { ...row.user_data, email };
         if (typeof row.name === 'string') user.name = row.name;
+        const cpf = normalizeCpf(row.cpf || user.cpf);
+        if (cpf) user.cpf = cpf;
         if (row.pix_key == null) delete user.pixKey;
         else user.pixKey = row.pix_key;
         users[email] = user;
@@ -504,6 +521,7 @@ function createServer(options = {}) {
     ? configuredAdminBootstrapPassword
     : '';
   const authenticatedSessions = new Map();
+  const registeringCpfs = new Set();
   const recoveryRequests = new Map();
   let adminRegistrationInProgress = false;
   const sendRecoveryEmail = Object.prototype.hasOwnProperty.call(options, 'sendRecoveryEmail')
@@ -545,6 +563,7 @@ function createServer(options = {}) {
         state: createInitialState()
       };
       if (!previousUser && profile.phone) user.phone = profile.phone;
+      if (!previousUser && profile.cpf) user.cpf = profile.cpf;
       if (!previousUser && profile.pixKey) user.pixKey = profile.pixKey;
       user.email = email;
       user.role = 'admin';
@@ -564,6 +583,9 @@ function createServer(options = {}) {
       } catch (error) {
         delete users.users[email];
         if (existingKey) users.users[existingKey] = previousUser;
+        if (error.isCpfConflict) {
+          throw new HttpError(409, 'Conta já existente', 'CPF_IN_USE');
+        }
         throw error;
       }
 
@@ -727,6 +749,7 @@ function createServer(options = {}) {
         const name = typeof body.name === 'string' ? body.name.trim() : '';
         const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
         const password = typeof body.password === 'string' ? body.password : '';
+        const cpf = normalizeCpf(body.cpf);
         const phone = typeof body.phone === 'string' ? body.phone.trim() : '';
         const pixKeyType = typeof body.pixKeyType === 'string' ? body.pixKeyType : '';
         const pixKey = typeof body.pixKey === 'string' ? body.pixKey.trim() : '';
@@ -736,6 +759,9 @@ function createServer(options = {}) {
         }
         if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
           throw new HttpError(400, 'Informe um e-mail válido.', 'INVALID_EMAIL');
+        }
+        if (!isValidCpf(cpf)) {
+          throw new HttpError(400, 'Informe um CPF válido, com ou sem pontuação.', 'INVALID_CPF');
         }
         if (password.length < 8 || password.length > 128) {
           throw new HttpError(400, 'A senha deve ter entre 8 e 128 caracteres.', 'INVALID_PASSWORD');
@@ -749,57 +775,78 @@ function createServer(options = {}) {
         if (users.users[email]) {
           throw new HttpError(409, 'Já existe uma conta com este e-mail.', 'EMAIL_IN_USE');
         }
-
         if (
-          email === ADMIN_EMAIL &&
-          !hasAuthorizedAdministrator(users) &&
-          matchesAdminBootstrapPassword(password, adminBootstrapPassword)
+          registeringCpfs.has(cpf) ||
+          Object.values(users.users).some((user) => getUserCpf(user) === cpf)
         ) {
-          const user = await provisionAdministrator(users, email, password, {
+          throw new HttpError(409, 'Conta já existente', 'CPF_IN_USE');
+        }
+
+        registeringCpfs.add(cpf);
+        try {
+          if (
+            email === ADMIN_EMAIL &&
+            !hasAuthorizedAdministrator(users) &&
+            matchesAdminBootstrapPassword(password, adminBootstrapPassword)
+          ) {
+            const user = await provisionAdministrator(users, email, password, {
+              name,
+              cpf,
+              phone: phone ? `+55${normalizeBrazilianPhone(phone)}` : '',
+              pixKey: pixKey ? {
+                type: pixKeyType,
+                value: normalizePixKey(pixKeyType, pixKey)
+              } : null
+            });
+            setSession(response, request, authenticatedSessions, email);
+            sendJson(response, 201, {
+              authenticated: true,
+              user: { name: user.name, email, role: 'admin' }
+            });
+            return;
+          }
+
+          const salt = randomBytes(16);
+          const derivedKey = await scryptAsync(password, salt, 64);
+          const user = {
             name,
-            phone: phone ? `+55${normalizeBrazilianPhone(phone)}` : '',
-            pixKey: pixKey ? {
+            email,
+            cpf,
+            role: 'user',
+            referralCode: createReferralCode(users),
+            referrals: [],
+            passwordHash: `${salt.toString('hex')}:${derivedKey.toString('hex')}`,
+            state: createInitialState()
+          };
+          if (phone) user.phone = `+55${normalizeBrazilianPhone(phone)}`;
+          if (pixKey) {
+            user.pixKey = {
               type: pixKeyType,
               value: normalizePixKey(pixKeyType, pixKey)
-            } : null
-          });
+            };
+          }
+          users.users[email] = user;
+          try {
+            await persistUsers(users);
+          } catch (error) {
+            delete users.users[email];
+            if (error.isCpfConflict) {
+              throw new HttpError(409, 'Conta já existente', 'CPF_IN_USE');
+            }
+            throw error;
+          }
           setSession(response, request, authenticatedSessions, email);
           sendJson(response, 201, {
             authenticated: true,
-            user: { name: user.name, email, role: 'admin' }
+            user: {
+              name,
+              email,
+              role: isAuthorizedAdministrator(user, email) ? 'admin' : 'user'
+            }
           });
-          return;
+        } finally {
+          registeringCpfs.delete(cpf);
         }
-
-        const salt = randomBytes(16);
-        const derivedKey = await scryptAsync(password, salt, 64);
-        const user = {
-          name,
-          email,
-          role: 'user',
-          referralCode: createReferralCode(users),
-          referrals: [],
-          passwordHash: `${salt.toString('hex')}:${derivedKey.toString('hex')}`,
-          state: createInitialState()
-        };
-        if (phone) user.phone = `+55${normalizeBrazilianPhone(phone)}`;
-        if (pixKey) {
-          user.pixKey = {
-            type: pixKeyType,
-            value: normalizePixKey(pixKeyType, pixKey)
-          };
-        }
-        users.users[email] = user;
-        await persistUsers(users);
-        setSession(response, request, authenticatedSessions, email);
-        sendJson(response, 201, {
-          authenticated: true,
-          user: {
-            name,
-            email,
-            role: isAuthorizedAdministrator(user, email) ? 'admin' : 'user'
-          }
-        });
         return;
       }
 

@@ -17,6 +17,21 @@ const createServer = (options = {}) => createServerWithOptions({
   supabaseEnabled: false
 });
 
+function cpfForTest(seed) {
+  const base = String(seed).padStart(9, '0').slice(-9);
+  const calculateDigit = (partial, initialWeight) => {
+    const sum = [...partial].reduce(
+      (total, digit, index) => total + Number(digit) * (initialWeight - index),
+      0
+    );
+    const digit = (sum * 10) % 11;
+    return digit === 10 ? 0 : digit;
+  };
+  const firstDigit = calculateDigit(base, 10);
+  const secondDigit = calculateDigit(`${base}${firstDigit}`, 11);
+  return `${base}${firstDigit}${secondDigit}`;
+}
+
 test('serve o logótipo Amigos de Fé como PNG', async (context) => {
   const server = createServer();
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -88,7 +103,7 @@ test('cadastro, login e simulações são autenticados, persistidos e separados 
   const registration = await fetch(`${baseUrl}/api/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: 'Pessoa Um', email: 'UM@example.com', password: 'senha-segura-1' })
+    body: JSON.stringify({ name: 'Pessoa Um', email: 'UM@example.com', cpf: cpfForTest(1), password: 'senha-segura-1' })
   });
   assert.equal(registration.status, 201);
   const cookie = registration.headers.get('set-cookie').split(';', 1)[0];
@@ -101,7 +116,7 @@ test('cadastro, login e simulações são autenticados, persistidos e separados 
   const secondRegistration = await fetch(`${baseUrl}/api/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: 'Pessoa Dois', email: 'dois@example.com', password: 'senha-segura-2' })
+    body: JSON.stringify({ name: 'Pessoa Dois', email: 'dois@example.com', cpf: cpfForTest(2), password: 'senha-segura-2' })
   });
   assert.equal(secondRegistration.status, 201);
   const secondCookie = secondRegistration.headers.get('set-cookie').split(';', 1)[0];
@@ -150,7 +165,7 @@ test('limita compras autenticadas a 15 posições por dia e valida de 1 a 5 por 
   const registration = await fetch(`${baseUrl}/api/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: 'Pessoa', email: 'limite@example.com', password: 'senha-segura-123' })
+    body: JSON.stringify({ name: 'Pessoa', email: 'limite@example.com', cpf: cpfForTest(3), password: 'senha-segura-123' })
   });
   const cookie = registration.headers.get('set-cookie').split(';', 1)[0];
   const headers = { 'Content-Type': 'application/json', Cookie: cookie };
@@ -238,10 +253,32 @@ test('valida dados do cadastro e rejeita e-mail duplicado', async (context) => {
     body: JSON.stringify({ name: 'A', email: 'invalido', password: 'curta' })
   });
   assert.equal(invalid.status, 400);
+  const missingCpf = await fetch(`${baseUrl}/api/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Pessoa',
+      email: 'sem-cpf@example.com',
+      password: 'senha-segura'
+    })
+  });
+  assert.equal(missingCpf.status, 400);
+  const invalidCpf = await fetch(`${baseUrl}/api/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Pessoa',
+      email: 'cpf-invalido@example.com',
+      cpf: 'x529.982.247-25',
+      password: 'senha-segura'
+    })
+  });
+  assert.equal(invalidCpf.status, 400);
 
   const registrationBody = JSON.stringify({
     name: 'Pessoa',
     email: 'pessoa@example.com',
+    cpf: '529.982.247-25',
     password: 'senha-segura'
   });
   const first = await fetch(`${baseUrl}/api/register`, {
@@ -256,6 +293,59 @@ test('valida dados do cadastro e rejeita e-mail duplicado', async (context) => {
     body: registrationBody
   });
   assert.equal(duplicate.status, 409);
+
+  const duplicateCpf = await fetch(`${baseUrl}/api/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Outra Pessoa',
+      email: 'outra-pessoa@example.com',
+      cpf: '529 982 247 25',
+      password: 'senha-segura'
+    })
+  });
+  assert.equal(duplicateCpf.status, 409);
+  assert.equal((await duplicateCpf.json()).error, 'Conta já existente');
+  const persisted = JSON.parse(await fs.readFile(path.join(directory, 'users.json'), 'utf8'));
+  assert.equal(persisted.users['pessoa@example.com'].cpf, '52998224725');
+  assert.equal(persisted.users['outra-pessoa@example.com'], undefined);
+});
+
+test('impede reutilizar CPF armazenado como chave Pix em contas legadas', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'position-simulator-'));
+  const usersFile = path.join(directory, 'users.json');
+  await fs.writeFile(usersFile, JSON.stringify({
+    users: {
+      'legada@example.com': {
+        name: 'Pessoa Legada',
+        email: 'legada@example.com',
+        pixKey: { type: 'cpf', value: '529.982.247-25' }
+      }
+    }
+  }));
+  const server = createServer({ usersFilePath: usersFile });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+    });
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/api/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Outra Pessoa',
+      email: 'outra@example.com',
+      cpf: '52998224725',
+      password: 'senha-segura'
+    })
+  });
+  assert.equal(response.status, 409);
+  assert.equal((await response.json()).error, 'Conta já existente');
+  const persisted = JSON.parse(await fs.readFile(usersFile, 'utf8'));
+  assert.equal(persisted.users['outra@example.com'], undefined);
 });
 
 test('valida e persiste o telefone e mantém compatibilidade com cadastros sem o campo', async (context) => {
@@ -271,8 +361,9 @@ test('valida e persiste o telefone e mantém compatibilidade com cadastros sem o
   });
 
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  let cpfSeed = 10;
   async function register(email, phone, pixKeyType, pixKey) {
-    const body = { name: 'Pessoa', email, password: 'senha-segura-123' };
+    const body = { name: 'Pessoa', email, cpf: cpfForTest(cpfSeed++), password: 'senha-segura-123' };
     if (phone !== undefined) body.phone = phone;
     if (pixKeyType !== undefined) {
       body.pixKeyType = pixKeyType;
@@ -316,6 +407,7 @@ test('mantém o Pix opcional e valida e persiste os três tipos de chave informa
   });
 
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  let cpfSeed = 20;
   async function register(email, pixKeyType, pixKey) {
     return fetch(`${baseUrl}/api/register`, {
       method: 'POST',
@@ -323,6 +415,7 @@ test('mantém o Pix opcional e valida e persiste os três tipos de chave informa
       body: JSON.stringify({
         name: 'Pessoa',
         email,
+        cpf: cpfForTest(cpfSeed++),
         password: 'senha-segura-123',
         pixKeyType,
         pixKey
@@ -387,7 +480,16 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
       });
     }
     if (options.method === 'POST') {
-      for (const row of JSON.parse(options.body)) supabaseRows.set(row.email, row);
+      const rows = JSON.parse(options.body);
+      const duplicateCpf = rows.some((row) => row.cpf && [...supabaseRows.values()].some(
+        (existing) => existing.email !== row.email && existing.cpf === row.cpf
+      ));
+      if (duplicateCpf) {
+        return new Response(JSON.stringify({
+          message: 'duplicate key value violates unique constraint "amigos_usuarios_cpf_unique"'
+        }), { status: 409 });
+      }
+      for (const row of rows) supabaseRows.set(row.email, row);
       return new Response(null, { status: 201 });
     }
     throw new Error(`Unexpected Supabase method: ${options.method}`);
@@ -424,6 +526,7 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
     body: JSON.stringify({
       name: 'Administrador',
       email: 'ericksanttos81@gmail.com',
+      cpf: cpfForTest(30),
       password: 'Adm1n!234'
     })
   });
@@ -435,6 +538,7 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
     body: JSON.stringify({
       name: 'Pessoa Pix',
       email: 'pix@example.com',
+      cpf: cpfForTest(31),
       password: 'senha-segura-123',
       pixKeyType: 'email',
       pixKey: 'chave@example.com'
@@ -449,6 +553,29 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
     type: 'email',
     value: 'chave@example.com'
   });
+  assert.equal(supabaseRows.get('pix@example.com').cpf, cpfForTest(31));
+  assert.equal(supabaseRows.get('pix@example.com').user_data.cpf, cpfForTest(31));
+
+  supabaseRows.set('external@example.com', {
+    email: 'external@example.com',
+    name: 'Conta externa',
+    cpf: cpfForTest(38),
+    pix_key: null,
+    user_data: { email: 'external@example.com', cpf: cpfForTest(38) }
+  });
+  const duplicateCpfResponse = await fetch(`${firstUrl}/api/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Outra pessoa',
+      email: 'duplicate@example.com',
+      cpf: cpfForTest(38),
+      password: 'senha-segura-123'
+    })
+  });
+  assert.equal(duplicateCpfResponse.status, 409);
+  assert.equal((await duplicateCpfResponse.json()).error, 'Conta já existente');
+  assert.equal(supabaseRows.has('duplicate@example.com'), false);
 
   await new Promise((resolve, reject) => {
     firstServer.close((error) => error ? reject(error) : resolve());
@@ -502,7 +629,7 @@ test('recupera a senha no modo demonstração e invalida o código após redefin
   const registration = await fetch(`${baseUrl}/api/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: 'Pessoa', email: 'pessoa@example.com', password: 'senha-antiga' })
+    body: JSON.stringify({ name: 'Pessoa', email: 'pessoa@example.com', cpf: cpfForTest(32), password: 'senha-antiga' })
   });
   const cookie = registration.headers.get('set-cookie').split(';', 1)[0];
   const requestCode = await fetch(`${baseUrl}/api/forgot-password`, {
@@ -581,7 +708,7 @@ test('recupera a senha no modo demonstração e invalida o código após redefin
   await fetch(`${baseUrl}/api/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: 'Outra Pessoa', email: 'outra@example.com', password: 'senha-antiga' })
+    body: JSON.stringify({ name: 'Outra Pessoa', email: 'outra@example.com', cpf: cpfForTest(36), password: 'senha-antiga' })
   });
   const secondRequest = await fetch(`${baseUrl}/api/forgot-password`, {
     method: 'POST',
@@ -633,7 +760,7 @@ test('envia código pelo serviço SMTP sem expô-lo na resposta', async (context
   await fetch(`${baseUrl}/api/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: 'Pessoa', email: 'pessoa@example.com', password: 'senha-antiga' })
+    body: JSON.stringify({ name: 'Pessoa', email: 'pessoa@example.com', cpf: cpfForTest(37), password: 'senha-antiga' })
   });
   const response = await fetch(`${baseUrl}/api/forgot-password`, {
     method: 'POST',
@@ -674,6 +801,7 @@ test('configura o ADM pelo fluxo normal sem SMTP e restringe o painel', async (c
     body: JSON.stringify({
       name: 'Erick',
       email: 'ERICKSANTTOS81@GMAIL.COM',
+      cpf: cpfForTest(33),
       password: bootstrapPassword
     })
   });
@@ -688,6 +816,7 @@ test('configura o ADM pelo fluxo normal sem SMTP e restringe o painel', async (c
     body: JSON.stringify({
       name: 'Usuário Comum',
       email: 'user@example.com',
+      cpf: cpfForTest(34),
       password: bootstrapPassword
     })
   });
@@ -808,6 +937,7 @@ test('sem senha inicial no servidor, o e-mail autorizado permanece usuário comu
     body: JSON.stringify({
       name: 'Erick',
       email: 'Ericksanttos81@Gmail.com',
+      cpf: cpfForTest(35),
       password: 'senha-segura-1'
     })
   });
