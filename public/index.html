@@ -112,16 +112,20 @@
     .menu-container { position: relative; }
     .main-menu { margin: 10px 0 18px; }
     .menu-button {
-      display: grid;
-      place-items: center;
-      width: 40px;
-      min-height: 40px;
-      padding: 9px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 2px;
+      width: 56px;
+      min-height: 56px;
+      padding: 8px 10px;
       background: linear-gradient(145deg, #2864df, #123f9e);
       color: #fff;
       border: 1px solid var(--gold);
       box-shadow: 0 4px 12px rgb(13 53 130 / 22%);
     }
+    .menu-label { font-size: .75rem; line-height: 1; }
     .menu-bars {
       display: grid;
       gap: 4px;
@@ -494,6 +498,7 @@
   <main>
     <div id="menu-container" class="menu-container main-menu" hidden>
       <button id="menu-button" class="menu-button" type="button" aria-label="Abrir menu" aria-haspopup="menu" aria-expanded="false" aria-controls="menu-dropdown">
+        <span class="menu-label">Menu</span>
         <span class="menu-bars" aria-hidden="true"><span></span><span></span><span></span></span>
       </button>
       <div id="menu-dropdown" class="menu-dropdown" role="menu" hidden>
