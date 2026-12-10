@@ -7,7 +7,7 @@ require('dotenv').config({ path: path.join(__dirname, '.env') });
 const { SMTPClient } = require('emailjs');
 
 const PORT = Number(process.env.PORT || 3000);
-const HOST = process.env.HOST || '127.0.0.1';
+const HOST = '0.0.0.0';
 const USERS_FILE = process.env.USERS_FILE || path.join(__dirname, 'users.json');
 const ADMIN_EMAIL = 'ericksanttos81@gmail.com';
 const ENTRY_CREDITS = 5;
