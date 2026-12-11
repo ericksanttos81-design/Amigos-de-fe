@@ -313,21 +313,25 @@
     .position-purchase-button { width: 100%; margin-top: 14px; }
     .position-payment-screen[hidden] { display: none; }
     .position-payment-screen { width: min(100%, 760px); margin: auto; }
-    .position-payment-screen .position-quantity-title { font-size: clamp(1.3rem, 4.5vw, 1.8rem); }
-    .position-payment-summary { margin: 0 0 4px; color: var(--muted); line-height: 1.5; }
-    .position-payment-total { margin: 0 0 20px; color: var(--navy); font-size: clamp(1.6rem, 5.5vw, 2.2rem); font-weight: 760; }
+    .position-payment-screen .position-quantity-title { margin-bottom: 6px; font-size: clamp(1.3rem, 4.5vw, 1.8rem); }
+    .position-payment-summary { margin: 0 0 2px; color: var(--muted); line-height: 1.5; }
+    .position-payment-total { margin: 0 0 12px; color: var(--navy); font-size: clamp(1.6rem, 5.5vw, 2.2rem); font-weight: 760; }
     .position-payment-notice { margin: 0 0 18px; border: 1px solid #e7c86d; border-radius: 10px; background: #fff8e6; color: #59440d; padding: 12px 14px; line-height: 1.5; }
-    .position-payment-content { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
-    .position-payment-card { min-width: 0; padding: 16px; border: 1px solid var(--border); border-radius: 12px; background: #fff; }
-    .position-payment-card h3 { margin: 0 0 12px; color: var(--navy); font-size: 1.05rem; }
+    .position-payment-content { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .position-payment-card { min-width: 0; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: #fff; }
+    .position-payment-card h3 { margin: 0 0 8px; color: var(--navy); font-size: 1.05rem; }
     .pix-qr-area { display: grid; place-items: center; min-height: 240px; padding: 16px; border: 1px dashed #9bb7ef; border-radius: 10px; background: #f7faff; text-align: center; }
+    .position-payment-screen .pix-qr-area { min-height: 180px; padding: 10px; }
     .pix-qr-image { display: block; width: min(100%, 240px); height: auto; image-rendering: pixelated; }
+    .position-payment-screen .pix-qr-image { width: min(100%, 200px); }
     .pix-qr-image[hidden] { display: none; }
     .pix-qr-placeholder { margin: 0; color: var(--muted); line-height: 1.5; }
     .pix-copy-code { display: block; width: 100%; min-height: 150px; margin-bottom: 10px; padding: 10px; border: 1px solid #cbd9ef; border-radius: 9px; color: var(--ink); background: #fff; font: .85rem/1.45 ui-monospace, SFMono-Regular, Consolas, monospace; resize: vertical; }
+    .position-payment-screen .pix-copy-code { min-height: 100px; margin-bottom: 8px; padding: 8px; }
     .pix-copy-status { min-height: 22px; margin: 10px 0 0; color: var(--muted); font-size: .88rem; line-height: 1.45; }
     .pix-copy-status:empty { min-height: 0; margin: 0; }
     .position-confirm-button { width: 100%; margin-top: 14px; }
+    .position-payment-screen .position-confirm-button { margin-top: 8px; }
     .position-confirmation-status { min-height: 22px; margin: 10px 0 0; color: var(--muted); line-height: 1.45; }
     .position-confirmation-status:empty { min-height: 0; margin: 0; }
     .position-confirmation-status[data-status="success"] { color: #176b3a; }
