@@ -485,7 +485,7 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
     }
     if (options.method === 'POST') {
       const rows = JSON.parse(options.body);
-      if (table === 'amigos_configuracoes') {
+      if (['amigos_pix_config', 'amigos_configuracoes'].includes(table)) {
         for (const row of rows) supabaseSettingsRows.set(row.setting_name, row);
         return new Response(null, { status: 201 });
       }
@@ -662,6 +662,180 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
     amount: 25,
     ...paymentPlans[25]
   });
+});
+
+test('login e cadastro usam CPF em user_data se colunas opcionais e configuração Pix estiverem indisponíveis', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'position-simulator-'));
+  const usersFile = path.join(directory, 'users.json');
+  const supabaseRows = new Map();
+  const fetchImpl = async (input, options) => {
+    const url = new URL(input);
+    const table = url.pathname.split('/').pop();
+    if (table === 'amigos_usuarios' && options.method === 'GET') {
+      const selectedColumns = url.searchParams.get('select') || '';
+      const missingColumn = ['cpf', 'pix_key'].find((column) => selectedColumns.split(',').includes(column));
+      if (missingColumn) {
+        return new Response(JSON.stringify({
+          code: 'PGRST204',
+          message: `Could not find the '${missingColumn}' column of 'amigos_usuarios' in the schema cache`
+        }), { status: 400 });
+      }
+      return new Response(JSON.stringify([...supabaseRows.values()]), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+    if (table === 'amigos_usuarios' && options.method === 'POST') {
+      const rows = JSON.parse(options.body);
+      const missingColumn = rows.some((row) => Object.prototype.hasOwnProperty.call(row, 'cpf'))
+        ? 'cpf'
+        : rows.some((row) => Object.prototype.hasOwnProperty.call(row, 'pix_key'))
+          ? 'pix_key'
+          : '';
+      if (missingColumn) {
+        return new Response(JSON.stringify({
+          code: 'PGRST204',
+          message: `Could not find the '${missingColumn}' column of 'amigos_usuarios' in the schema cache`
+        }), { status: 400 });
+      }
+      for (const row of rows) supabaseRows.set(row.email, row);
+      return new Response(null, { status: 201 });
+    }
+    if (['amigos_pix_config', 'amigos_configuracoes'].includes(table) && options.method === 'GET') {
+      return new Response(JSON.stringify({ message: 'temporarily unavailable' }), { status: 503 });
+    }
+    throw new Error(`Unexpected Supabase request: ${options.method} ${table}`);
+  };
+  const servers = [];
+  context.after(async () => {
+    for (const server of servers) {
+      if (!server.listening) continue;
+      await new Promise((resolve, reject) => {
+        server.close((error) => error ? reject(error) : resolve());
+      });
+    }
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+
+  const serverOptions = {
+    usersFilePath: usersFile,
+    supabaseUrl: 'https://test.supabase.co',
+    supabaseSecretKey: 'test-secret-key',
+    fetchImpl,
+    sendRecoveryEmail: null
+  };
+  const server = createServerWithOptions(serverOptions);
+  servers.push(server);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const registration = await fetch(`${baseUrl}/api/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Pessoa Supabase',
+      email: 'supabase-user@example.com',
+      cpf: cpfForTest(39),
+      password: 'senha-segura-123'
+    })
+  });
+  assert.equal(registration.status, 201);
+  assert.equal(supabaseRows.get('supabase-user@example.com').user_data.cpf, cpfForTest(39));
+  assert.equal(Object.prototype.hasOwnProperty.call(supabaseRows.get('supabase-user@example.com'), 'cpf'), false);
+
+  const duplicateCpf = await fetch(`${baseUrl}/api/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Outra Pessoa',
+      email: 'supabase-duplicate@example.com',
+      cpf: cpfForTest(39),
+      password: 'senha-segura-123'
+    })
+  });
+  assert.equal(duplicateCpf.status, 409);
+  assert.equal((await duplicateCpf.json()).error, 'Conta já existente');
+
+  const planResponse = await fetch(`${baseUrl}/api/payment-plans/25`, {
+    headers: { Cookie: registration.headers.get('set-cookie').split(';', 1)[0] }
+  });
+  assert.equal(planResponse.status, 200);
+  assert.deepEqual((await planResponse.json()).paymentPlan, {
+    amount: 25,
+    qrCodeSrc: '',
+    copyPasteCode: ''
+  });
+
+  await new Promise((resolve, reject) => {
+    server.close((error) => error ? reject(error) : resolve());
+  });
+  const restartedServer = createServerWithOptions({
+    ...serverOptions,
+    usersFilePath: path.join(directory, 'restarted-users.json')
+  });
+  servers.push(restartedServer);
+  await new Promise((resolve) => restartedServer.listen(0, '127.0.0.1', resolve));
+  const restartedUrl = `http://127.0.0.1:${restartedServer.address().port}`;
+  const login = await fetch(`${restartedUrl}/api/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email: 'supabase-user@example.com',
+      password: 'senha-segura-123'
+    })
+  });
+  assert.equal(login.status, 200);
+  const duplicateAfterRestart = await fetch(`${restartedUrl}/api/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Outra Pessoa',
+      email: 'supabase-duplicate-after-restart@example.com',
+      cpf: cpfForTest(39),
+      password: 'senha-segura-123'
+    })
+  });
+  assert.equal(duplicateAfterRestart.status, 409);
+  assert.equal((await duplicateAfterRestart.json()).error, 'Conta já existente');
+});
+
+test('login e cadastro retornam erro específico se o armazenamento de usuários estiver indisponível', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'position-simulator-'));
+  const server = createServerWithOptions({
+    usersFilePath: path.join(directory, 'users.json'),
+    supabaseUrl: 'https://test.supabase.co',
+    supabaseSecretKey: 'test-secret-key',
+    fetchImpl: async () => new Response(JSON.stringify({ message: 'temporarily unavailable' }), { status: 503 }),
+    sendRecoveryEmail: null
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+    });
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  for (const [pathname, body] of [
+    ['/api/login', { email: 'existing@example.com', password: 'senha-segura-123' }],
+    ['/api/register', {
+      name: 'Pessoa',
+      email: 'new@example.com',
+      cpf: cpfForTest(40),
+      password: 'senha-segura-123'
+    }]
+  ]) {
+    const response = await fetch(`${baseUrl}${pathname}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    assert.equal(response.status, 503);
+    const result = await response.json();
+    assert.equal(result.code, 'USER_STORE_UNAVAILABLE');
+    assert.match(result.error, /carregar as contas do armazenamento configurado/);
+    assert.notEqual(result.error, 'Erro interno ao processar a simulação.');
+  }
 });
 
 test('recupera a senha no modo demonstração e invalida o código após redefinir', async (context) => {

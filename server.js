@@ -13,6 +13,7 @@ const ADMIN_EMAIL = 'ericksanttos81@gmail.com';
 const ENTRY_CREDITS = 5;
 const RETURN_CREDITS = 10;
 const PAYMENT_PLAN_AMOUNTS = [5, 10, 15, 20, 25];
+const PAYMENT_PLAN_TABLES = ['amigos_pix_config', 'amigos_configuracoes'];
 const MAX_QR_CODE_SOURCE_LENGTH = 8192;
 const MAX_PIX_COPY_PASTE_LENGTH = 2048;
 const scryptAsync = promisify(scrypt);
@@ -73,7 +74,27 @@ function validatePaymentPlans(value) {
 }
 
 function normalizeStoredPaymentPlans(value) {
-  return value == null ? createDefaultPaymentPlans() : validatePaymentPlans(value);
+  const storedPlans = value && typeof value === 'object' && !Array.isArray(value)
+    ? value.paymentPlans || value.payment_plans || value
+    : {};
+  const paymentPlans = createDefaultPaymentPlans();
+  for (const amount of PAYMENT_PLAN_AMOUNTS) {
+    const plan = storedPlans[String(amount)];
+    if (!plan || typeof plan !== 'object' || Array.isArray(plan)) continue;
+    const qrCodeSrc = typeof plan.qrCodeSrc === 'string' ? plan.qrCodeSrc.trim() : '';
+    const copyPasteCode = typeof plan.copyPasteCode === 'string' ? plan.copyPasteCode.trim() : '';
+    paymentPlans[amount] = {
+      qrCodeSrc: isValidQrCodeSource(qrCodeSrc) ? qrCodeSrc : '',
+      copyPasteCode: copyPasteCode.length <= MAX_PIX_COPY_PASTE_LENGTH ? copyPasteCode : ''
+    };
+  }
+  return paymentPlans;
+}
+
+function hasConfiguredPaymentPlans(paymentPlans) {
+  return PAYMENT_PLAN_AMOUNTS.some((amount) =>
+    paymentPlans[amount].qrCodeSrc || paymentPlans[amount].copyPasteCode
+  );
 }
 
 function createInitialState() {
@@ -385,6 +406,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     apikey: secretKey,
     Authorization: `Bearer ${secretKey}`
   };
+  let paymentPlanStorageTable = PAYMENT_PLAN_TABLES[0];
 
   async function request(table, method, query, body, prefer) {
     const response = await fetchImpl(`${restEndpoint}/${table}${query}`, {
@@ -400,6 +422,16 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
       const responseBody = await response.text();
       const error = new Error(`Supabase ${table} ${method} falhou (HTTP ${response.status}).`);
       error.status = response.status;
+      error.responseBody = responseBody;
+      try {
+        error.code = JSON.parse(responseBody).code;
+      } catch {
+        error.code = '';
+      }
+      error.isMissingColumn = /column .* does not exist|could not find the .* column|PGRST204|schema cache/i.test(responseBody);
+      const missingColumnMatch = responseBody.match(/column\s+(?:[\w"]+\.)?["']?([a-z_]\w*)["']?\s+does not exist/i) ||
+        responseBody.match(/the\s+['"]([^'"]+)['"]\s+column/i);
+      error.missingColumn = missingColumnMatch && missingColumnMatch[1];
       error.isCpfConflict = response.status === 409 &&
         responseBody.includes('amigos_usuarios_cpf_unique');
       throw error;
@@ -418,13 +450,60 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
       user_data: user
     }));
     if (rows.length) {
-      await request('amigos_usuarios', 'POST', '?on_conflict=email', rows, 'resolution=merge-duplicates,return=minimal');
+      let rowsToSave = rows;
+      while (true) {
+        try {
+          await request('amigos_usuarios', 'POST', '?on_conflict=email', rowsToSave, 'resolution=merge-duplicates,return=minimal');
+          break;
+        } catch (error) {
+          const missingColumn = error.missingColumn;
+          if (
+            !error.isMissingColumn ||
+            !missingColumn ||
+            ['email', 'user_data'].includes(missingColumn) ||
+            !rowsToSave.some((row) => Object.prototype.hasOwnProperty.call(row, missingColumn))
+          ) {
+            throw error;
+          }
+          console.error(
+            `A tabela amigos_usuarios não possui a coluna ${missingColumn}; tentando sincronizar os dados completos em user_data.`,
+            error
+          );
+          rowsToSave = rowsToSave.map((row) => {
+            const compatibleRow = { ...row };
+            delete compatibleRow[missingColumn];
+            return compatibleRow;
+          });
+        }
+      }
     }
     await saveUsers(store, filePath);
   }
 
   async function load(filePath) {
-    const rows = await request('amigos_usuarios', 'GET', '?select=email,name,cpf,pix_key,user_data');
+    let columns = ['email', 'name', 'cpf', 'pix_key', 'user_data'];
+    let rows;
+    while (true) {
+      try {
+        rows = await request('amigos_usuarios', 'GET', `?select=${columns.join(',')}`);
+        break;
+      } catch (error) {
+        const missingColumn = error.missingColumn;
+        if (
+          !error.isMissingColumn ||
+          !missingColumn ||
+          ['email', 'user_data'].includes(missingColumn) ||
+          !columns.includes(missingColumn)
+        ) {
+          throw error;
+        }
+        console.error(
+          `A tabela amigos_usuarios não possui a coluna ${missingColumn}; carregando essa informação de user_data.`,
+          error
+        );
+        columns = columns.filter((column) => column !== missingColumn);
+      }
+    }
     if (!Array.isArray(rows)) {
       throw new Error('Resposta inválida do Supabase amigos_usuarios.');
     }
@@ -439,8 +518,10 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
         if (typeof row.name === 'string') user.name = row.name;
         const cpf = normalizeCpf(row.cpf || user.cpf);
         if (cpf) user.cpf = cpf;
-        if (row.pix_key == null) delete user.pixKey;
-        else user.pixKey = row.pix_key;
+        if (Object.prototype.hasOwnProperty.call(row, 'pix_key')) {
+          if (row.pix_key == null) delete user.pixKey;
+          else user.pixKey = row.pix_key;
+        }
         users[email] = user;
       }
       return { users };
@@ -452,26 +533,58 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
   }
 
   async function loadPaymentPlans(filePath) {
-    const rows = await request(
-      'amigos_configuracoes',
-      'GET',
-      '?setting_name=eq.payment_plans&select=setting_value'
-    );
-    if (!Array.isArray(rows)) {
-      throw new Error('Resposta inválida do Supabase amigos_configuracoes.');
+    const availableTables = [];
+    const failures = [];
+    for (const table of PAYMENT_PLAN_TABLES) {
+      try {
+        const rows = await request(
+          table,
+          'GET',
+          '?setting_name=eq.payment_plans&select=setting_value'
+        );
+        if (!Array.isArray(rows) || rows.length > 1) {
+          throw new Error(`Resposta inválida do Supabase ${table}.`);
+        }
+        availableTables.push({
+          table,
+          paymentPlans: rows.length ? normalizeStoredPaymentPlans(rows[0].setting_value) : null
+        });
+      } catch (error) {
+        failures.push({ table, error });
+      }
     }
-    if (rows.length > 1) {
-      throw new Error('Há mais de uma configuração de planos Pix no Supabase.');
-    }
-    if (rows.length === 1) return normalizeStoredPaymentPlans(rows[0].setting_value);
 
-    const localStore = await loadUsers(filePath);
-    return normalizeStoredPaymentPlans(localStore.paymentPlans);
+    const configuredTable = availableTables.find((entry) =>
+      entry.paymentPlans && hasConfiguredPaymentPlans(entry.paymentPlans)
+    );
+    if (configuredTable) {
+      paymentPlanStorageTable = configuredTable.table;
+      return configuredTable.paymentPlans;
+    }
+    if (availableTables.length) paymentPlanStorageTable = availableTables[0].table;
+
+    try {
+      const localStore = await loadUsers(filePath);
+      const localPaymentPlans = normalizeStoredPaymentPlans(localStore.paymentPlans);
+      if (hasConfiguredPaymentPlans(localPaymentPlans)) return localPaymentPlans;
+    } catch (error) {
+      console.error('Falha ao carregar o fallback local das configurações Pix:', error);
+    }
+
+    if (failures.length === PAYMENT_PLAN_TABLES.length) {
+      console.error(
+        'Falha ao carregar configurações Pix do Supabase; usando planos padrão.',
+        failures.map(({ table, error }) => ({ table, error }))
+      );
+    } else if (failures.length) {
+      console.warn('Uma tabela de configurações Pix do Supabase está indisponível; usando a fonte disponível.', failures);
+    }
+    return createDefaultPaymentPlans();
   }
 
   async function savePaymentPlans(store) {
     await request(
-      'amigos_configuracoes',
+      paymentPlanStorageTable,
       'POST',
       '?on_conflict=setting_name',
       [{
@@ -616,15 +729,32 @@ function createServer(options = {}) {
   const loadPersistentUsers = supabaseStore
     ? supabaseStore.load(usersFilePath)
     : loadUsers(usersFilePath);
-  const usersPromise = loadPersistentUsers.then(async (users) => {
-    users.paymentPlans = supabaseStore
-      ? await supabaseStore.loadPaymentPlans(usersFilePath)
-      : normalizeStoredPaymentPlans(users.paymentPlans);
-    if (synchronizeAdministratorRoles(users)) {
-      await persistUsers(users);
+  const usersPromise = loadPersistentUsers
+    .then(async (users) => {
+      users.paymentPlans = supabaseStore
+        ? await supabaseStore.loadPaymentPlans(usersFilePath)
+        : normalizeStoredPaymentPlans(users.paymentPlans);
+      if (synchronizeAdministratorRoles(users)) {
+        await persistUsers(users);
+      }
+      return users;
+    })
+    .then((users) => ({ users }), (error) => {
+      console.error('Falha ao inicializar o armazenamento de contas:', error);
+      return { error };
+    });
+
+  function getUserStoreWriteError(error, operation) {
+    if (error.isCpfConflict) {
+      return new HttpError(409, 'Conta já existente', 'CPF_IN_USE');
     }
-    return users;
-  });
+    console.error(`Falha ao ${operation} no armazenamento de contas:`, error);
+    return new HttpError(
+      503,
+      'Não foi possível salvar os dados da conta no armazenamento configurado. Verifique a conexão e o schema do banco e tente novamente.',
+      'USER_STORE_WRITE_FAILED'
+    );
+  }
 
   async function provisionAdministrator(users, email, password, profile = {}) {
     if (email !== ADMIN_EMAIL || !matchesAdminBootstrapPassword(password, adminBootstrapPassword)) {
@@ -672,10 +802,7 @@ function createServer(options = {}) {
       } catch (error) {
         delete users.users[email];
         if (existingKey) users.users[existingKey] = previousUser;
-        if (error.isCpfConflict) {
-          throw new HttpError(409, 'Conta já existente', 'CPF_IN_USE');
-        }
-        throw error;
+        throw getUserStoreWriteError(error, 'salvar a conta ADM');
       }
 
       adminBootstrapPassword = '';
@@ -718,7 +845,15 @@ function createServer(options = {}) {
         return;
       }
 
-      const users = await usersPromise;
+      const usersResult = await usersPromise;
+      if (usersResult.error) {
+        sendJson(response, 503, {
+          error: 'Não foi possível carregar as contas do armazenamento configurado. Verifique a conexão e o schema do banco e tente novamente.',
+          code: 'USER_STORE_UNAVAILABLE'
+        });
+        return;
+      }
+      const users = usersResult.users;
 
       if (request.method === 'POST' && url.pathname === '/api/forgot-password') {
         const body = await readBody(request);
@@ -919,10 +1054,7 @@ function createServer(options = {}) {
             await persistUsers(users);
           } catch (error) {
             delete users.users[email];
-            if (error.isCpfConflict) {
-              throw new HttpError(409, 'Conta já existente', 'CPF_IN_USE');
-            }
-            throw error;
+            throw getUserStoreWriteError(error, 'salvar a nova conta');
           }
           setSession(response, request, authenticatedSessions, email);
           sendJson(response, 201, {
@@ -963,9 +1095,18 @@ function createServer(options = {}) {
           throw new HttpError(401, 'E-mail ou senha incorretos.', 'INVALID_CREDENTIALS');
         }
         const [saltHex, hashHex] = user.passwordHash.split(':');
+        const salt = Buffer.from(saltHex || '', 'hex');
         const expected = Buffer.from(hashHex || '', 'hex');
-        const actual = await scryptAsync(password, Buffer.from(saltHex, 'hex'), expected.length);
-        if (!expected.length || !timingSafeEqual(expected, actual)) {
+        if (salt.length !== 16 || expected.length !== 64) {
+          console.error(`Dados de autenticação inválidos para a conta ${email}.`);
+          throw new HttpError(
+            503,
+            'Não foi possível validar esta conta porque os dados de autenticação estão inconsistentes. Contate o suporte.',
+            'INVALID_STORED_CREDENTIALS'
+          );
+        }
+        const actual = await scryptAsync(password, salt, expected.length);
+        if (!timingSafeEqual(expected, actual)) {
           throw new HttpError(401, 'E-mail ou senha incorretos.', 'INVALID_CREDENTIALS');
         }
         setSession(response, request, authenticatedSessions, email);
@@ -1017,7 +1158,12 @@ function createServer(options = {}) {
           await persistPaymentPlans(users);
         } catch (error) {
           users.paymentPlans = previousPaymentPlans;
-          throw error;
+          console.error('Falha ao salvar configurações Pix no armazenamento configurado:', error);
+          throw new HttpError(
+            503,
+            'Não foi possível salvar as configurações Pix. Verifique a conexão e se a tabela Supabase está criada com as colunas setting_name, setting_value e updated_at.',
+            'PIX_CONFIG_STORAGE_FAILED'
+          );
         }
         sendJson(response, 200, {
           paymentPlans: PAYMENT_PLAN_AMOUNTS.map((amount) => ({

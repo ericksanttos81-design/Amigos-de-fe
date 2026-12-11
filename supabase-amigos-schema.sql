@@ -43,3 +43,14 @@ alter table public.amigos_configuracoes enable row level security;
 
 revoke all on table public.amigos_configuracoes from anon, authenticated;
 grant select, insert, update, delete on table public.amigos_configuracoes to service_role;
+
+create table if not exists public.amigos_pix_config (
+  setting_name text primary key,
+  setting_value jsonb not null check (jsonb_typeof(setting_value) = 'object'),
+  updated_at timestamptz not null default now()
+);
+
+alter table public.amigos_pix_config enable row level security;
+
+revoke all on table public.amigos_pix_config from anon, authenticated;
+grant select, insert, update, delete on table public.amigos_pix_config to service_role;
