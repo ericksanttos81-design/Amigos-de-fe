@@ -326,6 +326,12 @@
     .pix-copy-code { display: block; width: 100%; min-height: 150px; margin-bottom: 10px; padding: 10px; border: 1px solid #cbd9ef; border-radius: 9px; color: var(--ink); background: #fff; font: .85rem/1.45 ui-monospace, SFMono-Regular, Consolas, monospace; resize: vertical; }
     .pix-copy-status { min-height: 22px; margin: 10px 0 0; color: var(--muted); font-size: .88rem; line-height: 1.45; }
     .pix-copy-status:empty { min-height: 0; margin: 0; }
+    .position-confirm-button { width: 100%; margin-top: 14px; }
+    .position-confirmation-status { min-height: 22px; margin: 10px 0 0; color: var(--muted); line-height: 1.45; }
+    .position-confirmation-status:empty { min-height: 0; margin: 0; }
+    .position-confirmation-status[data-status="success"] { color: #176b3a; }
+    .position-confirmation-status[data-status="error"] { color: #a12c2c; }
+    .position-payment-confirm-help { margin: 10px 0 0; color: var(--muted); font-size: .84rem; line-height: 1.45; }
     .position-summary-dialog[open] {
       position: fixed;
       inset: 0;
@@ -826,6 +832,9 @@
             <textarea id="pix-copy-paste" class="pix-copy-code" data-pix-copy-paste-slot data-pix-plan-id="" readonly placeholder="Código Pix será disponibilizado após a configuração do plano."></textarea>
             <button id="pix-copy-button" type="button" disabled>Copiar Pix Copia e Cola</button>
             <p id="pix-copy-status" class="pix-copy-status" role="status" aria-live="polite"></p>
+            <button id="position-payment-confirm" class="position-confirm-button" type="button">Confirmar</button>
+            <p id="position-confirmation-status" class="position-confirmation-status" role="status" aria-live="polite"></p>
+            <p class="position-payment-confirm-help">Esta ação registra as posições apenas na simulação; nenhum pagamento Pix real é verificado ou processado.</p>
           </section>
         </div>
       </section>
@@ -947,8 +956,15 @@
     const pixCopyButton = document.querySelector('#pix-copy-button');
     const pixCopyStatus = document.querySelector('#pix-copy-status');
     const positionPaymentNotice = document.querySelector('#position-payment-notice');
+    const positionPaymentBackButton = document.querySelector('#position-payment-back');
+    const positionPaymentCloseButton = document.querySelector('#position-payment-close');
+    const positionConfirmButton = document.querySelector('#position-payment-confirm');
+    const positionConfirmationStatus = document.querySelector('#position-confirmation-status');
     let selectedPositionValue = null;
     let currentPixPlanId = '';
+    let currentPositionQuantity = 0;
+    let currentPositionConfirmationId = '';
+    let positionConfirmationInProgress = false;
     let dailyPositionCount = 0;
     const dailyPositionLimit = 15;
 
@@ -1597,6 +1613,12 @@
     function openPixPaymentScreen(quantity) {
       const totalAmount = selectedPositionValue * quantity;
       currentPixPlanId = `${selectedPositionValue}-${quantity}`;
+      currentPositionQuantity = quantity;
+      currentPositionConfirmationId = createPositionConfirmationId();
+      positionConfirmButton.disabled = false;
+      positionConfirmButton.textContent = 'Confirmar';
+      positionConfirmationStatus.textContent = '';
+      positionConfirmationStatus.dataset.status = '';
       const formattedAmount = new Intl.NumberFormat('pt-BR', {
         style: 'currency',
         currency: 'BRL'
@@ -1637,6 +1659,13 @@
       }));
       loadPaymentPlan(totalAmount, currentPixPlanId);
       document.querySelector('#position-payment-back').focus();
+    }
+
+    function createPositionConfirmationId() {
+      if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+        return window.crypto.randomUUID();
+      }
+      return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
     }
 
     async function loadPaymentPlan(amount, planId) {
@@ -1688,6 +1717,8 @@
       buyDialog.classList.remove('buy-dialog--quantity');
       buyDialog.setAttribute('aria-labelledby', 'buy-dialog-title');
       selectedPositionValue = null;
+      currentPositionQuantity = 0;
+      currentPositionConfirmationId = '';
       positionQuantityInput.value = '';
       positionQuantityError.textContent = '';
       positionQuantityChoices.forEach((button) => button.setAttribute('aria-pressed', 'false'));
@@ -1698,6 +1729,10 @@
       pixCopyPaste.value = '';
       pixCopyButton.disabled = true;
       pixCopyStatus.textContent = '';
+      positionConfirmButton.disabled = false;
+      positionConfirmButton.textContent = 'Confirmar';
+      positionConfirmationStatus.textContent = '';
+      positionConfirmationStatus.dataset.status = '';
     }
 
     function returnToPositionQuantity() {
@@ -1724,6 +1759,63 @@
         pixCopyStatus.textContent = 'Pix Copia e Cola copiado.';
       } catch (error) {
         pixCopyStatus.textContent = `Não foi possível copiar o código Pix: ${error.message}`;
+      }
+    }
+
+    async function confirmPositionPurchase() {
+      if (positionConfirmationInProgress || positionConfirmButton.disabled) return;
+      const quantity = currentPositionQuantity;
+      const positionValue = selectedPositionValue;
+      if (
+        !Number.isInteger(quantity) ||
+        quantity < 1 ||
+        quantity > (positionValue === 5 ? 5 : 1) ||
+        ![5, 10].includes(positionValue) ||
+        !currentPositionConfirmationId
+      ) {
+        positionConfirmationStatus.dataset.status = 'error';
+        positionConfirmationStatus.textContent = 'Não foi possível confirmar: os dados desta compra são inválidos.';
+        return;
+      }
+
+      const confirmationId = currentPositionConfirmationId;
+      positionConfirmationInProgress = true;
+      positionConfirmButton.disabled = true;
+      positionConfirmButton.textContent = 'Confirmando...';
+      positionPaymentBackButton.disabled = true;
+      positionPaymentCloseButton.disabled = true;
+      positionConfirmationStatus.dataset.status = '';
+      positionConfirmationStatus.textContent = 'Registrando as posições na simulação...';
+      try {
+        const result = await request('/api/positions', {
+          method: 'POST',
+          body: JSON.stringify({
+            amount: quantity,
+            positionValue,
+            confirmationId
+          })
+        });
+        if (!result || !Number.isFinite(Number(result.balance))) {
+          throw new Error('O servidor retornou uma confirmação inválida.');
+        }
+        currentBalance = String(result.balance);
+        dailyPositionCount = Number(result.dailyPositionCount) || 0;
+        updateBalanceDisplay();
+        positionConfirmButton.textContent = 'Confirmado';
+        positionConfirmationStatus.dataset.status = 'success';
+        positionConfirmationStatus.textContent = `${quantity} ${quantity === 1 ? 'posição registrada' : 'posições registradas'} na simulação por ${new Intl.NumberFormat('pt-BR', {
+          style: 'currency',
+          currency: 'BRL'
+        }).format(positionValue * quantity)}. O pagamento Pix não foi verificado.`;
+      } catch (error) {
+        positionConfirmButton.disabled = false;
+        positionConfirmButton.textContent = 'Confirmar';
+        positionConfirmationStatus.dataset.status = 'error';
+        positionConfirmationStatus.textContent = `Não foi possível confirmar a simulação: ${error.message}`;
+      } finally {
+        positionConfirmationInProgress = false;
+        positionPaymentBackButton.disabled = false;
+        positionPaymentCloseButton.disabled = false;
       }
     }
 
@@ -1908,7 +2000,7 @@
       const quantity = Number(positionQuantityInput.value);
       openPixPaymentScreen(quantity);
     });
-    document.querySelector('#position-payment-back').addEventListener('click', () => {
+    positionPaymentBackButton.addEventListener('click', () => {
       const positionValue = selectedPositionValue;
       if (positionValue === 5) {
         returnToPositionQuantity();
@@ -1917,10 +2009,14 @@
         buyDialog.querySelector(`[data-position-value="${positionValue}"]`).focus();
       }
     });
-    document.querySelector('#position-payment-close').addEventListener('click', () => buyDialog.close());
+    positionPaymentCloseButton.addEventListener('click', () => buyDialog.close());
+    positionConfirmButton.addEventListener('click', confirmPositionPurchase);
     pixCopyButton.addEventListener('click', copyPixCode);
     window.addEventListener('amigos-pix-payment-data', applyPixPaymentData);
     buyDialog.addEventListener('close', returnToPositionOptions);
+    buyDialog.addEventListener('cancel', (event) => {
+      if (positionConfirmationInProgress) event.preventDefault();
+    });
     document.addEventListener('click', (event) => {
       if (!menuContainer.contains(event.target)) setMenuOpen(false);
     });

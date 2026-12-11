@@ -235,6 +235,65 @@ test('limita compras autenticadas a 15 posições por dia e valida de 1 a 5 por 
   assert.equal(blockedAfterReset.status, 429);
 });
 
+test('confirma uma compra apenas uma vez ao repetir o mesmo identificador', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'position-simulator-'));
+  const server = createServer({ usersFilePath: path.join(directory, 'users.json') });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+    });
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const registration = await fetch(`${baseUrl}/api/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Pessoa',
+      email: 'confirmacao@example.com',
+      cpf: cpfForTest(77),
+      password: 'senha-segura-123'
+    })
+  });
+  const cookie = registration.headers.get('set-cookie').split(';', 1)[0];
+  const headers = { 'Content-Type': 'application/json', Cookie: cookie };
+  const confirmation = {
+    amount: 2,
+    positionValue: 5,
+    confirmationId: 'confirmation-id-unique'
+  };
+
+  const firstConfirmation = await fetch(`${baseUrl}/api/positions`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(confirmation)
+  });
+  assert.equal(firstConfirmation.status, 201);
+  assert.equal((await firstConfirmation.json()).positions.length, 2);
+
+  const duplicateConfirmation = await fetch(`${baseUrl}/api/positions`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(confirmation)
+  });
+  assert.equal(duplicateConfirmation.status, 200);
+  assert.equal((await duplicateConfirmation.json()).positions.length, 2);
+
+  const reusedConfirmationId = await fetch(`${baseUrl}/api/positions`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ ...confirmation, amount: 1 })
+  });
+  assert.equal(reusedConfirmationId.status, 409);
+
+  const finalState = await fetch(`${baseUrl}/api/state`, { headers });
+  const state = await finalState.json();
+  assert.equal(state.positions.length, 2);
+  assert.equal(state.dailyPositionCount, 2);
+});
+
 test('valida dados do cadastro e rejeita e-mail duplicado', async (context) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'position-simulator-'));
   const server = createServer({ usersFilePath: path.join(directory, 'users.json') });

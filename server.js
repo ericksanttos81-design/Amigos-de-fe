@@ -252,7 +252,7 @@ function getAdminUserOverview(email, user) {
   };
 }
 
-function startPosition(state, date = new Date(), amount = 1, unitValue = 5) {
+function startPosition(state, date = new Date(), amount = 1, unitValue = 5, confirmationId = '') {
   if (!Number.isInteger(amount) || amount < 1 || amount > 5) {
     throw new HttpError(400, 'Escolha entre 1 e 5 posições por compra.', 'INVALID_POSITION_AMOUNT');
   }
@@ -278,7 +278,9 @@ function startPosition(state, date = new Date(), amount = 1, unitValue = 5) {
   }
   purchase.count += amount;
   if (!Array.isArray(state.positionPurchases)) state.positionPurchases = [];
-  state.positionPurchases.push({ date: today, unitValue, quantity: amount });
+  const positionPurchase = { date: today, unitValue, quantity: amount };
+  if (confirmationId) positionPurchase.confirmationId = confirmationId;
+  state.positionPurchases.push(positionPurchase);
   let firstPosition;
   for (let index = 0; index < amount; index += 1) {
     const position = createPosition(state, 'initial');
@@ -1255,11 +1257,39 @@ function createServer(options = {}) {
           throw new HttpError(400, 'Informe uma quantidade válida de posições.', 'INVALID_POSITION_AMOUNT');
         }
         const now = new Date();
+        const amount = body.amount === undefined ? 1 : body.amount;
+        const positionValue = body.positionValue === undefined ? 5 : body.positionValue;
+        const confirmationId = body.confirmationId;
+        if (
+          confirmationId !== undefined &&
+          (typeof confirmationId !== 'string' || !confirmationId.trim() || confirmationId.length > 128)
+        ) {
+          throw new HttpError(400, 'Identificador de confirmação inválido.', 'INVALID_CONFIRMATION_ID');
+        }
+        if (confirmationId !== undefined && Array.isArray(state.positionPurchases)) {
+          const previousPurchase = state.positionPurchases.find(
+            (purchase) => purchase.confirmationId === confirmationId
+          );
+          if (previousPurchase) {
+            if (previousPurchase.quantity !== amount || previousPurchase.unitValue !== positionValue) {
+              throw new HttpError(409, 'Este identificador já foi usado em outra compra.', 'CONFIRMATION_ID_REUSED');
+            }
+            await persistUsers(users);
+            sendJson(response, 200, {
+              ...state,
+              dailyPositionCount: getDailyPositionCount(state, now),
+              dailyPositionLimit: 15,
+              purchaseSummary: getPositionPurchaseSummary(state)
+            });
+            return;
+          }
+        }
         startPosition(
           state,
           now,
-          body.amount === undefined ? 1 : body.amount,
-          body.positionValue === undefined ? 5 : body.positionValue
+          amount,
+          positionValue,
+          confirmationId
         );
         await persistUsers(users);
         sendJson(response, 201, {
