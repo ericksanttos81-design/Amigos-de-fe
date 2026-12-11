@@ -313,8 +313,9 @@
     .position-purchase-button { width: 100%; margin-top: 14px; }
     .position-payment-screen[hidden] { display: none; }
     .position-payment-screen { width: min(100%, 760px); margin: auto; }
+    .position-payment-screen .position-quantity-title { font-size: clamp(1.3rem, 4.5vw, 1.8rem); }
     .position-payment-summary { margin: 0 0 4px; color: var(--muted); line-height: 1.5; }
-    .position-payment-total { margin: 0 0 20px; color: var(--navy); font-size: clamp(1.8rem, 6vw, 2.5rem); font-weight: 760; }
+    .position-payment-total { margin: 0 0 20px; color: var(--navy); font-size: clamp(1.6rem, 5.5vw, 2.2rem); font-weight: 760; }
     .position-payment-notice { margin: 0 0 18px; border: 1px solid #e7c86d; border-radius: 10px; background: #fff8e6; color: #59440d; padding: 12px 14px; line-height: 1.5; }
     .position-payment-content { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
     .position-payment-card { min-width: 0; padding: 16px; border: 1px solid var(--border); border-radius: 12px; background: #fff; }
@@ -331,7 +332,6 @@
     .position-confirmation-status:empty { min-height: 0; margin: 0; }
     .position-confirmation-status[data-status="success"] { color: #176b3a; }
     .position-confirmation-status[data-status="error"] { color: #a12c2c; }
-    .position-payment-confirm-help { margin: 10px 0 0; color: var(--muted); font-size: .84rem; line-height: 1.45; }
     .position-summary-dialog[open] {
       position: fixed;
       inset: 0;
@@ -834,7 +834,6 @@
             <p id="pix-copy-status" class="pix-copy-status" role="status" aria-live="polite"></p>
             <button id="position-payment-confirm" class="position-confirm-button" type="button">Confirmar</button>
             <p id="position-confirmation-status" class="position-confirmation-status" role="status" aria-live="polite"></p>
-            <p class="position-payment-confirm-help">Esta ação registra as posições apenas na simulação; nenhum pagamento Pix real é verificado ou processado.</p>
           </section>
         </div>
       </section>
@@ -1630,6 +1629,7 @@
       positionPaymentSummary.textContent = `${quantity} ${quantity === 1 ? 'posição' : 'posições'} × ${formattedUnitAmount}`;
       positionPaymentTotal.textContent = `Total: ${formattedAmount}`;
       positionPaymentNotice.textContent = 'Carregando a configuração Pix para este valor...';
+      positionPaymentNotice.hidden = false;
       pixQrArea.dataset.pixPlanId = currentPixPlanId;
       pixQrArea.dataset.pixAmount = String(totalAmount);
       pixQrImage.dataset.pixPlanId = currentPixPlanId;
@@ -1683,6 +1683,7 @@
         });
       } catch (error) {
         if (planId === currentPixPlanId && !positionPaymentScreen.hidden) {
+          positionPaymentNotice.hidden = false;
           positionPaymentNotice.textContent = `Não foi possível carregar a configuração Pix: ${error.message}`;
         }
       }
@@ -1703,9 +1704,11 @@
       pixQrPlaceholder.hidden = Boolean(qrCodeSrc);
       pixCopyPaste.value = copyPasteCode;
       pixCopyButton.disabled = !copyPasteCode;
-      positionPaymentNotice.textContent = qrCodeSrc && copyPasteCode
-        ? 'Pix configurado para este plano. Confira o valor e os dados antes de pagar.'
-        : 'Configuração Pix incompleta para este plano. QR Code e Pix Copia e Cola serão exibidos quando estiverem disponíveis.';
+      const isConfigured = Boolean(qrCodeSrc && copyPasteCode);
+      positionPaymentNotice.hidden = isConfigured;
+      if (!isConfigured) {
+        positionPaymentNotice.textContent = 'Configuração Pix incompleta para este plano. QR Code e Pix Copia e Cola serão exibidos quando estiverem disponíveis.';
+      }
     }
 
     function returnToPositionOptions() {
