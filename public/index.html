@@ -34,12 +34,12 @@
     }
     body:has(#quick-actions:not([hidden])) {
       background-image:
-        linear-gradient(rgb(255 255 255 / 90%), rgb(255 255 255 / 90%)),
+        linear-gradient(rgb(255 255 255 / 86%), rgb(255 255 255 / 86%)),
         url("assets/amigos-de-fe.png"),
         linear-gradient(180deg, #eaf2ff 0%, #f5f8ff 52%, #fff 100%);
-      background-position: center;
+      background-position: center, center 80%, center;
       background-repeat: no-repeat;
-      background-size: cover, contain, cover;
+      background-size: cover, min(60vh, calc(100vw + 80px)) min(60vh, calc(100vw + 80px)), cover;
       background-attachment: fixed;
     }
 
