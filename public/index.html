@@ -861,7 +861,52 @@
       <section id="position-payment-pending-screen" class="position-payment-transition-screen" role="status" aria-live="polite" hidden tabindex="-1">
         <p class="position-payment-pending-message">Pagamento pendente, aguardando confirmação do sistema bancário. Após seu pagamento ser concluído, seu saldo será atualizado.</p>
       </section>
-      <section id="position-payment-countdown-screen" class="position-payment-transition-screen" aria-label="Aguarde antes de tentar novamente" hidden tabindex="-1">
+      <!-- Estilo da ampulheta (coloque dentro da tag <style> ou onde ficam os estilos da tela do cronômetro) -->
+<style>
+  .pix-hourglass-wrap {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    margin-bottom: 14px;
+  }
+
+  .pix-hourglass-icon {
+    width: 56px;
+    height: 76px;
+    transform-origin: center;
+    animation: pixHourglassFlip 2.4s ease-in-out infinite;
+  }
+
+  @keyframes pixHourglassFlip {
+    0%, 78% {
+      transform: rotate(0deg);
+    }
+    90%, 100% {
+      transform: rotate(180deg);
+    }
+  }
+</style>
+
+<!-- Elemento da ampulheta (coloque logo acima do elemento do cronômetro, ex.: 01:10) -->
+<div class="pix-hourglass-wrap" aria-hidden="true">
+  <svg class="pix-hourglass-icon" viewBox="0 0 64 88" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <!-- Tampa superior e base inferior -->
+    <rect x="10" y="6" width="44" height="6" rx="3" fill="#0d1b3e" />
+    <rect x="10" y="76" width="44" height="6" rx="3" fill="#0d1b3e" />
+
+    <!-- Areia caindo no centro -->
+    <line x1="32" y1="36" x2="32" y2="54" stroke="#2962ff" stroke-width="2.5" stroke-dasharray="3 3" />
+
+    <!-- Areia superior diminuindo -->
+    <path d="M21 20H43L32 35L21 20Z" fill="#2962ff" />
+
+    <!-- Areia inferior subindo -->
+    <path d="M20 74H44L32 56L20 74Z" fill="#2962ff" />
+
+    <!-- Contorno do vidro da ampulheta -->
+    <path d="M16 12H48V22L35 44L48 66V76H16V66L29 44L16 22V12Z" stroke="#0d1b3e" stroke-width="3.5" stroke-linejoin="round" />
+  </svg>
+</div>section id="position-payment-countdown-screen" class="position-payment-transition-screen" aria-label="Aguarde antes de tentar novamente" hidden tabindex="-1">
         <p id="position-payment-countdown" class="position-payment-countdown" role="timer" aria-live="off" tabindex="-1">02:00</p>
         <p class="position-payment-countdown-help">Aguarde a contagem para fazer sua próxima compra de posição.</p>
       </section>
