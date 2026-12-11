@@ -13,6 +13,8 @@ const ADMIN_EMAIL = 'ericksanttos81@gmail.com';
 const ENTRY_CREDITS = 5;
 const RETURN_CREDITS = 10;
 const PAYMENT_PLAN_AMOUNTS = [5, 10, 15, 20, 25];
+const POSITION_PURCHASE_PENDING_MS = 5000;
+const POSITION_PURCHASE_COOLDOWN_MS = 120000;
 const PAYMENT_PLAN_TABLES = ['amigos_pix_config', 'amigos_configuracoes'];
 const MAX_QR_CODE_SOURCE_LENGTH = 32768;
 const MAX_PIX_COPY_PASTE_LENGTH = 2048;
@@ -22,10 +24,11 @@ const RESET_REQUEST_COOLDOWN_MS = 60 * 1000;
 const RESET_CODE_MAX_ATTEMPTS = 5;
 
 class HttpError extends Error {
-  constructor(status, message, code) {
+  constructor(status, message, code, details = {}) {
     super(message);
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -104,8 +107,26 @@ function createInitialState() {
     needsNextCycle: false,
     positions: [],
     dailyPositionPurchases: [],
-    positionPurchases: []
+    positionPurchases: [],
+    positionPurchaseCooldownStartedAt: 0,
+    positionPurchaseCooldownUntil: 0
   };
+}
+
+function getPositionPurchaseCooldown(state, now = Date.now()) {
+  const startedAt = Number(state.positionPurchaseCooldownStartedAt);
+  const until = Number(state.positionPurchaseCooldownUntil);
+  if (
+    !Number.isFinite(startedAt) ||
+    !Number.isFinite(until) ||
+    until <= startedAt ||
+    until <= now
+  ) {
+    state.positionPurchaseCooldownStartedAt = 0;
+    state.positionPurchaseCooldownUntil = 0;
+    return null;
+  }
+  return { startedAt, until };
 }
 
 function createPosition(state, stage) {
@@ -1237,6 +1258,7 @@ function createServer(options = {}) {
 
       if (request.method === 'GET' && url.pathname === '/api/state') {
         const now = new Date();
+        getPositionPurchaseCooldown(state, now.getTime());
         const dailyPositionCount = getDailyPositionCount(state, now);
         await persistUsers(users);
         sendJson(response, 200, {
@@ -1284,6 +1306,18 @@ function createServer(options = {}) {
             return;
           }
         }
+        const activeCooldown = getPositionPurchaseCooldown(state, now.getTime());
+        if (activeCooldown) {
+          throw new HttpError(
+            429,
+            'Aguarde a contagem para fazer sua próxima compra de posição.',
+            'POSITION_PURCHASE_COOLDOWN',
+            {
+              positionPurchaseCooldownStartedAt: activeCooldown.startedAt,
+              positionPurchaseCooldownUntil: activeCooldown.until
+            }
+          );
+        }
         startPosition(
           state,
           now,
@@ -1291,6 +1325,9 @@ function createServer(options = {}) {
           positionValue,
           confirmationId
         );
+        state.positionPurchaseCooldownStartedAt = now.getTime() + POSITION_PURCHASE_PENDING_MS;
+        state.positionPurchaseCooldownUntil =
+          state.positionPurchaseCooldownStartedAt + POSITION_PURCHASE_COOLDOWN_MS;
         await persistUsers(users);
         sendJson(response, 201, {
           ...state,
@@ -1321,8 +1358,13 @@ function createServer(options = {}) {
         const dailyPositionPurchases = Array.isArray(state.dailyPositionPurchases)
           ? state.dailyPositionPurchases
           : [];
+        const activeCooldown = getPositionPurchaseCooldown(state);
         user.state = createInitialState();
         user.state.dailyPositionPurchases = dailyPositionPurchases;
+        if (activeCooldown) {
+          user.state.positionPurchaseCooldownStartedAt = activeCooldown.startedAt;
+          user.state.positionPurchaseCooldownUntil = activeCooldown.until;
+        }
         await persistUsers(users);
         const freshState = user.state;
         sendJson(response, 200, freshState);
@@ -1332,7 +1374,7 @@ function createServer(options = {}) {
       sendJson(response, 404, { error: 'Rota não encontrada.' });
     } catch (error) {
       if (error instanceof HttpError) {
-        sendJson(response, error.status, { error: error.message, code: error.code });
+        sendJson(response, error.status, { error: error.message, code: error.code, ...error.details });
         return;
       }
       console.error('Erro ao processar requisição:', error);

@@ -149,15 +149,30 @@ test('cadastro, login e simulações são autenticados, persistidos e separados 
   assert.notEqual(persisted.users['um@example.com'].passwordHash, 'senha-segura-1');
 });
 
-test('limita compras autenticadas a 15 posições por dia e valida de 1 a 5 por compra', async (context) => {
+test('mantém o limite diário de 15 posições na regra de domínio', () => {
+  const state = createInitialState();
+  const date = new Date(2026, 0, 5, 12);
+  startPosition(state, date, 5, 5);
+  startPosition(state, date, 5, 10);
+  startPosition(state, date, 5, 5);
+
+  assert.throws(
+    () => startPosition(state, date, 1, 5),
+    { code: 'DAILY_POSITION_LIMIT' }
+  );
+});
+
+test('persiste e bloqueia compras durante o período de espera por conta', async (context) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'position-simulator-'));
   const usersFile = path.join(directory, 'users.json');
-  const server = createServer({ usersFilePath: usersFile });
+  let server = createServer({ usersFilePath: usersFile });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   context.after(async () => {
-    await new Promise((resolve, reject) => {
-      server.close((error) => error ? reject(error) : resolve());
-    });
+    if (server.listening) {
+      await new Promise((resolve, reject) => {
+        server.close((error) => error ? reject(error) : resolve());
+      });
+    }
     await fs.rm(directory, { recursive: true, force: true });
   });
 
@@ -169,34 +184,6 @@ test('limita compras autenticadas a 15 posições por dia e valida de 1 a 5 por 
   });
   const cookie = registration.headers.get('set-cookie').split(';', 1)[0];
   const headers = { 'Content-Type': 'application/json', Cookie: cookie };
-
-  for (const [amount, positionValue, expectedCount] of [
-    [1, 5, 1],
-    [2, 10, 3],
-    [3, 5, 6],
-    [4, 10, 10],
-    [5, 5, 15]
-  ]) {
-    const purchase = await fetch(`${baseUrl}/api/positions`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ amount, positionValue })
-    });
-    assert.equal(purchase.status, 201);
-    const state = await purchase.json();
-    assert.equal(state.dailyPositionCount, expectedCount);
-    assert.equal(state.positions.length, expectedCount);
-  }
-
-  const blockedPurchase = await fetch(`${baseUrl}/api/positions`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ amount: 1 })
-  });
-  assert.equal(blockedPurchase.status, 429);
-  const limitError = await blockedPurchase.json();
-  assert.equal(limitError.code, 'DAILY_POSITION_LIMIT');
-  assert.equal(limitError.error, 'O limite de posição diária acabou. Tente novamente amanhã.');
 
   for (const amount of [0, 6, 2.5, '1']) {
     const invalidPurchase = await fetch(`${baseUrl}/api/positions`, {
@@ -213,26 +200,64 @@ test('limita compras autenticadas a 15 posições por dia e valida de 1 a 5 por 
   });
   assert.equal(invalidPlan.status, 400);
 
-  const finalState = await fetch(`${baseUrl}/api/state`, { headers });
-  const finalStateData = await finalState.json();
-  assert.equal(finalStateData.positions.length, 15);
-  assert.deepEqual(finalStateData.purchaseSummary, {
-    total: 15,
-    byValue: { 5: 9, 10: 6 }
-  });
-  const persisted = JSON.parse(await fs.readFile(usersFile, 'utf8'));
-  assert.equal(persisted.users['limite@example.com'].state.dailyPositionPurchases.length, 1);
-  assert.equal(persisted.users['limite@example.com'].state.positionPurchases.length, 5);
-
-  const reset = await fetch(`${baseUrl}/api/reset`, { method: 'POST', headers });
-  assert.equal(reset.status, 200);
-  assert.equal((await reset.json()).positions.length, 0);
-  const blockedAfterReset = await fetch(`${baseUrl}/api/positions`, {
+  const confirmationId = 'purchase-with-cooldown';
+  const purchase = await fetch(`${baseUrl}/api/positions`, {
     method: 'POST',
     headers,
-    body: JSON.stringify({ amount: 1 })
+    body: JSON.stringify({ amount: 2, positionValue: 5, confirmationId })
   });
-  assert.equal(blockedAfterReset.status, 429);
+  assert.equal(purchase.status, 201);
+  const purchaseState = await purchase.json();
+  assert.equal(purchaseState.dailyPositionCount, 2);
+  assert.equal(
+    purchaseState.positionPurchaseCooldownUntil - purchaseState.positionPurchaseCooldownStartedAt,
+    120000
+  );
+
+  const blockedPurchase = await fetch(`${baseUrl}/api/positions`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ amount: 1, positionValue: 5, confirmationId: 'purchase-blocked' })
+  });
+  assert.equal(blockedPurchase.status, 429);
+  const cooldownError = await blockedPurchase.json();
+  assert.equal(cooldownError.code, 'POSITION_PURCHASE_COOLDOWN');
+  assert.equal(cooldownError.positionPurchaseCooldownUntil, purchaseState.positionPurchaseCooldownUntil);
+
+  const persisted = JSON.parse(await fs.readFile(usersFile, 'utf8'));
+  assert.equal(
+    persisted.users['limite@example.com'].state.positionPurchaseCooldownUntil,
+    purchaseState.positionPurchaseCooldownUntil
+  );
+
+  await new Promise((resolve, reject) => {
+    server.close((error) => error ? reject(error) : resolve());
+  });
+  server = createServer({ usersFilePath: usersFile });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const restartedUrl = `http://127.0.0.1:${server.address().port}`;
+  const login = await fetch(`${restartedUrl}/api/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'limite@example.com', password: 'senha-segura-123' })
+  });
+  assert.equal(login.status, 200);
+  const restartedCookie = login.headers.get('set-cookie').split(';', 1)[0];
+  const restartedStateResponse = await fetch(`${restartedUrl}/api/state`, {
+    headers: { Cookie: restartedCookie }
+  });
+  const restartedState = await restartedStateResponse.json();
+  assert.equal(restartedState.positionPurchaseCooldownUntil, purchaseState.positionPurchaseCooldownUntil);
+  const stillBlockedPurchase = await fetch(`${restartedUrl}/api/positions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: restartedCookie },
+    body: JSON.stringify({ amount: 1, positionValue: 5, confirmationId: 'purchase-after-restart' })
+  });
+  assert.equal(stillBlockedPurchase.status, 429);
+  assert.equal((await stillBlockedPurchase.json()).code, 'POSITION_PURCHASE_COOLDOWN');
 });
 
 test('confirma uma compra apenas uma vez ao repetir o mesmo identificador', async (context) => {
