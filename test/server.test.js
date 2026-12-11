@@ -451,6 +451,7 @@ test('mantém o Pix opcional e valida e persiste os três tipos de chave informa
 test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM após reiniciar', async (context) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'position-simulator-'));
   const supabaseRows = new Map();
+  const supabaseSettingsRows = new Map();
   const legacySalt = randomBytes(16);
   const legacyHash = scryptSync('senha-legada-segura', legacySalt, 64);
   const localUsersFile = path.join(directory, 'first-users.json');
@@ -468,19 +469,26 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
   }));
   const fetchImpl = async (input, options) => {
     const url = new URL(input);
-    assert.equal(url.pathname, '/rest/v1/amigos_usuarios');
+    const table = url.pathname.split('/').pop();
     const headers = new Headers(options.headers);
     assert.equal(headers.get('apikey'), 'test-secret-key');
     assert.equal(headers.get('authorization'), 'Bearer test-secret-key');
 
     if (options.method === 'GET') {
-      return new Response(JSON.stringify([...supabaseRows.values()]), {
+      const rows = table === 'amigos_usuarios'
+        ? [...supabaseRows.values()]
+        : [...supabaseSettingsRows.values()].filter((row) => row.setting_name === 'payment_plans');
+      return new Response(JSON.stringify(rows), {
         status: 200,
         headers: { 'Content-Type': 'application/json' }
       });
     }
     if (options.method === 'POST') {
       const rows = JSON.parse(options.body);
+      if (table === 'amigos_configuracoes') {
+        for (const row of rows) supabaseSettingsRows.set(row.setting_name, row);
+        return new Response(null, { status: 201 });
+      }
       const duplicateCpf = rows.some((row) => row.cpf && [...supabaseRows.values()].some(
         (existing) => existing.email !== row.email && existing.cpf === row.cpf
       ));
@@ -531,6 +539,7 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
     })
   });
   assert.equal(adminRegistration.status, 201);
+  const adminCookie = adminRegistration.headers.get('set-cookie').split(';', 1)[0];
 
   const userRegistration = await fetch(`${firstUrl}/api/register`, {
     method: 'POST',
@@ -545,6 +554,7 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
     })
   });
   assert.equal(userRegistration.status, 201);
+  const userCookie = userRegistration.headers.get('set-cookie').split(';', 1)[0];
   assert.deepEqual(supabaseRows.get('legacy-pix@example.com').pix_key, {
     type: 'email',
     value: 'legada@example.com'
@@ -555,6 +565,28 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
   });
   assert.equal(supabaseRows.get('pix@example.com').cpf, cpfForTest(31));
   assert.equal(supabaseRows.get('pix@example.com').user_data.cpf, cpfForTest(31));
+
+  const paymentPlans = Object.fromEntries([5, 10, 15, 20, 25].map((amount) => [
+    amount,
+    {
+      qrCodeSrc: `https://example.com/supabase-qr-${amount}.png`,
+      copyPasteCode: `SUPABASE-PIX-${amount}`
+    }
+  ]));
+  const savePlansResponse = await fetch(`${firstUrl}/api/admin/payment-plans`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+    body: JSON.stringify({ paymentPlans })
+  });
+  assert.equal(savePlansResponse.status, 200);
+  assert.deepEqual(supabaseSettingsRows.get('payment_plans').setting_value, paymentPlans);
+  const userPlanResponse = await fetch(`${firstUrl}/api/payment-plans/15`, {
+    headers: { Cookie: userCookie }
+  });
+  assert.deepEqual((await userPlanResponse.json()).paymentPlan, {
+    amount: 15,
+    ...paymentPlans[15]
+  });
 
   supabaseRows.set('external@example.com', {
     email: 'external@example.com',
@@ -597,12 +629,14 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
     })
   });
   assert.equal(adminLogin.status, 200);
-  const adminCookie = adminLogin.headers.get('set-cookie').split(';', 1)[0];
+  const restartedAdminCookie = adminLogin.headers.get('set-cookie').split(';', 1)[0];
   const overviewResponse = await fetch(`${restartedUrl}/api/admin/overview`, {
-    headers: { Cookie: adminCookie }
+    headers: { Cookie: restartedAdminCookie }
   });
   assert.equal(overviewResponse.status, 200);
   const overview = await overviewResponse.json();
+  assert.deepEqual(overview.paymentPlans.map((plan) => plan.unitValue), [5, 10, 15, 20, 25]);
+  assert.equal(overview.paymentPlans.every((plan) => plan.qrCodeConfigured && plan.copyPasteConfigured), true);
   assert.deepEqual(overview.users.find((user) => user.email === 'pix@example.com').pixKey, {
     type: 'email',
     value: 'chave@example.com'
@@ -610,6 +644,23 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
   assert.deepEqual(overview.users.find((user) => user.email === 'legacy-pix@example.com').pixKey, {
     type: 'email',
     value: 'legada@example.com'
+  });
+  const userLogin = await fetch(`${restartedUrl}/api/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email: 'pix@example.com',
+      password: 'senha-segura-123'
+    })
+  });
+  assert.equal(userLogin.status, 200);
+  const restartedUserCookie = userLogin.headers.get('set-cookie').split(';', 1)[0];
+  const restartedPlanResponse = await fetch(`${restartedUrl}/api/payment-plans/25`, {
+    headers: { Cookie: restartedUserCookie }
+  });
+  assert.deepEqual((await restartedPlanResponse.json()).paymentPlan, {
+    amount: 25,
+    ...paymentPlans[25]
   });
 });
 
@@ -834,10 +885,52 @@ test('configura o ADM pelo fluxo normal sem SMTP e restringe o painel', async (c
   });
   assert.equal(adminOverview.status, 200);
   const overview = await adminOverview.json();
-  assert.deepEqual(overview.paymentPlans.map((plan) => plan.unitValue), [5, 10]);
+  assert.deepEqual(overview.paymentPlans.map((plan) => plan.unitValue), [5, 10, 15, 20, 25]);
   assert.equal(overview.users.length, 2);
   assert.equal(overview.users.find((user) => user.email === 'user@example.com').role, 'user');
   assert.equal(JSON.stringify(overview).includes('passwordHash'), false);
+
+  const paymentPlans = Object.fromEntries([5, 10, 15, 20, 25].map((amount) => [
+    amount,
+    {
+      qrCodeSrc: `https://example.com/qr-${amount}.png`,
+      copyPasteCode: `PIX-COPIA-COLA-${amount}`
+    }
+  ]));
+  const forbiddenPixSettings = await fetch(`${baseUrl}/api/admin/payment-plans`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: ordinaryCookie },
+    body: JSON.stringify({ paymentPlans })
+  });
+  assert.equal(forbiddenPixSettings.status, 403);
+  const savedPixSettings = await fetch(`${baseUrl}/api/admin/payment-plans`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+    body: JSON.stringify({ paymentPlans })
+  });
+  assert.equal(savedPixSettings.status, 200);
+  for (const amount of [5, 10, 15, 20, 25]) {
+    const userPlanResponse = await fetch(`${baseUrl}/api/payment-plans/${amount}`, {
+      headers: { Cookie: ordinaryCookie }
+    });
+    assert.equal(userPlanResponse.status, 200);
+    assert.deepEqual((await userPlanResponse.json()).paymentPlan, {
+      amount,
+      ...paymentPlans[amount]
+    });
+  }
+  const invalidPaymentPlans = {
+    ...paymentPlans,
+    15: { qrCodeSrc: 'javascript:alert(1)', copyPasteCode: 'PIX-INVALIDO' }
+  };
+  const invalidSettingsResponse = await fetch(`${baseUrl}/api/admin/payment-plans`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+    body: JSON.stringify({ paymentPlans: invalidPaymentPlans })
+  });
+  assert.equal(invalidSettingsResponse.status, 400);
+  const persistedPaymentPlans = JSON.parse(await fs.readFile(usersFile, 'utf8')).paymentPlans;
+  assert.deepEqual(persistedPaymentPlans, paymentPlans);
 
   const removedSetupRoute = await fetch(`${baseUrl}/api/admin/setup-status`, {
     headers: { Cookie: adminCookie }

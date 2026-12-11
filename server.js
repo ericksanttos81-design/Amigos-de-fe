@@ -12,6 +12,9 @@ const USERS_FILE = process.env.USERS_FILE || path.join(__dirname, 'users.json');
 const ADMIN_EMAIL = 'ericksanttos81@gmail.com';
 const ENTRY_CREDITS = 5;
 const RETURN_CREDITS = 10;
+const PAYMENT_PLAN_AMOUNTS = [5, 10, 15, 20, 25];
+const MAX_QR_CODE_SOURCE_LENGTH = 8192;
+const MAX_PIX_COPY_PASTE_LENGTH = 2048;
 const scryptAsync = promisify(scrypt);
 const RESET_CODE_TTL_MS = 10 * 60 * 1000;
 const RESET_REQUEST_COOLDOWN_MS = 60 * 1000;
@@ -23,6 +26,54 @@ class HttpError extends Error {
     this.status = status;
     this.code = code;
   }
+}
+
+function createDefaultPaymentPlans() {
+  return Object.fromEntries(PAYMENT_PLAN_AMOUNTS.map((amount) => [
+    amount,
+    { qrCodeSrc: '', copyPasteCode: '' }
+  ]));
+}
+
+function isValidQrCodeSource(value) {
+  if (!value) return true;
+  if (value.length > MAX_QR_CODE_SOURCE_LENGTH) return false;
+  if (/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z\d+/]+={0,2}$/i.test(value)) return true;
+  try {
+    const url = new URL(value);
+    return ['http:', 'https:'].includes(url.protocol) && Boolean(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function validatePaymentPlans(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new HttpError(400, 'Informe as configurações de Pix de todos os planos.', 'INVALID_PAYMENT_PLANS');
+  }
+  const paymentPlans = {};
+  for (const amount of PAYMENT_PLAN_AMOUNTS) {
+    const plan = value[String(amount)];
+    if (!plan || typeof plan !== 'object' || Array.isArray(plan)) {
+      throw new HttpError(400, `A configuração de Pix para R$ ${amount} está inválida.`, 'INVALID_PAYMENT_PLAN');
+    }
+    const qrCodeSrc = typeof plan.qrCodeSrc === 'string' ? plan.qrCodeSrc.trim() : null;
+    const copyPasteCode = typeof plan.copyPasteCode === 'string' ? plan.copyPasteCode.trim() : null;
+    if (
+      qrCodeSrc === null ||
+      copyPasteCode === null ||
+      !isValidQrCodeSource(qrCodeSrc) ||
+      copyPasteCode.length > MAX_PIX_COPY_PASTE_LENGTH
+    ) {
+      throw new HttpError(400, `Confira os dados da configuração de Pix para R$ ${amount}.`, 'INVALID_PAYMENT_PLAN');
+    }
+    paymentPlans[amount] = { qrCodeSrc, copyPasteCode };
+  }
+  return paymentPlans;
+}
+
+function normalizeStoredPaymentPlans(value) {
+  return value == null ? createDefaultPaymentPlans() : validatePaymentPlans(value);
 }
 
 function createInitialState() {
@@ -329,14 +380,14 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
   if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
     throw new Error('SUPABASE_URL deve usar HTTP ou HTTPS.');
   }
-  const endpoint = `${url.replace(/\/+$/, '')}/rest/v1/amigos_usuarios`;
+  const restEndpoint = `${url.replace(/\/+$/, '')}/rest/v1`;
   const authHeaders = {
     apikey: secretKey,
     Authorization: `Bearer ${secretKey}`
   };
 
-  async function request(method, query, body, prefer) {
-    const response = await fetchImpl(`${endpoint}${query}`, {
+  async function request(table, method, query, body, prefer) {
+    const response = await fetchImpl(`${restEndpoint}/${table}${query}`, {
       method,
       headers: {
         ...authHeaders,
@@ -347,7 +398,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
     if (!response.ok) {
       const responseBody = await response.text();
-      const error = new Error(`Supabase amigos_usuarios ${method} falhou (HTTP ${response.status}).`);
+      const error = new Error(`Supabase ${table} ${method} falhou (HTTP ${response.status}).`);
       error.status = response.status;
       error.isCpfConflict = response.status === 409 &&
         responseBody.includes('amigos_usuarios_cpf_unique');
@@ -367,13 +418,13 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
       user_data: user
     }));
     if (rows.length) {
-      await request('POST', '?on_conflict=email', rows, 'resolution=merge-duplicates,return=minimal');
+      await request('amigos_usuarios', 'POST', '?on_conflict=email', rows, 'resolution=merge-duplicates,return=minimal');
     }
     await saveUsers(store, filePath);
   }
 
   async function load(filePath) {
-    const rows = await request('GET', '?select=email,name,cpf,pix_key,user_data');
+    const rows = await request('amigos_usuarios', 'GET', '?select=email,name,cpf,pix_key,user_data');
     if (!Array.isArray(rows)) {
       throw new Error('Resposta inválida do Supabase amigos_usuarios.');
     }
@@ -400,7 +451,39 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     return localStore;
   }
 
-  return { load, save };
+  async function loadPaymentPlans(filePath) {
+    const rows = await request(
+      'amigos_configuracoes',
+      'GET',
+      '?setting_name=eq.payment_plans&select=setting_value'
+    );
+    if (!Array.isArray(rows)) {
+      throw new Error('Resposta inválida do Supabase amigos_configuracoes.');
+    }
+    if (rows.length > 1) {
+      throw new Error('Há mais de uma configuração de planos Pix no Supabase.');
+    }
+    if (rows.length === 1) return normalizeStoredPaymentPlans(rows[0].setting_value);
+
+    const localStore = await loadUsers(filePath);
+    return normalizeStoredPaymentPlans(localStore.paymentPlans);
+  }
+
+  async function savePaymentPlans(store) {
+    await request(
+      'amigos_configuracoes',
+      'POST',
+      '?on_conflict=setting_name',
+      [{
+        setting_name: 'payment_plans',
+        setting_value: store.paymentPlans,
+        updated_at: new Date().toISOString()
+      }],
+      'resolution=merge-duplicates,return=minimal'
+    );
+  }
+
+  return { load, save, loadPaymentPlans, savePaymentPlans };
 }
 
 function createRecoveryEmailSender(env = process.env) {
@@ -474,7 +557,7 @@ function readBody(request) {
     request.setEncoding('utf8');
     request.on('data', (chunk) => {
       body += chunk;
-      if (body.length > 16_384) {
+      if (body.length > 65_536) {
         reject(new HttpError(413, 'Requisição muito grande.', 'BODY_TOO_LARGE'));
         request.destroy();
       }
@@ -507,6 +590,9 @@ function createServer(options = {}) {
   const persistUsers = (users) => supabaseStore
     ? supabaseStore.save(users, usersFilePath)
     : saveUsers(users, usersFilePath);
+  const persistPaymentPlans = (users) => supabaseStore
+    ? supabaseStore.savePaymentPlans(users, usersFilePath)
+    : saveUsers(users, usersFilePath);
   const configuredAdminBootstrapPassword = Object.prototype.hasOwnProperty.call(options, 'adminBootstrapPassword')
     ? options.adminBootstrapPassword
     : process.env.ADMIN_BOOTSTRAP_PASSWORD || '';
@@ -531,6 +617,9 @@ function createServer(options = {}) {
     ? supabaseStore.load(usersFilePath)
     : loadUsers(usersFilePath);
   const usersPromise = loadPersistentUsers.then(async (users) => {
+    users.paymentPlans = supabaseStore
+      ? await supabaseStore.loadPaymentPlans(usersFilePath)
+      : normalizeStoredPaymentPlans(users.paymentPlans);
     if (synchronizeAdministratorRoles(users)) {
       await persistUsers(users);
     }
@@ -913,6 +1002,34 @@ function createServer(options = {}) {
         return;
       }
 
+      if (request.method === 'POST' && url.pathname === '/api/admin/payment-plans') {
+        if (!email || !users.users[email]) {
+          throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
+        }
+        if (!isAuthorizedAdministrator(users.users[email], email)) {
+          throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
+        }
+        const body = await readBody(request);
+        const paymentPlans = validatePaymentPlans(body.paymentPlans);
+        const previousPaymentPlans = users.paymentPlans;
+        users.paymentPlans = paymentPlans;
+        try {
+          await persistPaymentPlans(users);
+        } catch (error) {
+          users.paymentPlans = previousPaymentPlans;
+          throw error;
+        }
+        sendJson(response, 200, {
+          paymentPlans: PAYMENT_PLAN_AMOUNTS.map((amount) => ({
+            unitValue: amount,
+            ...paymentPlans[amount],
+            qrCodeConfigured: Boolean(paymentPlans[amount].qrCodeSrc),
+            copyPasteConfigured: Boolean(paymentPlans[amount].copyPasteCode)
+          }))
+        });
+        return;
+      }
+
       if (request.method === 'GET' && url.pathname === '/api/admin/overview') {
         if (!email || !users.users[email]) {
           throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
@@ -934,8 +1051,12 @@ function createServer(options = {}) {
             getAdminUserOverview(userEmail, user)
           ),
           paymentPlans: [
-            { unitValue: 5, qrCodeConfigured: false, copyPasteConfigured: false },
-            { unitValue: 10, qrCodeConfigured: false, copyPasteConfigured: false }
+            ...PAYMENT_PLAN_AMOUNTS.map((amount) => ({
+              unitValue: amount,
+              ...users.paymentPlans[amount],
+              qrCodeConfigured: Boolean(users.paymentPlans[amount].qrCodeSrc),
+              copyPasteConfigured: Boolean(users.paymentPlans[amount].copyPasteCode)
+            }))
           ]
         });
         return;
@@ -953,6 +1074,18 @@ function createServer(options = {}) {
 
       const user = users.users[email];
       const state = user.state || (user.state = createInitialState());
+
+      const paymentPlanMatch = url.pathname.match(/^\/api\/payment-plans\/(5|10|15|20|25)$/);
+      if (request.method === 'GET' && paymentPlanMatch) {
+        const amount = Number(paymentPlanMatch[1]);
+        sendJson(response, 200, {
+          paymentPlan: {
+            amount,
+            ...users.paymentPlans[amount]
+          }
+        });
+        return;
+      }
 
       if (request.method === 'GET' && url.pathname === '/api/state') {
         const now = new Date();

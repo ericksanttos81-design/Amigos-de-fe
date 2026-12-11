@@ -448,6 +448,14 @@
     .admin-plan-card { padding: 14px; border: 1px solid var(--border); border-radius: 10px; background: #f7faff; }
     .admin-plan-card h3 { margin: 0 0 6px; color: var(--navy); font-size: 1rem; }
     .admin-plan-card p { margin: 0; color: var(--muted); font-size: .88rem; line-height: 1.45; }
+    .admin-pix-form { display: grid; gap: 14px; }
+    .admin-pix-card { min-width: 0; padding: 14px; border: 1px solid var(--border); border-radius: 10px; background: #f7faff; }
+    .admin-pix-card h3 { margin: 0 0 12px; color: var(--navy); font-size: 1rem; }
+    .admin-pix-upload input { padding: 8px; }
+    .admin-pix-copy-input { display: block; width: 100%; min-height: 108px; padding: 10px 12px; border: 1px solid #cbd9ef; border-radius: 9px; color: #10254a; background: #fff; font: inherit; resize: vertical; }
+    .admin-pix-preview { display: block; max-width: 100px; max-height: 100px; border: 1px solid var(--border); border-radius: 8px; background: #fff; object-fit: contain; }
+    .admin-pix-preview[hidden] { display: none; }
+    .admin-message[data-status="success"] { color: #176b3a; }
     .admin-message { min-height: 22px; margin: 12px 0; color: #a12c2c; line-height: 1.45; }
     .admin-message:empty { min-height: 0; margin: 0; }
 
@@ -661,6 +669,7 @@
       <div class="admin-tabs" role="tablist" aria-label="Áreas administrativas">
         <button class="admin-tab" type="button" role="tab" data-admin-tab="users" aria-selected="true" aria-controls="admin-section-users">Usuários</button>
         <button class="admin-tab" type="button" role="tab" data-admin-tab="purchases" aria-selected="false" aria-controls="admin-section-purchases">Comprar posições</button>
+        <button class="admin-tab" type="button" role="tab" data-admin-tab="pix" aria-selected="false" aria-controls="admin-section-pix">Configuração de Pix</button>
         <button class="admin-tab" type="button" role="tab" data-admin-tab="positions" aria-selected="false" aria-controls="admin-section-positions">Total de posições</button>
         <button class="admin-tab" type="button" role="tab" data-admin-tab="queues" aria-selected="false" aria-controls="admin-section-queues">Filas</button>
         <button class="admin-tab" type="button" role="tab" data-admin-tab="withdrawals" aria-selected="false" aria-controls="admin-section-withdrawals">Saques</button>
@@ -689,6 +698,15 @@
           </table>
         </div>
         <p id="admin-purchases-empty" class="admin-empty" hidden>Nenhuma compra registrada.</p>
+      </section>
+      <section id="admin-section-pix" class="admin-section" role="tabpanel" data-admin-section="pix" aria-labelledby="admin-title" hidden>
+        <h2>Configuração de Pix</h2>
+        <p class="admin-section-description">Configure a imagem do QR Code e o Pix Copia e Cola para cada valor total. As alterações ficam disponíveis aos usuários após salvar.</p>
+        <form id="admin-pix-form" class="admin-pix-form">
+          <div id="admin-pix-plans" class="admin-plan-grid"></div>
+          <button type="submit">Salvar configuração de Pix</button>
+        </form>
+        <p id="admin-pix-message" class="admin-message" role="status" aria-live="polite"></p>
       </section>
       <section id="admin-section-positions" class="admin-section" role="tabpanel" data-admin-section="positions" aria-labelledby="admin-title" hidden>
         <h2>Total de posições</h2>
@@ -870,6 +888,9 @@
     const registerForm = document.querySelector('#register-form');
     const adminPanel = document.querySelector('#admin-panel');
     const adminMessage = document.querySelector('#admin-message');
+    const adminPixForm = document.querySelector('#admin-pix-form');
+    const adminPixPlans = document.querySelector('#admin-pix-plans');
+    const adminPixMessage = document.querySelector('#admin-pix-message');
     const adminTabButtons = [...document.querySelectorAll('[data-admin-tab]')];
     const adminSections = [...document.querySelectorAll('[data-admin-section]')];
     const pixToggleButton = document.querySelector('#toggle-pix-fields');
@@ -1131,6 +1152,82 @@
       return Number.isInteger(queue) && queue > 0 ? queue : 0;
     }
 
+    function renderAdminPixSettings(plans) {
+      adminPixPlans.replaceChildren();
+      plans.forEach((plan) => {
+        const amount = String(plan.unitValue);
+        const qrCodeSrc = typeof plan.qrCodeSrc === 'string' ? plan.qrCodeSrc : '';
+        const isDataUrl = qrCodeSrc.startsWith('data:image/');
+        const card = document.createElement('article');
+        card.className = 'admin-pix-card';
+        const title = document.createElement('h3');
+        title.textContent = `Pagamento de R$ ${amount}`;
+
+        const urlLabel = document.createElement('label');
+        urlLabel.className = 'field';
+        urlLabel.append(document.createTextNode('URL da imagem do QR Code'));
+        const urlInput = document.createElement('input');
+        urlInput.id = `admin-pix-url-${amount}`;
+        urlInput.type = 'url';
+        urlInput.maxLength = 2048;
+        urlInput.placeholder = 'https://exemplo.com/qr-code.png';
+        urlInput.value = isDataUrl ? '' : qrCodeSrc;
+        urlInput.dataset.pixQrUrl = 'true';
+        urlInput.dataset.planAmount = amount;
+        urlLabel.append(urlInput);
+
+        const dataInput = document.createElement('input');
+        dataInput.type = 'hidden';
+        dataInput.id = `admin-pix-data-${amount}`;
+        dataInput.value = isDataUrl ? qrCodeSrc : '';
+
+        const uploadLabel = document.createElement('label');
+        uploadLabel.className = 'field admin-pix-upload';
+        uploadLabel.append(document.createTextNode('Ou selecione a imagem do QR Code'));
+        const uploadInput = document.createElement('input');
+        uploadInput.type = 'file';
+        uploadInput.accept = 'image/png,image/jpeg,image/webp';
+        uploadInput.dataset.pixQrFile = 'true';
+        uploadInput.dataset.planAmount = amount;
+        uploadLabel.append(uploadInput);
+
+        const preview = document.createElement('img');
+        preview.className = 'admin-pix-preview';
+        preview.alt = `Prévia do QR Code de R$ ${amount}`;
+        preview.id = `admin-pix-preview-${amount}`;
+        preview.hidden = !qrCodeSrc;
+        if (qrCodeSrc) preview.src = qrCodeSrc;
+
+        const copyLabel = document.createElement('label');
+        copyLabel.className = 'field';
+        copyLabel.append(document.createTextNode('Pix Copia e Cola'));
+        const copyInput = document.createElement('textarea');
+        copyInput.className = 'admin-pix-copy-input';
+        copyInput.maxLength = 2048;
+        copyInput.value = typeof plan.copyPasteCode === 'string' ? plan.copyPasteCode : '';
+        copyInput.dataset.pixCopyCode = amount;
+        copyLabel.append(copyInput);
+
+        card.append(title, urlLabel, dataInput, uploadLabel, preview, copyLabel);
+        adminPixPlans.append(card);
+      });
+    }
+
+    function renderAdminPaymentPlanSummary(plans) {
+      const plansContainer = document.querySelector('#admin-payment-plans');
+      plansContainer.replaceChildren();
+      plans.forEach((plan) => {
+        const card = document.createElement('article');
+        card.className = 'admin-plan-card';
+        const title = document.createElement('h3');
+        title.textContent = `Pagamento total de R$ ${plan.unitValue}`;
+        const details = document.createElement('p');
+        details.textContent = `QR Code: ${plan.qrCodeConfigured ? 'configurado' : 'não configurado'} · Pix Copia e Cola: ${plan.copyPasteConfigured ? 'configurado' : 'não configurado'}`;
+        card.append(title, details);
+        plansContainer.append(card);
+      });
+    }
+
     function renderAdminOverview(overview) {
       if (!Array.isArray(overview.users) || !Array.isArray(overview.paymentPlans)) {
         throw new Error('Os dados do painel ADM estão em formato inválido.');
@@ -1194,18 +1291,8 @@
         ]));
       renderAdminTable(document.querySelector('#admin-referrals-body'), document.querySelector('#admin-referrals-empty'), referrals);
 
-      const plansContainer = document.querySelector('#admin-payment-plans');
-      plansContainer.replaceChildren();
-      overview.paymentPlans.forEach((plan) => {
-        const card = document.createElement('article');
-        card.className = 'admin-plan-card';
-        const title = document.createElement('h3');
-        title.textContent = `Plano de R$ ${plan.unitValue}`;
-        const details = document.createElement('p');
-        details.textContent = `QR Code: ${plan.qrCodeConfigured ? 'configurado' : 'não configurado'} · Pix Copia e Cola: ${plan.copyPasteConfigured ? 'configurado' : 'não configurado'}`;
-        card.append(title, details);
-        plansContainer.append(card);
-      });
+      renderAdminPaymentPlanSummary(overview.paymentPlans);
+      renderAdminPixSettings(overview.paymentPlans);
     }
 
     async function loadAdminOverview() {
@@ -1216,6 +1303,40 @@
         adminMessage.textContent = '';
       } catch (error) {
         adminMessage.textContent = error.message;
+      }
+    }
+
+    async function saveAdminPaymentPlans(event) {
+      event.preventDefault();
+      adminPixMessage.textContent = '';
+      adminPixMessage.dataset.status = '';
+      const submitButton = adminPixForm.querySelector('button[type="submit"]');
+      submitButton.disabled = true;
+      try {
+        const paymentPlans = {};
+        [5, 10, 15, 20, 25].forEach((amount) => {
+          const value = String(amount);
+          const imageData = document.getElementById(`admin-pix-data-${value}`).value;
+          const imageUrl = document.getElementById(`admin-pix-url-${value}`).value.trim();
+          const copyPasteCode = adminPixForm.querySelector(`[data-pix-copy-code="${value}"]`).value.trim();
+          paymentPlans[value] = {
+            qrCodeSrc: imageData || imageUrl,
+            copyPasteCode
+          };
+        });
+        const result = await request('/api/admin/payment-plans', {
+          method: 'POST',
+          body: JSON.stringify({ paymentPlans })
+        });
+        renderAdminPaymentPlanSummary(result.paymentPlans);
+        renderAdminPixSettings(result.paymentPlans);
+        adminPixMessage.dataset.status = 'success';
+        adminPixMessage.textContent = 'Configuração de Pix salva com sucesso.';
+      } catch (error) {
+        adminPixMessage.dataset.status = 'error';
+        adminPixMessage.textContent = error.message;
+      } finally {
+        submitButton.disabled = false;
       }
     }
 
@@ -1296,7 +1417,7 @@
       }).format(selectedPositionValue);
       positionPaymentSummary.textContent = `${quantity} ${quantity === 1 ? 'posição' : 'posições'} × ${formattedUnitAmount}`;
       positionPaymentTotal.textContent = `Total: ${formattedAmount}`;
-      positionPaymentNotice.textContent = 'A integração Pix ainda não está configurada. Nenhuma cobrança será realizada; o QR Code e o Pix Copia e Cola ficarão disponíveis após a configuração do plano.';
+      positionPaymentNotice.textContent = 'Carregando a configuração Pix para este valor...';
       pixQrArea.dataset.pixPlanId = currentPixPlanId;
       pixQrArea.dataset.pixAmount = String(totalAmount);
       pixQrImage.dataset.pixPlanId = currentPixPlanId;
@@ -1310,6 +1431,10 @@
       pixCopyButton.disabled = true;
       pixCopyStatus.textContent = '';
       positionQuantityScreen.hidden = true;
+      buyDialog.querySelector('.buy-dialog-header').hidden = true;
+      buyDialog.querySelector('.buy-dialog-description').hidden = true;
+      buyDialog.querySelector('.buy-options').hidden = true;
+      buyDialog.classList.add('buy-dialog--quantity');
       positionPaymentScreen.hidden = false;
       buyDialog.setAttribute('aria-labelledby', 'position-payment-title');
       window.dispatchEvent(new CustomEvent('amigos-pix-payment-requested', {
@@ -1320,7 +1445,28 @@
           totalAmount
         }
       }));
+      loadPaymentPlan(totalAmount, currentPixPlanId);
       document.querySelector('#position-payment-back').focus();
+    }
+
+    async function loadPaymentPlan(amount, planId) {
+      try {
+        const result = await request(`/api/payment-plans/${amount}`);
+        if (!result.paymentPlan || result.paymentPlan.amount !== amount) {
+          throw new Error('O plano Pix retornado pelo servidor é inválido.');
+        }
+        applyPixPaymentData({
+          detail: {
+            planId,
+            qrCodeSrc: result.paymentPlan.qrCodeSrc,
+            copyPasteCode: result.paymentPlan.copyPasteCode
+          }
+        });
+      } catch (error) {
+        if (planId === currentPixPlanId && !positionPaymentScreen.hidden) {
+          positionPaymentNotice.textContent = `Não foi possível carregar a configuração Pix: ${error.message}`;
+        }
+      }
     }
 
     function applyPixPaymentData(event) {
@@ -1462,6 +1608,57 @@
     adminTabButtons.forEach((button) => {
       button.addEventListener('click', () => selectAdminTab(button.dataset.adminTab));
     });
+    adminPixForm.addEventListener('submit', saveAdminPaymentPlans);
+    adminPixForm.addEventListener('input', (event) => {
+      const urlInput = event.target;
+      if (!urlInput.matches('[data-pix-qr-url]')) return;
+      const amount = urlInput.dataset.planAmount;
+      document.getElementById(`admin-pix-data-${amount}`).value = '';
+      const preview = document.getElementById(`admin-pix-preview-${amount}`);
+      if (/^https?:\/\//i.test(urlInput.value.trim())) {
+        preview.src = urlInput.value.trim();
+        preview.hidden = false;
+      } else {
+        preview.removeAttribute('src');
+        preview.hidden = true;
+      }
+    });
+    adminPixForm.addEventListener('change', (event) => {
+      const fileInput = event.target;
+      if (!fileInput.matches('[data-pix-qr-file]') || !fileInput.files.length) return;
+      const file = fileInput.files[0];
+      const allowedTypes = ['image/png', 'image/jpeg', 'image/webp'];
+      const amount = fileInput.dataset.planAmount;
+      if (!allowedTypes.includes(file.type) || file.size > 6000) {
+        adminPixMessage.dataset.status = 'error';
+        adminPixMessage.textContent = 'Selecione uma imagem PNG, JPG ou WebP de até 6 KB.';
+        fileInput.value = '';
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const imageData = typeof reader.result === 'string' ? reader.result : '';
+        if (!imageData || imageData.length > 8192) {
+          adminPixMessage.dataset.status = 'error';
+          adminPixMessage.textContent = 'A imagem é grande demais. Selecione uma imagem de QR Code menor.';
+          fileInput.value = '';
+          return;
+        }
+        document.getElementById(`admin-pix-data-${amount}`).value = imageData;
+        document.getElementById(`admin-pix-url-${amount}`).value = '';
+        const preview = document.getElementById(`admin-pix-preview-${amount}`);
+        preview.src = imageData;
+        preview.hidden = false;
+        adminPixMessage.dataset.status = '';
+        adminPixMessage.textContent = 'Imagem carregada. Salve a configuração para disponibilizá-la aos usuários.';
+      };
+      reader.onerror = () => {
+        adminPixMessage.dataset.status = 'error';
+        adminPixMessage.textContent = 'Não foi possível ler o arquivo selecionado.';
+        fileInput.value = '';
+      };
+      reader.readAsDataURL(file);
+    });
     pixToggleButton.addEventListener('click', () => {
       pixFields.hidden = !pixFields.hidden;
       const expanded = !pixFields.hidden;
@@ -1526,7 +1723,16 @@
       queueSelectionStatus.textContent = '';
     });
     buyDialog.querySelectorAll('[data-position-value]').forEach((button) => {
-      button.addEventListener('click', () => showPositionQuantity(Number(button.dataset.positionValue)));
+      button.addEventListener('click', () => {
+        const positionValue = Number(button.dataset.positionValue);
+        const remainingPositions = Math.max(0, dailyPositionLimit - dailyPositionCount);
+        if (positionValue === 5 || remainingPositions === 0) {
+          showPositionQuantity(positionValue);
+          return;
+        }
+        selectedPositionValue = positionValue;
+        openPixPaymentScreen(1);
+      });
     });
     positionQuantityChoices.forEach((button) => {
       button.addEventListener('click', () => {
@@ -1546,7 +1752,15 @@
       const quantity = Number(positionQuantityInput.value);
       openPixPaymentScreen(quantity);
     });
-    document.querySelector('#position-payment-back').addEventListener('click', returnToPositionQuantity);
+    document.querySelector('#position-payment-back').addEventListener('click', () => {
+      const positionValue = selectedPositionValue;
+      if (positionValue === 5) {
+        returnToPositionQuantity();
+      } else {
+        returnToPositionOptions();
+        buyDialog.querySelector(`[data-position-value="${positionValue}"]`).focus();
+      }
+    });
     document.querySelector('#position-payment-close').addEventListener('click', () => buyDialog.close());
     pixCopyButton.addEventListener('click', copyPixCode);
     window.addEventListener('amigos-pix-payment-data', applyPixPaymentData);
