@@ -336,6 +336,22 @@
     .position-confirmation-status:empty { min-height: 0; margin: 0; }
     .position-confirmation-status[data-status="success"] { color: #176b3a; }
     .position-confirmation-status[data-status="error"] { color: #a12c2c; }
+    .position-payment-transition-screen[hidden] { display: none; }
+    .position-payment-transition-screen {
+      position: fixed;
+      inset: 0;
+      z-index: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
+      background: linear-gradient(160deg, #fff 0%, #f2f7ff 100%);
+      color: var(--navy);
+      text-align: center;
+    }
+    .position-payment-pending-message { width: min(100%, 760px); margin: 0; font-size: clamp(1.2rem, 4.5vw, 1.8rem); line-height: 1.5; }
+    .position-payment-countdown { margin: 0; font-size: clamp(2.5rem, 12vw, 4rem); font-variant-numeric: tabular-nums; font-weight: 760; }
     .position-summary-dialog[open] {
       position: fixed;
       inset: 0;
@@ -841,6 +857,12 @@
           </section>
         </div>
       </section>
+      <section id="position-payment-pending-screen" class="position-payment-transition-screen" role="status" aria-live="polite" hidden>
+        <p class="position-payment-pending-message">Pagamento pendente, aguardando confirmação do sistema bancário. Após seu pagamento ser concluído, seu saldo será atualizado.</p>
+      </section>
+      <section id="position-payment-countdown-screen" class="position-payment-transition-screen" aria-label="Aguarde antes de tentar novamente" hidden>
+        <p id="position-payment-countdown" class="position-payment-countdown" role="timer" aria-live="off">02:00</p>
+      </section>
     </dialog>
 
     <dialog id="position-summary-dialog" class="buy-dialog position-summary-dialog" aria-labelledby="position-summary-title">
@@ -963,11 +985,18 @@
     const positionPaymentCloseButton = document.querySelector('#position-payment-close');
     const positionConfirmButton = document.querySelector('#position-payment-confirm');
     const positionConfirmationStatus = document.querySelector('#position-confirmation-status');
+    const positionPaymentPendingScreen = document.querySelector('#position-payment-pending-screen');
+    const positionPaymentCountdownScreen = document.querySelector('#position-payment-countdown-screen');
+    const positionPaymentCountdown = document.querySelector('#position-payment-countdown');
     let selectedPositionValue = null;
     let currentPixPlanId = '';
     let currentPositionQuantity = 0;
     let currentPositionConfirmationId = '';
     let positionConfirmationInProgress = false;
+    let paymentPendingTimeout = null;
+    let paymentCountdownInterval = null;
+    let paymentCountdownSeconds = 120;
+    let paymentWaitFlowActive = false;
     let dailyPositionCount = 0;
     const dailyPositionLimit = 15;
 
@@ -1597,6 +1626,55 @@
       updateBalanceDisplay();
     }
 
+    function clearPaymentWaitTimers() {
+      if (paymentPendingTimeout !== null) {
+        window.clearTimeout(paymentPendingTimeout);
+        paymentPendingTimeout = null;
+      }
+      if (paymentCountdownInterval !== null) {
+        window.clearInterval(paymentCountdownInterval);
+        paymentCountdownInterval = null;
+      }
+      paymentCountdownSeconds = 120;
+      paymentWaitFlowActive = false;
+      positionPaymentPendingScreen.hidden = true;
+      positionPaymentCountdownScreen.hidden = true;
+      positionPaymentCountdown.textContent = '02:00';
+    }
+
+    function startPaymentWaitFlow() {
+      clearPaymentWaitTimers();
+      paymentWaitFlowActive = true;
+      positionPaymentScreen.hidden = true;
+      positionPaymentPendingScreen.hidden = false;
+      paymentPendingTimeout = window.setTimeout(() => {
+        paymentPendingTimeout = null;
+        positionPaymentPendingScreen.hidden = true;
+        positionPaymentCountdownScreen.hidden = false;
+        const countdownDeadline = Date.now() + 120000;
+        paymentCountdownInterval = window.setInterval(() => {
+          paymentCountdownSeconds = Math.max(0, Math.ceil((countdownDeadline - Date.now()) / 1000));
+          const minutes = Math.floor(paymentCountdownSeconds / 60);
+          const seconds = paymentCountdownSeconds % 60;
+          positionPaymentCountdown.textContent = `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+          if (paymentCountdownSeconds === 0) {
+            window.clearInterval(paymentCountdownInterval);
+            paymentCountdownInterval = null;
+            paymentWaitFlowActive = false;
+            positionPaymentCountdownScreen.hidden = true;
+            positionPaymentScreen.hidden = false;
+            if (!positionConfirmationInProgress) {
+              positionConfirmButton.disabled = false;
+              positionConfirmButton.textContent = 'Confirmar';
+              positionConfirmationStatus.textContent = '';
+              positionConfirmationStatus.dataset.status = '';
+              currentPositionConfirmationId = createPositionConfirmationId();
+            }
+          }
+        }, 1000);
+      }, 5000);
+    }
+
     function showPositionQuantity(positionValue) {
       selectedPositionValue = positionValue;
       positionQuantityPrice.textContent = `Valor por posição: R$ ${positionValue}`;
@@ -1614,6 +1692,7 @@
     }
 
     function openPixPaymentScreen(quantity) {
+      clearPaymentWaitTimers();
       const totalAmount = selectedPositionValue * quantity;
       currentPixPlanId = `${selectedPositionValue}-${quantity}`;
       currentPositionQuantity = quantity;
@@ -1716,6 +1795,7 @@
     }
 
     function returnToPositionOptions() {
+      clearPaymentWaitTimers();
       positionQuantityScreen.hidden = true;
       positionPaymentScreen.hidden = true;
       buyDialog.querySelector('.buy-dialog-header').hidden = false;
@@ -1743,6 +1823,7 @@
     }
 
     function returnToPositionQuantity() {
+      clearPaymentWaitTimers();
       positionPaymentScreen.hidden = true;
       positionQuantityScreen.hidden = false;
       buyDialog.setAttribute('aria-labelledby', 'position-quantity-title');
@@ -1793,6 +1874,8 @@
       positionPaymentCloseButton.disabled = true;
       positionConfirmationStatus.dataset.status = '';
       positionConfirmationStatus.textContent = 'Registrando as posições na simulação...';
+      startPaymentWaitFlow();
+      let confirmationSucceeded = false;
       try {
         const result = await request('/api/positions', {
           method: 'POST',
@@ -1808,13 +1891,10 @@
         currentBalance = String(result.balance);
         dailyPositionCount = Number(result.dailyPositionCount) || 0;
         updateBalanceDisplay();
-        positionConfirmButton.textContent = 'Confirmado';
-        positionConfirmationStatus.dataset.status = 'success';
-        positionConfirmationStatus.textContent = `${quantity} ${quantity === 1 ? 'posição registrada' : 'posições registradas'} na simulação por ${new Intl.NumberFormat('pt-BR', {
-          style: 'currency',
-          currency: 'BRL'
-        }).format(positionValue * quantity)}. O pagamento Pix não foi verificado.`;
+        confirmationSucceeded = true;
       } catch (error) {
+        clearPaymentWaitTimers();
+        positionPaymentScreen.hidden = false;
         positionConfirmButton.disabled = false;
         positionConfirmButton.textContent = 'Confirmar';
         positionConfirmationStatus.dataset.status = 'error';
@@ -1823,6 +1903,13 @@
         positionConfirmationInProgress = false;
         positionPaymentBackButton.disabled = false;
         positionPaymentCloseButton.disabled = false;
+        if (confirmationSucceeded && !paymentWaitFlowActive) {
+          positionConfirmButton.disabled = false;
+          positionConfirmButton.textContent = 'Confirmar';
+          positionConfirmationStatus.textContent = '';
+          positionConfirmationStatus.dataset.status = '';
+          currentPositionConfirmationId = createPositionConfirmationId();
+        }
       }
     }
 
