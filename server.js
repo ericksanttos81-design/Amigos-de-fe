@@ -14,7 +14,7 @@ const ENTRY_CREDITS = 5;
 const RETURN_CREDITS = 10;
 const PAYMENT_PLAN_AMOUNTS = [5, 10, 15, 20, 25];
 const PAYMENT_PLAN_TABLES = ['amigos_pix_config', 'amigos_configuracoes'];
-const MAX_QR_CODE_SOURCE_LENGTH = 8192;
+const MAX_QR_CODE_SOURCE_LENGTH = 32768;
 const MAX_PIX_COPY_PASTE_LENGTH = 2048;
 const scryptAsync = promisify(scrypt);
 const RESET_CODE_TTL_MS = 10 * 60 * 1000;
@@ -670,7 +670,7 @@ function readBody(request) {
     request.setEncoding('utf8');
     request.on('data', (chunk) => {
       body += chunk;
-      if (body.length > 65_536) {
+      if (body.length > 200_000) {
         reject(new HttpError(413, 'Requisição muito grande.', 'BODY_TOO_LARGE'));
         request.destroy();
       }

@@ -451,7 +451,13 @@
     .admin-pix-form { display: grid; gap: 14px; }
     .admin-pix-card { min-width: 0; padding: 14px; border: 1px solid var(--border); border-radius: 10px; background: #f7faff; }
     .admin-pix-card h3 { margin: 0 0 12px; color: var(--navy); font-size: 1rem; }
-    .admin-pix-upload input { padding: 8px; }
+    .admin-pix-upload { gap: 8px; }
+    .admin-pix-upload .admin-pix-file-input { position: absolute; width: 1px; height: 1px; min-height: 0; margin: -1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+    .admin-pix-file-button { display: inline-flex; align-items: center; justify-content: center; width: fit-content; min-height: 40px; padding: 9px 14px; border-radius: 9px; background: #1d4ed8; color: #fff; font-weight: 650; cursor: pointer; }
+    .admin-pix-file-button:hover { background: #173fae; }
+    .admin-pix-file-input:focus-visible + .admin-pix-file-button { outline: 3px solid rgb(59 130 246 / 28%); outline-offset: 2px; }
+    .admin-pix-file-status { min-height: 18px; overflow-wrap: anywhere; }
+    .admin-pix-file-status[data-status="error"] { color: #a12c2c; }
     .admin-pix-copy-input { display: block; width: 100%; min-height: 108px; padding: 10px 12px; border: 1px solid #cbd9ef; border-radius: 9px; color: #10254a; background: #fff; font: inherit; resize: vertical; }
     .admin-pix-preview { display: block; max-width: 100px; max-height: 100px; border: 1px solid var(--border); border-radius: 8px; background: #fff; object-fit: contain; }
     .admin-pix-preview[hidden] { display: none; }
@@ -891,6 +897,8 @@
     const adminPixForm = document.querySelector('#admin-pix-form');
     const adminPixPlans = document.querySelector('#admin-pix-plans');
     const adminPixMessage = document.querySelector('#admin-pix-message');
+    const maxQrImageDataLength = 32768;
+    let pendingPixQrReads = 0;
     const adminTabButtons = [...document.querySelectorAll('[data-admin-tab]')];
     const adminSections = [...document.querySelectorAll('[data-admin-section]')];
     const pixToggleButton = document.querySelector('#toggle-pix-fields');
@@ -1152,6 +1160,167 @@
       return Number.isInteger(queue) && queue > 0 ? queue : 0;
     }
 
+    function optimizeQrImage(dataUrl) {
+      return new Promise((resolve, reject) => {
+        const image = new Image();
+        image.onload = () => {
+          try {
+            if (!image.naturalWidth || !image.naturalHeight) {
+              reject(new Error('A imagem selecionada não contém dados de imagem válidos.'));
+              return;
+            }
+            const longestSide = Math.max(image.naturalWidth, image.naturalHeight);
+            let scale = Math.min(1, 512 / longestSide);
+            const canvas = document.createElement('canvas');
+            for (let attempt = 0; attempt < 10; attempt += 1) {
+              canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+              canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+              const context = canvas.getContext('2d');
+              if (!context) {
+                reject(new Error('Este navegador não conseguiu preparar a prévia da imagem.'));
+                return;
+              }
+              context.drawImage(image, 0, 0, canvas.width, canvas.height);
+              const pngData = canvas.toDataURL('image/png');
+              if (pngData.length <= maxQrImageDataLength) {
+                resolve(pngData);
+                return;
+              }
+              const jpegData = canvas.toDataURL('image/jpeg', 0.85);
+              if (jpegData.length <= maxQrImageDataLength) {
+                resolve(jpegData);
+                return;
+              }
+              if (Math.max(canvas.width, canvas.height) <= 128) {
+                for (const quality of [0.75, 0.65]) {
+                  const compactJpegData = canvas.toDataURL('image/jpeg', quality);
+                  if (compactJpegData.length <= maxQrImageDataLength) {
+                    resolve(compactJpegData);
+                    return;
+                  }
+                }
+                reject(new Error('A imagem não coube no tamanho permitido. Escolha um QR Code menor.'));
+                return;
+              }
+              scale *= 0.75;
+            }
+            reject(new Error('Não foi possível reduzir a imagem para o tamanho permitido.'));
+          } catch (error) {
+            reject(error);
+          }
+        };
+        image.onerror = () => reject(new Error('Não foi possível abrir a imagem selecionada neste navegador.'));
+        try {
+          image.src = dataUrl;
+        } catch (error) {
+          reject(error);
+        }
+      });
+    }
+
+    function setPixFileStatus(amount, message, status = '') {
+      const fileStatus = document.getElementById(`admin-pix-file-status-${amount}`);
+      if (!fileStatus) return;
+      fileStatus.textContent = message;
+      fileStatus.dataset.status = status;
+    }
+
+    function handleAdminQrFileSelection(fileInput) {
+      const amount = fileInput.dataset.planAmount;
+      const files = fileInput.files;
+      const file = files && (typeof files.item === 'function' ? files.item(0) : files[0]);
+      if (!file) {
+        setPixFileStatus(amount, 'Nenhum arquivo novo foi selecionado; a configuração atual foi mantida.');
+        return;
+      }
+
+      const fileName = file.name || 'imagem selecionada';
+      const fileType = typeof file.type === 'string' ? file.type.toLowerCase() : '';
+      const extension = fileName.toLowerCase().match(/\.(png|jpe?g|webp|gif|avif)$/);
+      const extensionType = extension
+        ? ({ png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif' })[extension[1]]
+        : '';
+      const mimeType = fileType.startsWith('image/')
+        ? fileType
+        : extensionType || (!fileType ? 'image/jpeg' : '');
+      if (!mimeType || file.size === 0 || file.size > 10 * 1024 * 1024) {
+        setPixFileStatus(amount, `Não foi possível carregar "${fileName}". Selecione uma imagem válida de até 10 MB.`, 'error');
+        adminPixMessage.dataset.status = 'error';
+        adminPixMessage.textContent = 'Escolha uma imagem válida de até 10 MB.';
+        fileInput.value = '';
+        return;
+      }
+
+      const fileForReading = file.type === mimeType ? file : new Blob([file], { type: mimeType });
+      setPixFileStatus(amount, `Lendo imagem "${fileName}"...`);
+      adminPixMessage.dataset.status = '';
+      adminPixMessage.textContent = 'Lendo imagem; aguarde antes de salvar.';
+      pendingPixQrReads += 1;
+      let finished = false;
+      const finishReading = () => {
+        if (finished) return;
+        finished = true;
+        pendingPixQrReads -= 1;
+        fileInput.value = '';
+      };
+      let reader;
+      try {
+        reader = new FileReader();
+      } catch (error) {
+        finishReading();
+        setPixFileStatus(amount, `Falha ao ler "${fileName}".`, 'error');
+        adminPixMessage.dataset.status = 'error';
+        adminPixMessage.textContent = 'Este navegador não oferece suporte à leitura do arquivo selecionado.';
+        console.error('Falha ao abrir FileReader para a imagem Pix:', error);
+        return;
+      }
+      reader.onload = async () => {
+        try {
+          if (typeof reader.result !== 'string' || !reader.result.startsWith('data:image/')) {
+            throw new Error('O navegador não reconheceu o arquivo como uma imagem.');
+          }
+          const imageData = await optimizeQrImage(reader.result);
+          document.getElementById(`admin-pix-data-${amount}`).value = imageData;
+          document.getElementById(`admin-pix-url-${amount}`).value = '';
+          const preview = document.getElementById(`admin-pix-preview-${amount}`);
+          preview.src = imageData;
+          preview.hidden = false;
+          setPixFileStatus(amount, `Imagem carregada: ${fileName}`);
+          adminPixMessage.dataset.status = 'success';
+          adminPixMessage.textContent = `Imagem "${fileName}" carregada e pronta para salvar.`;
+        } catch (error) {
+          setPixFileStatus(amount, `Falha ao carregar "${fileName}": ${error.message}`, 'error');
+          adminPixMessage.dataset.status = 'error';
+          adminPixMessage.textContent = error.message;
+          console.error('Falha ao processar imagem de QR Code Pix:', error);
+        } finally {
+          finishReading();
+        }
+      };
+      reader.onerror = () => {
+        finishReading();
+        setPixFileStatus(amount, `Falha ao ler "${fileName}".`, 'error');
+        adminPixMessage.dataset.status = 'error';
+        adminPixMessage.textContent = 'Não foi possível ler o arquivo selecionado. Tente escolher a imagem novamente.';
+        console.error('FileReader falhou ao ler imagem de QR Code Pix:', reader.error);
+      };
+      reader.onabort = () => {
+        finishReading();
+        setPixFileStatus(amount, `Leitura de "${fileName}" cancelada.`, 'error');
+        adminPixMessage.dataset.status = 'error';
+        adminPixMessage.textContent = 'A leitura da imagem foi cancelada.';
+      };
+      try {
+        reader.readAsDataURL(fileForReading);
+      } catch (error) {
+        finishReading();
+        setPixFileStatus(amount, `Falha ao ler "${fileName}": ${error.message}`, 'error');
+        adminPixMessage.dataset.status = 'error';
+        adminPixMessage.textContent = 'Não foi possível ler o arquivo selecionado. Tente escolher a imagem novamente.';
+        console.error('FileReader não iniciou a leitura da imagem Pix:', error);
+      }
+    }
+
     function renderAdminPixSettings(plans) {
       adminPixPlans.replaceChildren();
       plans.forEach((plan) => {
@@ -1181,15 +1350,30 @@
         dataInput.id = `admin-pix-data-${amount}`;
         dataInput.value = isDataUrl ? qrCodeSrc : '';
 
-        const uploadLabel = document.createElement('label');
-        uploadLabel.className = 'field admin-pix-upload';
-        uploadLabel.append(document.createTextNode('Ou selecione a imagem do QR Code'));
+        const uploadField = document.createElement('div');
+        uploadField.className = 'field admin-pix-upload';
+        const uploadTitle = document.createElement('span');
+        uploadTitle.textContent = 'Ou selecione a imagem do QR Code';
         const uploadInput = document.createElement('input');
+        uploadInput.id = `admin-pix-file-${amount}`;
+        uploadInput.className = 'admin-pix-file-input';
         uploadInput.type = 'file';
-        uploadInput.accept = 'image/png,image/jpeg,image/webp';
+        uploadInput.accept = 'image/*';
         uploadInput.dataset.pixQrFile = 'true';
         uploadInput.dataset.planAmount = amount;
-        uploadLabel.append(uploadInput);
+        const uploadButton = document.createElement('label');
+        uploadButton.className = 'admin-pix-file-button';
+        uploadButton.htmlFor = uploadInput.id;
+        uploadButton.textContent = 'Escolher arquivo';
+        const fileStatus = document.createElement('span');
+        fileStatus.className = 'field-hint admin-pix-file-status';
+        fileStatus.id = `admin-pix-file-status-${amount}`;
+        fileStatus.dataset.pixFileStatus = amount;
+        fileStatus.textContent = isDataUrl
+          ? 'Imagem do QR Code salva.'
+          : qrCodeSrc ? 'QR Code configurado por URL.' : 'Nenhum arquivo escolhido.';
+        uploadInput.setAttribute('aria-describedby', fileStatus.id);
+        uploadInput.addEventListener('change', () => handleAdminQrFileSelection(uploadInput));
 
         const preview = document.createElement('img');
         preview.className = 'admin-pix-preview';
@@ -1208,7 +1392,8 @@
         copyInput.dataset.pixCopyCode = amount;
         copyLabel.append(copyInput);
 
-        card.append(title, urlLabel, dataInput, uploadLabel, preview, copyLabel);
+        card.append(title, urlLabel, dataInput, uploadField, preview, copyLabel);
+        uploadField.append(uploadTitle, uploadInput, uploadButton, fileStatus);
         adminPixPlans.append(card);
       });
     }
@@ -1308,6 +1493,11 @@
 
     async function saveAdminPaymentPlans(event) {
       event.preventDefault();
+      if (pendingPixQrReads > 0) {
+        adminPixMessage.dataset.status = 'error';
+        adminPixMessage.textContent = 'Aguarde a leitura das imagens selecionadas antes de salvar.';
+        return;
+      }
       adminPixMessage.textContent = '';
       adminPixMessage.dataset.status = '';
       const submitButton = adminPixForm.querySelector('button[type="submit"]');
@@ -1618,46 +1808,12 @@
       if (/^https?:\/\//i.test(urlInput.value.trim())) {
         preview.src = urlInput.value.trim();
         preview.hidden = false;
+        setPixFileStatus(amount, 'Usando a URL informada.');
       } else {
         preview.removeAttribute('src');
         preview.hidden = true;
+        setPixFileStatus(amount, 'Nenhum arquivo escolhido.');
       }
-    });
-    adminPixForm.addEventListener('change', (event) => {
-      const fileInput = event.target;
-      if (!fileInput.matches('[data-pix-qr-file]') || !fileInput.files.length) return;
-      const file = fileInput.files[0];
-      const allowedTypes = ['image/png', 'image/jpeg', 'image/webp'];
-      const amount = fileInput.dataset.planAmount;
-      if (!allowedTypes.includes(file.type) || file.size > 6000) {
-        adminPixMessage.dataset.status = 'error';
-        adminPixMessage.textContent = 'Selecione uma imagem PNG, JPG ou WebP de até 6 KB.';
-        fileInput.value = '';
-        return;
-      }
-      const reader = new FileReader();
-      reader.onload = () => {
-        const imageData = typeof reader.result === 'string' ? reader.result : '';
-        if (!imageData || imageData.length > 8192) {
-          adminPixMessage.dataset.status = 'error';
-          adminPixMessage.textContent = 'A imagem é grande demais. Selecione uma imagem de QR Code menor.';
-          fileInput.value = '';
-          return;
-        }
-        document.getElementById(`admin-pix-data-${amount}`).value = imageData;
-        document.getElementById(`admin-pix-url-${amount}`).value = '';
-        const preview = document.getElementById(`admin-pix-preview-${amount}`);
-        preview.src = imageData;
-        preview.hidden = false;
-        adminPixMessage.dataset.status = '';
-        adminPixMessage.textContent = 'Imagem carregada. Salve a configuração para disponibilizá-la aos usuários.';
-      };
-      reader.onerror = () => {
-        adminPixMessage.dataset.status = 'error';
-        adminPixMessage.textContent = 'Não foi possível ler o arquivo selecionado.';
-        fileInput.value = '';
-      };
-      reader.readAsDataURL(file);
     });
     pixToggleButton.addEventListener('click', () => {
       pixFields.hidden = !pixFields.hidden;
