@@ -861,7 +861,8 @@
       <section id="position-payment-pending-screen" class="position-payment-transition-screen" role="status" aria-live="polite" hidden tabindex="-1">
         <p class="position-payment-pending-message">Pagamento pendente, aguardando confirmação do sistema bancário. Após seu pagamento ser concluído, seu saldo será atualizado.</p>
       </section>
-      <!-- Estilo da ampulheta (coloque dentro da tag <style> ou onde ficam os estilos da tela do cronômetro) -->
+      <section id="position-payment-countdown-screen" class="position-payment-transition-screen" aria-label="Aguarde antes de tentar novamente" hidden tabindex="-1">
+        <!-- Estilo da ampulheta (coloque dentro da tag <style> ou onde ficam os estilos da tela do cronômetro) -->
 <style>
   .pix-hourglass-wrap {
     display: flex;
@@ -906,8 +907,7 @@
     <!-- Contorno do vidro da ampulheta -->
     <path d="M16 12H48V22L35 44L48 66V76H16V66L29 44L16 22V12Z" stroke="#0d1b3e" stroke-width="3.5" stroke-linejoin="round" />
   </svg>
-</div>section id="position-payment-countdown-screen" class="position-payment-transition-screen" aria-label="Aguarde antes de tentar novamente" hidden tabindex="-1">
-        <p id="position-payment-countdown" class="position-payment-countdown" role="timer" aria-live="off" tabindex="-1">02:00</p>
+</div><p id="position-payment-countdown" class="position-payment-countdown" role="timer" aria-live="off" tabindex="-1">02:00</p>
         <p class="position-payment-countdown-help">Aguarde a contagem para fazer sua próxima compra de posição.</p>
       </section>
     </dialog>
