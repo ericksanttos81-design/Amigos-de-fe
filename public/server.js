@@ -1,0 +1,1537 @@
+const http = require('node:http');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { randomBytes, randomInt, scrypt, timingSafeEqual } = require('node:crypto');
+const { promisify } = require('node:util');
+require('dotenv').config({ path: path.join(__dirname, '.env') });
+const { SMTPClient } = require('emailjs');
+
+const PORT = Number(process.env.PORT || 3000);
+const HOST = '0.0.0.0';
+const USERS_FILE = process.env.USERS_FILE || path.join(__dirname, 'users.json');
+const ADMIN_EMAIL = 'ericksanttos81@gmail.com';
+const ENTRY_CREDITS = 5;
+const RETURN_CREDITS = 10;
+const PAYMENT_PLAN_AMOUNTS = [5, 10, 15, 20, 25];
+const POSITION_PURCHASE_PENDING_MS = 5000;
+const POSITION_PURCHASE_COOLDOWN_MS = 120000;
+const PAYMENT_PLAN_TABLES = ['amigos_pix_config', 'amigos_configuracoes'];
+const MAX_QR_CODE_SOURCE_LENGTH = 32768;
+const MAX_PIX_COPY_PASTE_LENGTH = 2048;
+const scryptAsync = promisify(scrypt);
+const RESET_CODE_TTL_MS = 10 * 60 * 1000;
+const RESET_REQUEST_COOLDOWN_MS = 60 * 1000;
+const RESET_CODE_MAX_ATTEMPTS = 5;
+
+class HttpError extends Error {
+  constructor(status, message, code, details = {}) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+function createDefaultPaymentPlans() {
+  return Object.fromEntries(PAYMENT_PLAN_AMOUNTS.map((amount) => [
+    amount,
+    { qrCodeSrc: '', copyPasteCode: '' }
+  ]));
+}
+
+function isValidQrCodeSource(value) {
+  if (!value) return true;
+  if (value.length > MAX_QR_CODE_SOURCE_LENGTH) return false;
+  if (/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z\d+/]+={0,2}$/i.test(value)) return true;
+  try {
+    const url = new URL(value);
+    return ['http:', 'https:'].includes(url.protocol) && Boolean(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function validatePaymentPlans(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new HttpError(400, 'Informe as configurações de Pix de todos os planos.', 'INVALID_PAYMENT_PLANS');
+  }
+  const paymentPlans = {};
+  for (const amount of PAYMENT_PLAN_AMOUNTS) {
+    const plan = value[String(amount)];
+    if (!plan || typeof plan !== 'object' || Array.isArray(plan)) {
+      throw new HttpError(400, `A configuração de Pix para R$ ${amount} está inválida.`, 'INVALID_PAYMENT_PLAN');
+    }
+    const qrCodeSrc = typeof plan.qrCodeSrc === 'string' ? plan.qrCodeSrc.trim() : null;
+    const copyPasteCode = typeof plan.copyPasteCode === 'string' ? plan.copyPasteCode.trim() : null;
+    if (
+      qrCodeSrc === null ||
+      copyPasteCode === null ||
+      !isValidQrCodeSource(qrCodeSrc) ||
+      copyPasteCode.length > MAX_PIX_COPY_PASTE_LENGTH
+    ) {
+      throw new HttpError(400, `Confira os dados da configuração de Pix para R$ ${amount}.`, 'INVALID_PAYMENT_PLAN');
+    }
+    paymentPlans[amount] = { qrCodeSrc, copyPasteCode };
+  }
+  return paymentPlans;
+}
+
+function normalizeStoredPaymentPlans(value) {
+  const storedPlans = value && typeof value === 'object' && !Array.isArray(value)
+    ? value.paymentPlans || value.payment_plans || value
+    : {};
+  const paymentPlans = createDefaultPaymentPlans();
+  for (const amount of PAYMENT_PLAN_AMOUNTS) {
+    const plan = storedPlans[String(amount)];
+    if (!plan || typeof plan !== 'object' || Array.isArray(plan)) continue;
+    const qrCodeSrc = typeof plan.qrCodeSrc === 'string' ? plan.qrCodeSrc.trim() : '';
+    const copyPasteCode = typeof plan.copyPasteCode === 'string' ? plan.copyPasteCode.trim() : '';
+    paymentPlans[amount] = {
+      qrCodeSrc: isValidQrCodeSource(qrCodeSrc) ? qrCodeSrc : '',
+      copyPasteCode: copyPasteCode.length <= MAX_PIX_COPY_PASTE_LENGTH ? copyPasteCode : ''
+    };
+  }
+  return paymentPlans;
+}
+
+function hasConfiguredPaymentPlans(paymentPlans) {
+  return PAYMENT_PLAN_AMOUNTS.some((amount) =>
+    paymentPlans[amount].qrCodeSrc || paymentPlans[amount].copyPasteCode
+  );
+}
+
+function createInitialState() {
+  return {
+    balance: 0,
+    nextPositionId: 1,
+    needsNextCycle: false,
+    positions: [],
+    dailyPositionPurchases: [],
+    positionPurchases: [],
+    positionPurchaseCooldownStartedAt: 0,
+    positionPurchaseCooldownUntil: 0
+  };
+}
+
+function getPositionPurchaseCooldown(state, now = Date.now()) {
+  const startedAt = Number(state.positionPurchaseCooldownStartedAt);
+  const until = Number(state.positionPurchaseCooldownUntil);
+  if (
+    !Number.isFinite(startedAt) ||
+    !Number.isFinite(until) ||
+    until <= startedAt ||
+    until <= now
+  ) {
+    state.positionPurchaseCooldownStartedAt = 0;
+    state.positionPurchaseCooldownUntil = 0;
+    return null;
+  }
+  return { startedAt, until };
+}
+
+function createPosition(state, stage) {
+  const position = {
+    id: state.nextPositionId++,
+    entryCredits: ENTRY_CREDITS,
+    stage,
+    status: 'active'
+  };
+  state.positions.push(position);
+  return position;
+}
+
+function getPositionDay(date) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).formatToParts(date);
+  const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+  return `${values.year}-${values.month}-${values.day}`;
+}
+
+function getDailyPositionCount(state, date = new Date()) {
+  if (!Array.isArray(state.dailyPositionPurchases)) state.dailyPositionPurchases = [];
+  const today = getPositionDay(date);
+  return state.dailyPositionPurchases.find((purchase) => purchase.date === today)?.count || 0;
+}
+
+function getPositionPurchaseSummary(state) {
+  const summary = { total: 0, byValue: { 5: 0, 10: 0 } };
+  if (!Array.isArray(state.positionPurchases)) return summary;
+  for (const purchase of state.positionPurchases) {
+    if (![5, 10].includes(purchase.unitValue) || !Number.isInteger(purchase.quantity) || purchase.quantity < 1) {
+      continue;
+    }
+    summary.total += purchase.quantity;
+    summary.byValue[purchase.unitValue] += purchase.quantity;
+  }
+  return summary;
+}
+
+function buildQueues(users) {
+  const approved = [];
+  for (const [storedEmail, user] of Object.entries(users.users)) {
+    const email = normalizeEmailAddress(user.email || storedEmail);
+    const name = typeof user.name === 'string' && user.name ? user.name : 'Sem nome';
+    const purchases = Array.isArray(user.state && user.state.positionPurchases)
+      ? user.state.positionPurchases
+      : [];
+    for (const purchase of purchases) {
+      if (purchase.status !== 'aprovado' || ![5, 10].includes(purchase.unitValue)) continue;
+      if (!Number.isInteger(purchase.quantity) || purchase.quantity < 1) continue;
+      approved.push({
+        email,
+        name,
+        unitValue: purchase.unitValue,
+        quantity: purchase.quantity,
+        approvedAt: Number(purchase.approvedAt) || 0,
+        order: approved.length
+      });
+    }
+  }
+  approved.sort((a, b) => a.approvedAt - b.approvedAt || a.order - b.order);
+  const queues = { 5: [], 10: [] };
+  for (const item of approved) {
+    for (let index = 0; index < item.quantity; index += 1) {
+      const list = queues[item.unitValue];
+      list.push({
+        position: list.length + 1,
+        name: item.name,
+        email: item.email,
+        approvedAt: item.approvedAt
+      });
+    }
+  }
+  return queues;
+}
+
+function normalizeEmailAddress(email) {
+  return typeof email === 'string' ? email.trim().toLowerCase() : '';
+}
+
+function isAuthorizedAdministrator(user, email) {
+  return Boolean(
+    user &&
+    user.role === 'admin' &&
+    user.adminAccessProvisioned === true &&
+    normalizeEmailAddress(user.email || email) === ADMIN_EMAIL
+  );
+}
+
+function isValidAdminBootstrapPassword(password) {
+  return typeof password === 'string' && password.length >= 8 && password.length <= 128;
+}
+
+function matchesAdminBootstrapPassword(password, bootstrapPassword) {
+  if (!isValidAdminBootstrapPassword(bootstrapPassword) || typeof password !== 'string') return false;
+  const provided = Buffer.from(password, 'utf8');
+  const expected = Buffer.from(bootstrapPassword, 'utf8');
+  return provided.length === expected.length && timingSafeEqual(provided, expected);
+}
+
+function hasAuthorizedAdministrator(users) {
+  return Object.entries(users.users).some(([email, user]) =>
+    isAuthorizedAdministrator(user, email)
+  );
+}
+
+function synchronizeAdministratorRoles(users) {
+  let changed = false;
+  for (const [storedEmail, user] of Object.entries(users.users)) {
+    const email = normalizeEmailAddress(user.email || storedEmail);
+    const canonicalKey = normalizeEmailAddress(storedEmail);
+    if (canonicalKey && canonicalKey !== storedEmail && !users.users[canonicalKey]) {
+      delete users.users[storedEmail];
+      users.users[canonicalKey] = user;
+      user.email = email || canonicalKey;
+      changed = true;
+    }
+    if (
+      email === ADMIN_EMAIL &&
+      (user.adminAccessProvisioned === true || user.adminEmailVerified === true)
+    ) {
+      if (user.role !== 'admin' || user.adminAccessProvisioned !== true || user.adminEmailVerified !== undefined) {
+        user.role = 'admin';
+        user.adminAccessProvisioned = true;
+        delete user.adminEmailVerified;
+        changed = true;
+      }
+    } else if (user.role === 'admin' && !isAuthorizedAdministrator(user, email)) {
+      user.role = 'user';
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+function backfillPurchaseIds(users) {
+  let changed = false;
+  for (const [storedEmail, user] of Object.entries(users.users)) {
+    const purchases = user && user.state && Array.isArray(user.state.positionPurchases)
+      ? user.state.positionPurchases
+      : [];
+    const emailHex = Buffer.from(normalizeEmailAddress(user.email || storedEmail)).toString('hex').slice(0, 24);
+    purchases.forEach((purchase, index) => {
+      if (purchase && !purchase.id) {
+        purchase.id = `legacy-${emailHex}-${index}`;
+        changed = true;
+      }
+    });
+  }
+  return changed;
+}
+
+function createReferralCode(users) {
+  let referralCode;
+  do {
+    referralCode = randomBytes(6).toString('hex').toUpperCase();
+  } while (Object.values(users.users).some((user) => user.referralCode === referralCode));
+  return referralCode;
+}
+
+function getAdminUserOverview(email, user) {
+  const state = user.state || createInitialState();
+  const positionPurchases = Array.isArray(state.positionPurchases)
+    ? state.positionPurchases
+      .filter((purchase) =>
+        [5, 10].includes(purchase.unitValue) &&
+        Number.isInteger(purchase.quantity) &&
+        purchase.quantity > 0
+      )
+      .map((purchase) => ({
+        id: purchase.id || null,
+        date: purchase.date,
+        unitValue: purchase.unitValue,
+        quantity: purchase.quantity,
+        totalValue: purchase.unitValue * purchase.quantity,
+        status: purchase.status || 'pendente'
+      }))
+    : [];
+  const referralCode = user.referralCode || null;
+
+  return {
+    name: user.name,
+    email: user.email || email,
+    role: isAuthorizedAdministrator(user, email) ? 'admin' : 'user',
+    phone: user.phone || null,
+    pixKey: user.pixKey || null,
+    purchases: positionPurchases,
+    positionSummary: getPositionPurchaseSummary(state),
+    needsNextCycle: Boolean(state.needsNextCycle),
+    queues: user.queues && typeof user.queues === 'object' ? user.queues : { 5: [], 10: [] },
+    withdrawals: Array.isArray(user.withdrawals) ? user.withdrawals : [],
+    recommitments: Array.isArray(user.recommitments) ? user.recommitments : [],
+    referralCode,
+    referralLink: referralCode ? `/?ref=${encodeURIComponent(referralCode)}` : null,
+    referrals: Array.isArray(user.referrals) ? user.referrals : []
+  };
+}
+
+function startPosition(state, date = new Date(), amount = 1, unitValue = 5, confirmationId = '') {
+  if (!Number.isInteger(amount) || amount < 1 || amount > 3) {
+    throw new HttpError(400, 'Escolha entre 1 e 3 posições por compra.', 'INVALID_POSITION_AMOUNT');
+  }
+  if (![5, 10].includes(unitValue)) {
+    throw new HttpError(400, 'Escolha um plano de R$ 5 ou R$ 10 por posição.', 'INVALID_POSITION_VALUE');
+  }
+  const dailyPositionCount = getDailyPositionCount(state, date);
+  const remainingPositions = 15 - dailyPositionCount;
+  if (amount > remainingPositions) {
+    const message = remainingPositions === 0
+      ? 'O limite de posição diária acabou. Tente novamente amanhã.'
+      : `O limite diário é de 15 posições. Restam apenas ${remainingPositions} posição(ões) hoje.`;
+    throw new HttpError(429, message, 'DAILY_POSITION_LIMIT');
+  }
+  if (state.needsNextCycle) {
+    throw new HttpError(409, 'Continue a etapa pendente para iniciar o próximo ciclo.', 'CYCLE_PENDING');
+  }
+  const today = getPositionDay(date);
+  let purchase = state.dailyPositionPurchases.find((item) => item.date === today);
+  if (!purchase) {
+    purchase = { date: today, count: 0 };
+    state.dailyPositionPurchases.push(purchase);
+  }
+  purchase.count += amount;
+  if (!Array.isArray(state.positionPurchases)) state.positionPurchases = [];
+  const positionPurchase = {
+    id: confirmationId || `${today}-${randomBytes(6).toString('hex')}`,
+    date: today,
+    unitValue,
+    quantity: amount,
+    status: 'pendente'
+  };
+  if (confirmationId) positionPurchase.confirmationId = confirmationId;
+  state.positionPurchases.push(positionPurchase);
+  let firstPosition;
+  for (let index = 0; index < amount; index += 1) {
+    const position = createPosition(state, 'initial');
+    if (!firstPosition) firstPosition = position;
+  }
+  return firstPosition;
+}
+
+function continueSimulation(state) {
+  if (!state.needsNextCycle) {
+    throw new HttpError(409, 'Não há etapa pendente para continuar.', 'NO_PENDING_CYCLE');
+  }
+  const position = createPosition(state, 'initial');
+  state.needsNextCycle = false;
+  return position;
+}
+
+function simulateReturn(state, id) {
+  const position = state.positions.find((item) => item.id === id);
+  if (!position || position.status !== 'active') {
+    throw new HttpError(404, 'Posição ativa não encontrada.', 'POSITION_NOT_FOUND');
+  }
+
+  position.status = 'completed';
+  position.returnCredits = RETURN_CREDITS;
+
+  if (position.stage === 'initial') {
+    state.balance += ENTRY_CREDITS;
+    const recycledPosition = createPosition(state, 'recycled');
+    return { position, recycledPosition };
+  }
+
+  state.balance += RETURN_CREDITS;
+  state.needsNextCycle = true;
+  return { position, recycledPosition: null };
+}
+
+function isValidCpf(value) {
+  const digits = normalizeCpf(value);
+  if (!/^\d{11}$/.test(digits) || /^(\d)\1{10}$/.test(digits)) return false;
+
+  const calculateDigit = (partial, initialWeight) => {
+    let sum = 0;
+    for (let index = 0; index < partial.length; index += 1) {
+      sum += Number(partial[index]) * (initialWeight - index);
+    }
+    const digit = (sum * 10) % 11;
+    return digit === 10 ? 0 : digit;
+  };
+
+  return calculateDigit(digits.slice(0, 9), 10) === Number(digits[9]) &&
+    calculateDigit(digits.slice(0, 10), 11) === Number(digits[10]);
+}
+
+function normalizeCpf(value) {
+  return typeof value === 'string' ? value.replace(/[.\-\s]/g, '') : '';
+}
+
+function getUserCpf(user) {
+  const cpf = user.cpf || (user.pixKey && user.pixKey.type === 'cpf' ? user.pixKey.value : '');
+  return normalizeCpf(cpf);
+}
+
+function isValidPixKey(type, value) {
+  if (type === 'random') return /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(value);
+  if (type === 'email') return value.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+  if (type === 'cpf') return isValidCpf(value);
+  return false;
+}
+
+function normalizePixKey(type, value) {
+  if (type === 'cpf') return value.replace(/\D/g, '');
+  if (type === 'email' || type === 'random') return value.toLowerCase();
+  return value;
+}
+
+function normalizeBrazilianPhone(value) {
+  const digits = value.replace(/\D/g, '');
+  if (digits.startsWith('55') && (digits.length === 12 || digits.length === 13)) {
+    return digits.slice(2);
+  }
+  return digits;
+}
+
+function isValidBrazilianPhone(value) {
+  const digits = normalizeBrazilianPhone(value);
+  return /^[1-9]\d[2-9]\d{7,8}$/.test(digits) && !/^(\d)\1+$/.test(digits);
+}
+
+async function loadUsers(filePath = USERS_FILE) {
+  try {
+    const contents = await fs.readFile(filePath, 'utf8');
+    const store = JSON.parse(contents);
+    if (!store || typeof store.users !== 'object' || Array.isArray(store.users)) {
+      throw new Error('Formato de usuários inválido.');
+    }
+    return store;
+  } catch (error) {
+    if (error.code === 'ENOENT') return { users: {} };
+    throw error;
+  }
+}
+
+async function saveUsers(store, filePath = USERS_FILE) {
+  const temporaryPath = `${filePath}.tmp`;
+  await fs.writeFile(temporaryPath, JSON.stringify(store, null, 2), 'utf8');
+  await fs.rename(temporaryPath, filePath);
+}
+
+function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch }) {
+  if (!url && !secretKey) return null;
+  if (!url || !secretKey) {
+    throw new Error('Configure SUPABASE_URL e SUPABASE_SECRET_KEY juntos.');
+  }
+  if (typeof fetchImpl !== 'function') {
+    throw new Error('Este runtime não oferece fetch para conectar ao Supabase.');
+  }
+
+  const parsedUrl = new URL(url);
+  if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
+    throw new Error('SUPABASE_URL deve usar HTTP ou HTTPS.');
+  }
+  const restEndpoint = `${url.replace(/\/+$/, '')}/rest/v1`;
+  const authHeaders = {
+    apikey: secretKey,
+    Authorization: `Bearer ${secretKey}`
+  };
+  let paymentPlanStorageTable = PAYMENT_PLAN_TABLES[0];
+
+  async function request(table, method, query, body, prefer) {
+    const response = await fetchImpl(`${restEndpoint}/${table}${query}`, {
+      method,
+      headers: {
+        ...authHeaders,
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+        ...(prefer ? { Prefer: prefer } : {})
+      },
+      ...(body ? { body: JSON.stringify(body) } : {})
+    });
+    if (!response.ok) {
+      const responseBody = await response.text();
+      const error = new Error(`Supabase ${table} ${method} falhou (HTTP ${response.status}).`);
+      error.status = response.status;
+      error.responseBody = responseBody;
+      try {
+        error.code = JSON.parse(responseBody).code;
+      } catch {
+        error.code = '';
+      }
+      error.isMissingColumn = /column .* does not exist|could not find the .* column|PGRST204|schema cache/i.test(responseBody);
+      const missingColumnMatch = responseBody.match(/column\s+(?:[\w"]+\.)?["']?([a-z_]\w*)["']?\s+does not exist/i) ||
+        responseBody.match(/the\s+['"]([^'"]+)['"]\s+column/i);
+      error.missingColumn = missingColumnMatch && missingColumnMatch[1];
+      error.isCpfConflict = response.status === 409 &&
+        responseBody.includes('amigos_usuarios_cpf_unique');
+      throw error;
+    }
+    if (response.status === 204) return null;
+    const content = await response.text();
+    return content ? JSON.parse(content) : null;
+  }
+
+  async function save(store, filePath) {
+    const rows = Object.entries(store.users).map(([email, user]) => ({
+      email: normalizeEmailAddress(user.email || email),
+      name: typeof user.name === 'string' ? user.name : '',
+      cpf: normalizeCpf(user.cpf) || null,
+      pix_key: user.pixKey || null,
+      user_data: user
+    }));
+    if (rows.length) {
+      let rowsToSave = rows;
+      while (true) {
+        try {
+          await request('amigos_usuarios', 'POST', '?on_conflict=email', rowsToSave, 'resolution=merge-duplicates,return=minimal');
+          break;
+        } catch (error) {
+          const missingColumn = error.missingColumn;
+          if (
+            !error.isMissingColumn ||
+            !missingColumn ||
+            ['email', 'user_data'].includes(missingColumn) ||
+            !rowsToSave.some((row) => Object.prototype.hasOwnProperty.call(row, missingColumn))
+          ) {
+            throw error;
+          }
+          console.error(
+            `A tabela amigos_usuarios não possui a coluna ${missingColumn}; tentando sincronizar os dados completos em user_data.`,
+            error
+          );
+          rowsToSave = rowsToSave.map((row) => {
+            const compatibleRow = { ...row };
+            delete compatibleRow[missingColumn];
+            return compatibleRow;
+          });
+        }
+      }
+    }
+    await saveUsers(store, filePath);
+  }
+
+  async function load(filePath) {
+    let columns = ['email', 'name', 'cpf', 'pix_key', 'user_data'];
+    let rows;
+    while (true) {
+      try {
+        rows = await request('amigos_usuarios', 'GET', `?select=${columns.join(',')}`);
+        break;
+      } catch (error) {
+        const missingColumn = error.missingColumn;
+        if (
+          !error.isMissingColumn ||
+          !missingColumn ||
+          ['email', 'user_data'].includes(missingColumn) ||
+          !columns.includes(missingColumn)
+        ) {
+          throw error;
+        }
+        console.error(
+          `A tabela amigos_usuarios não possui a coluna ${missingColumn}; carregando essa informação de user_data.`,
+          error
+        );
+        columns = columns.filter((column) => column !== missingColumn);
+      }
+    }
+    if (!Array.isArray(rows)) {
+      throw new Error('Resposta inválida do Supabase amigos_usuarios.');
+    }
+    if (rows.length) {
+      const users = {};
+      for (const row of rows) {
+        const email = normalizeEmailAddress(row.email);
+        if (!email || !row.user_data || typeof row.user_data !== 'object' || Array.isArray(row.user_data)) {
+          throw new Error('Registro inválido na tabela Supabase amigos_usuarios.');
+        }
+        const user = { ...row.user_data, email };
+        if (typeof row.name === 'string') user.name = row.name;
+        const cpf = normalizeCpf(row.cpf || user.cpf);
+        if (cpf) user.cpf = cpf;
+        if (Object.prototype.hasOwnProperty.call(row, 'pix_key')) {
+          if (row.pix_key == null) delete user.pixKey;
+          else user.pixKey = row.pix_key;
+        }
+        users[email] = user;
+      }
+      return { users };
+    }
+
+    const localStore = await loadUsers(filePath);
+    if (Object.keys(localStore.users).length) await save(localStore, filePath);
+    return localStore;
+  }
+
+  async function loadPaymentPlans(filePath) {
+    const availableTables = [];
+    const failures = [];
+    for (const table of PAYMENT_PLAN_TABLES) {
+      try {
+        const rows = await request(
+          table,
+          'GET',
+          '?setting_name=eq.payment_plans&select=setting_value'
+        );
+        if (!Array.isArray(rows) || rows.length > 1) {
+          throw new Error(`Resposta inválida do Supabase ${table}.`);
+        }
+        availableTables.push({
+          table,
+          paymentPlans: rows.length ? normalizeStoredPaymentPlans(rows[0].setting_value) : null
+        });
+      } catch (error) {
+        failures.push({ table, error });
+      }
+    }
+
+    const configuredTable = availableTables.find((entry) =>
+      entry.paymentPlans && hasConfiguredPaymentPlans(entry.paymentPlans)
+    );
+    if (configuredTable) {
+      paymentPlanStorageTable = configuredTable.table;
+      return configuredTable.paymentPlans;
+    }
+    if (availableTables.length) paymentPlanStorageTable = availableTables[0].table;
+
+    try {
+      const localStore = await loadUsers(filePath);
+      const localPaymentPlans = normalizeStoredPaymentPlans(localStore.paymentPlans);
+      if (hasConfiguredPaymentPlans(localPaymentPlans)) return localPaymentPlans;
+    } catch (error) {
+      console.error('Falha ao carregar o fallback local das configurações Pix:', error);
+    }
+
+    if (failures.length === PAYMENT_PLAN_TABLES.length) {
+      console.error(
+        'Falha ao carregar configurações Pix do Supabase; usando planos padrão.',
+        failures.map(({ table, error }) => ({ table, error }))
+      );
+    } else if (failures.length) {
+      console.warn('Uma tabela de configurações Pix do Supabase está indisponível; usando a fonte disponível.', failures);
+    }
+    return createDefaultPaymentPlans();
+  }
+
+  async function savePaymentPlans(store) {
+    await request(
+      paymentPlanStorageTable,
+      'POST',
+      '?on_conflict=setting_name',
+      [{
+        setting_name: 'payment_plans',
+        setting_value: store.paymentPlans,
+        updated_at: new Date().toISOString()
+      }],
+      'resolution=merge-duplicates,return=minimal'
+    );
+  }
+
+  return { load, save, loadPaymentPlans, savePaymentPlans };
+}
+
+function createRecoveryEmailSender(env = process.env) {
+  const configKeys = ['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'SMTP_FROM'];
+  if (!configKeys.some((key) => env[key])) return null;
+
+  const host = env.SMTP_HOST;
+  const username = env.SMTP_USER;
+  const password = env.SMTP_PASS;
+  const from = env.SMTP_FROM || username;
+  const port = env.SMTP_PORT ? Number(env.SMTP_PORT) : 587;
+  const ssl = env.SMTP_SECURE ? env.SMTP_SECURE === 'true' : port === 465;
+  const tls = env.SMTP_TLS ? env.SMTP_TLS === 'true' : port !== 465;
+  if (!host || !from || !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('Configuração SMTP inválida. Defina SMTP_HOST, uma origem SMTP_FROM e uma porta válida.');
+  }
+  if (Boolean(username) !== Boolean(password)) {
+    throw new Error('Defina SMTP_USER e SMTP_PASS juntos, ou deixe ambos vazios.');
+  }
+  if (ssl && tls) {
+    throw new Error('SMTP_SECURE e SMTP_TLS não podem estar ativos ao mesmo tempo.');
+  }
+
+  const client = new SMTPClient({
+    host,
+    port,
+    ssl,
+    tls,
+    ...(username ? { user: username, password } : {})
+  });
+  return (email, code) => client.sendAsync({
+    from,
+    to: email,
+    subject: 'Código para redefinir sua senha',
+    text: `Seu código para redefinir a senha é ${code}. Ele expira em 10 minutos. Se você não solicitou esta alteração, ignore este e-mail.`
+  });
+}
+
+function readSession(request, sessions) {
+  const cookie = request.headers.cookie || '';
+  const match = cookie.match(/(?:^|;\s*)sid=([a-f0-9]{64})(?:;|$)/);
+  return match ? sessions.get(match[1]) : null;
+}
+
+function setSession(response, request, sessions, email) {
+  const id = randomBytes(32).toString('hex');
+  sessions.set(id, email);
+  const secure = request.socket.encrypted ? '; Secure' : '';
+  response.setHeader('Set-Cookie', `sid=${id}; HttpOnly; SameSite=Lax; Path=/${secure}`);
+}
+
+function clearSession(request, response, sessions) {
+  const cookie = request.headers.cookie || '';
+  const match = cookie.match(/(?:^|;\s*)sid=([a-f0-9]{64})(?:;|$)/);
+  if (match) sessions.delete(match[1]);
+  const secure = request.socket.encrypted ? '; Secure' : '';
+  response.setHeader('Set-Cookie', `sid=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure}`);
+}
+
+function sendJson(response, status, data) {
+  response.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store'
+  });
+  response.end(JSON.stringify(data));
+}
+
+function readBody(request) {
+  return new Promise((resolve, reject) => {
+    let body = '';
+    request.setEncoding('utf8');
+    request.on('data', (chunk) => {
+      body += chunk;
+      if (body.length > 200_000) {
+        reject(new HttpError(413, 'Requisição muito grande.', 'BODY_TOO_LARGE'));
+        request.destroy();
+      }
+    });
+    request.on('end', () => {
+      if (!body) return resolve({});
+      try {
+        resolve(JSON.parse(body));
+      } catch {
+        reject(new HttpError(400, 'JSON inválido.', 'INVALID_JSON'));
+      }
+    });
+    request.on('error', reject);
+  });
+}
+
+function createServer(options = {}) {
+  const usersFilePath = options.usersFilePath || USERS_FILE;
+  const supabaseStore = options.supabaseEnabled === false
+    ? null
+    : createSupabaseUserStore({
+      url: Object.prototype.hasOwnProperty.call(options, 'supabaseUrl')
+        ? options.supabaseUrl
+        : process.env.SUPABASE_URL,
+      secretKey: Object.prototype.hasOwnProperty.call(options, 'supabaseSecretKey')
+        ? options.supabaseSecretKey
+        : process.env.SUPABASE_SECRET_KEY,
+      fetchImpl: options.fetchImpl
+    });
+  const persistUsers = (users) => supabaseStore
+    ? supabaseStore.save(users, usersFilePath)
+    : saveUsers(users, usersFilePath);
+  const persistPaymentPlans = (users) => supabaseStore
+    ? supabaseStore.savePaymentPlans(users, usersFilePath)
+    : saveUsers(users, usersFilePath);
+  const configuredAdminBootstrapPassword = Object.prototype.hasOwnProperty.call(options, 'adminBootstrapPassword')
+    ? options.adminBootstrapPassword
+    : process.env.ADMIN_BOOTSTRAP_PASSWORD || '';
+  if (
+    typeof configuredAdminBootstrapPassword === 'string' &&
+    configuredAdminBootstrapPassword !== '' &&
+    !isValidAdminBootstrapPassword(configuredAdminBootstrapPassword)
+  ) {
+    throw new Error('ADMIN_BOOTSTRAP_PASSWORD deve ter entre 8 e 128 caracteres.');
+  }
+  let adminBootstrapPassword = typeof configuredAdminBootstrapPassword === 'string'
+    ? configuredAdminBootstrapPassword
+    : '';
+  const authenticatedSessions = new Map();
+  const registeringCpfs = new Set();
+  const recoveryRequests = new Map();
+  let adminRegistrationInProgress = false;
+  const sendRecoveryEmail = Object.prototype.hasOwnProperty.call(options, 'sendRecoveryEmail')
+    ? options.sendRecoveryEmail
+    : createRecoveryEmailSender();
+  const loadPersistentUsers = supabaseStore
+    ? supabaseStore.load(usersFilePath)
+    : loadUsers(usersFilePath);
+  const usersPromise = loadPersistentUsers
+    .then(async (users) => {
+      users.paymentPlans = supabaseStore
+        ? await supabaseStore.loadPaymentPlans(usersFilePath)
+        : normalizeStoredPaymentPlans(users.paymentPlans);
+      const idsBackfilled = backfillPurchaseIds(users);
+      if (synchronizeAdministratorRoles(users) || idsBackfilled) {
+        await persistUsers(users);
+      }
+      return users;
+    })
+    .then((users) => ({ users }), (error) => {
+      console.error('Falha ao inicializar o armazenamento de contas:', error);
+      return { error };
+    });
+
+  function getUserStoreWriteError(error, operation) {
+    if (error.isCpfConflict) {
+      return new HttpError(409, 'Conta já existente', 'CPF_IN_USE');
+    }
+    console.error(`Falha ao ${operation} no armazenamento de contas:`, error);
+    return new HttpError(
+      503,
+      'Não foi possível salvar os dados da conta no armazenamento configurado. Verifique a conexão e o schema do banco e tente novamente.',
+      'USER_STORE_WRITE_FAILED'
+    );
+  }
+
+  async function provisionAdministrator(users, email, password, profile = {}) {
+    if (email !== ADMIN_EMAIL || !matchesAdminBootstrapPassword(password, adminBootstrapPassword)) {
+      throw new HttpError(403, 'A senha inicial de ADM não é válida.', 'INVALID_ADMIN_BOOTSTRAP_PASSWORD');
+    }
+    if (adminRegistrationInProgress) {
+      throw new HttpError(409, 'A configuração do ADM já está em andamento.', 'ADMIN_REGISTRATION_IN_PROGRESS');
+    }
+
+    adminRegistrationInProgress = true;
+    try {
+      const salt = randomBytes(16);
+      const derivedKey = await scryptAsync(password, salt, 64);
+      const existingEntry = Object.entries(users.users).find(([storedEmail, user]) =>
+        normalizeEmailAddress(storedEmail) === email ||
+        normalizeEmailAddress(user.email) === email
+      );
+      const existingKey = existingEntry && existingEntry[0];
+      const previousUser = existingEntry && existingEntry[1];
+      const user = previousUser ? { ...previousUser } : {
+        name: profile.name || 'Administrador',
+        email,
+        referralCode: createReferralCode(users),
+        referrals: [],
+        state: createInitialState()
+      };
+      if (!previousUser && profile.phone) user.phone = profile.phone;
+      if (!previousUser && profile.cpf) user.cpf = profile.cpf;
+      if (!previousUser && profile.pixKey) user.pixKey = profile.pixKey;
+      user.email = email;
+      user.role = 'admin';
+      user.adminAccessProvisioned = true;
+      user.passwordHash = `${salt.toString('hex')}:${derivedKey.toString('hex')}`;
+      if (!user.name) user.name = 'Administrador';
+      if (!user.referralCode) user.referralCode = createReferralCode(users);
+      if (!Array.isArray(user.referrals)) user.referrals = [];
+      if (!user.state || typeof user.state !== 'object') user.state = createInitialState();
+      delete user.adminEmailVerified;
+      delete user.passwordReset;
+
+      users.users[email] = user;
+      if (existingKey && existingKey !== email) delete users.users[existingKey];
+      try {
+        await persistUsers(users);
+      } catch (error) {
+        delete users.users[email];
+        if (existingKey) users.users[existingKey] = previousUser;
+        throw getUserStoreWriteError(error, 'salvar a conta ADM');
+      }
+
+      adminBootstrapPassword = '';
+      recoveryRequests.delete(email);
+      for (const [sessionId, sessionEmail] of authenticatedSessions) {
+        if (normalizeEmailAddress(sessionEmail) === email) authenticatedSessions.delete(sessionId);
+      }
+      return user;
+    } finally {
+      adminRegistrationInProgress = false;
+    }
+  }
+
+  const server = http.createServer(async (request, response) => {
+    try {
+      const url = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
+
+      if (request.method === 'GET' && url.pathname === '/') {
+        const html = await fs.readFile(path.join(__dirname, 'public', 'index.html'));
+        response.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store'
+        });
+        response.end(html);
+        return;
+      }
+
+      if (request.method === 'GET' && url.pathname === '/assets/amigos-de-fe.png') {
+        try {
+          const logo = await fs.readFile(path.join(__dirname, 'public', 'assets', 'amigos-de-fe.png'));
+          response.writeHead(200, {
+            'Content-Type': 'image/png',
+            'Cache-Control': 'public, max-age=3600'
+          });
+          response.end(logo);
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+          sendJson(response, 404, { error: 'Imagem do logótipo não encontrada.' });
+        }
+        return;
+      }
+
+      const usersResult = await usersPromise;
+      if (usersResult.error) {
+        sendJson(response, 503, {
+          error: 'Não foi possível carregar as contas do armazenamento configurado. Verifique a conexão e o schema do banco e tente novamente.',
+          code: 'USER_STORE_UNAVAILABLE'
+        });
+        return;
+      }
+      const users = usersResult.users;
+
+      if (request.method === 'POST' && url.pathname === '/api/forgot-password') {
+        const body = await readBody(request);
+        const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+        if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+          throw new HttpError(400, 'Informe um e-mail válido.', 'INVALID_EMAIL');
+        }
+
+        const now = Date.now();
+        const lastRequestedAt = recoveryRequests.get(email);
+        if (lastRequestedAt && now - lastRequestedAt < RESET_REQUEST_COOLDOWN_MS) {
+          throw new HttpError(429, 'Aguarde um minuto antes de solicitar outro código.', 'RESET_RATE_LIMIT');
+        }
+        recoveryRequests.set(email, now);
+
+        const user = users.users[email];
+        if (user && isAuthorizedAdministrator(user, email) && !sendRecoveryEmail) {
+          recoveryRequests.delete(email);
+          throw new HttpError(503, 'A recuperação da senha ADM pelo fluxo Esqueci a senha exige envio de e-mail. Configure SMTP no servidor.', 'ADMIN_RECOVERY_EMAIL_NOT_CONFIGURED');
+        }
+        if (!user) {
+          sendJson(response, 200, sendRecoveryEmail ? { sent: true } : { sent: true, mode: 'demo' });
+          return;
+        }
+
+        const code = String(randomInt(0, 100_000_000)).padStart(8, '0');
+        const salt = randomBytes(16);
+        const codeHash = await scryptAsync(code, salt, 64);
+        user.passwordReset = {
+          salt: salt.toString('hex'),
+          codeHash: codeHash.toString('hex'),
+          expiresAt: now + RESET_CODE_TTL_MS,
+          attempts: 0
+        };
+        await persistUsers(users);
+
+        if (sendRecoveryEmail) {
+          try {
+            await sendRecoveryEmail(email, code);
+          } catch (error) {
+            console.error('Falha ao enviar e-mail de recuperação:', error);
+            delete user.passwordReset;
+            recoveryRequests.delete(email);
+            await persistUsers(users);
+            throw new HttpError(503, 'Não foi possível enviar o e-mail agora. Tente novamente mais tarde.', 'EMAIL_SEND_FAILED');
+          }
+          sendJson(response, 200, { sent: true });
+          return;
+        }
+
+        sendJson(response, 200, { sent: true, mode: 'demo', demoCode: code });
+        return;
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/reset-password') {
+        const body = await readBody(request);
+        const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+        const code = typeof body.code === 'string' ? body.code.trim() : '';
+        const password = typeof body.password === 'string' ? body.password : '';
+
+        if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+          throw new HttpError(400, 'Informe um e-mail válido.', 'INVALID_EMAIL');
+        }
+        if (!/^\d{8}$/.test(code)) {
+          throw new HttpError(400, 'Informe o código de 8 dígitos.', 'INVALID_RESET_CODE');
+        }
+        if (password.length < 8 || password.length > 128) {
+          throw new HttpError(400, 'A nova senha deve ter entre 8 e 128 caracteres.', 'INVALID_PASSWORD');
+        }
+
+        const user = users.users[email];
+        const challenge = user && user.passwordReset;
+        if (
+          !challenge ||
+          !Number.isFinite(challenge.expiresAt) ||
+          challenge.expiresAt <= Date.now() ||
+          !Number.isInteger(challenge.attempts) ||
+          challenge.attempts >= RESET_CODE_MAX_ATTEMPTS
+        ) {
+          if (user && challenge) {
+            delete user.passwordReset;
+            await persistUsers(users);
+          }
+          throw new HttpError(400, 'Código inválido ou expirado. Solicite um novo código.', 'INVALID_RESET_CODE');
+        }
+
+        const expected = Buffer.from(challenge.codeHash, 'hex');
+        const salt = Buffer.from(challenge.salt, 'hex');
+        if (expected.length !== 64 || salt.length !== 16) {
+          delete user.passwordReset;
+          await persistUsers(users);
+          throw new HttpError(400, 'Código inválido ou expirado. Solicite um novo código.', 'INVALID_RESET_CODE');
+        }
+        const actual = await scryptAsync(code, salt, expected.length);
+        if (!timingSafeEqual(expected, actual)) {
+          challenge.attempts += 1;
+          if (challenge.attempts >= RESET_CODE_MAX_ATTEMPTS) delete user.passwordReset;
+          await persistUsers(users);
+          throw new HttpError(400, 'Código inválido ou expirado. Solicite um novo código.', 'INVALID_RESET_CODE');
+        }
+
+        const saltForPassword = randomBytes(16);
+        const passwordHash = await scryptAsync(password, saltForPassword, 64);
+        user.passwordHash = `${saltForPassword.toString('hex')}:${passwordHash.toString('hex')}`;
+        delete user.passwordReset;
+        await persistUsers(users);
+        recoveryRequests.delete(email);
+        for (const [sessionId, sessionEmail] of authenticatedSessions) {
+          if (sessionEmail === email) authenticatedSessions.delete(sessionId);
+        }
+        sendJson(response, 200, { passwordUpdated: true });
+        return;
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/register') {
+        const body = await readBody(request);
+        const name = typeof body.name === 'string' ? body.name.trim() : '';
+        const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+        const password = typeof body.password === 'string' ? body.password : '';
+        const cpf = normalizeCpf(body.cpf);
+        const phone = typeof body.phone === 'string' ? body.phone.trim() : '';
+        const pixKeyType = typeof body.pixKeyType === 'string' ? body.pixKeyType : '';
+        const pixKey = typeof body.pixKey === 'string' ? body.pixKey.trim() : '';
+
+        if (name.length < 2 || name.length > 80) {
+          throw new HttpError(400, 'Informe um nome entre 2 e 80 caracteres.', 'INVALID_NAME');
+        }
+        if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+          throw new HttpError(400, 'Informe um e-mail válido.', 'INVALID_EMAIL');
+        }
+        if (!isValidCpf(cpf)) {
+          throw new HttpError(400, 'Informe um CPF válido, com ou sem pontuação.', 'INVALID_CPF');
+        }
+        if (password.length < 8 || password.length > 128) {
+          throw new HttpError(400, 'A senha deve ter entre 8 e 128 caracteres.', 'INVALID_PASSWORD');
+        }
+        if (phone && !isValidBrazilianPhone(phone)) {
+          throw new HttpError(400, 'Informe um telefone brasileiro válido com DDD.', 'INVALID_PHONE');
+        }
+        if (pixKey && !isValidPixKey(pixKeyType, pixKey)) {
+          throw new HttpError(400, 'Confira o tipo e o formato da chave Pix informada.', 'INVALID_PIX_KEY');
+        }
+        if (users.users[email]) {
+          throw new HttpError(409, 'Já existe uma conta com este e-mail.', 'EMAIL_IN_USE');
+        }
+        if (
+          registeringCpfs.has(cpf) ||
+          Object.values(users.users).some((user) => getUserCpf(user) === cpf)
+        ) {
+          throw new HttpError(409, 'Conta já existente', 'CPF_IN_USE');
+        }
+
+        registeringCpfs.add(cpf);
+        try {
+          if (
+            email === ADMIN_EMAIL &&
+            !hasAuthorizedAdministrator(users) &&
+            matchesAdminBootstrapPassword(password, adminBootstrapPassword)
+          ) {
+            const user = await provisionAdministrator(users, email, password, {
+              name,
+              cpf,
+              phone: phone ? `+55${normalizeBrazilianPhone(phone)}` : '',
+              pixKey: pixKey ? {
+                type: pixKeyType,
+                value: normalizePixKey(pixKeyType, pixKey)
+              } : null
+            });
+            setSession(response, request, authenticatedSessions, email);
+            sendJson(response, 201, {
+              authenticated: true,
+              user: { name: user.name, email, role: 'admin' }
+            });
+            return;
+          }
+
+          const salt = randomBytes(16);
+          const derivedKey = await scryptAsync(password, salt, 64);
+          const user = {
+            name,
+            email,
+            cpf,
+            role: 'user',
+            referralCode: createReferralCode(users),
+            referrals: [],
+            passwordHash: `${salt.toString('hex')}:${derivedKey.toString('hex')}`,
+            state: createInitialState()
+          };
+          if (phone) user.phone = `+55${normalizeBrazilianPhone(phone)}`;
+          if (pixKey) {
+            user.pixKey = {
+              type: pixKeyType,
+              value: normalizePixKey(pixKeyType, pixKey)
+            };
+          }
+          users.users[email] = user;
+          try {
+            await persistUsers(users);
+          } catch (error) {
+            delete users.users[email];
+            throw getUserStoreWriteError(error, 'salvar a nova conta');
+          }
+          setSession(response, request, authenticatedSessions, email);
+          sendJson(response, 201, {
+            authenticated: true,
+            user: {
+              name,
+              email,
+              role: isAuthorizedAdministrator(user, email) ? 'admin' : 'user'
+            }
+          });
+        } finally {
+          registeringCpfs.delete(cpf);
+        }
+        return;
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/login') {
+        const body = await readBody(request);
+        const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+        const password = typeof body.password === 'string' ? body.password : '';
+
+        if (
+          email === ADMIN_EMAIL &&
+          !hasAuthorizedAdministrator(users) &&
+          matchesAdminBootstrapPassword(password, adminBootstrapPassword)
+        ) {
+          const user = await provisionAdministrator(users, email, password);
+          setSession(response, request, authenticatedSessions, email);
+          sendJson(response, 200, {
+            authenticated: true,
+            user: { name: user.name, email, role: 'admin' }
+          });
+          return;
+        }
+
+        const user = users.users[email];
+        if (!user || typeof user.passwordHash !== 'string') {
+          throw new HttpError(401, 'E-mail ou senha incorretos.', 'INVALID_CREDENTIALS');
+        }
+        const [saltHex, hashHex] = user.passwordHash.split(':');
+        const salt = Buffer.from(saltHex || '', 'hex');
+        const expected = Buffer.from(hashHex || '', 'hex');
+        if (salt.length !== 16 || expected.length !== 64) {
+          console.error(`Dados de autenticação inválidos para a conta ${email}.`);
+          throw new HttpError(
+            503,
+            'Não foi possível validar esta conta porque os dados de autenticação estão inconsistentes. Contate o suporte.',
+            'INVALID_STORED_CREDENTIALS'
+          );
+        }
+        const actual = await scryptAsync(password, salt, expected.length);
+        if (!timingSafeEqual(expected, actual)) {
+          throw new HttpError(401, 'E-mail ou senha incorretos.', 'INVALID_CREDENTIALS');
+        }
+        setSession(response, request, authenticatedSessions, email);
+        sendJson(response, 200, {
+          authenticated: true,
+          user: {
+            name: user.name,
+            email,
+            role: isAuthorizedAdministrator(user, email) ? 'admin' : 'user'
+          }
+        });
+        return;
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/logout') {
+        clearSession(request, response, authenticatedSessions);
+        sendJson(response, 200, { authenticated: false });
+        return;
+      }
+
+      const email = readSession(request, authenticatedSessions);
+      if (request.method === 'GET' && url.pathname === '/api/session') {
+        const user = email && users.users[email];
+        sendJson(response, 200, user
+          ? {
+            authenticated: true,
+            user: {
+              name: user.name,
+              email: user.email,
+              role: isAuthorizedAdministrator(user, email) ? 'admin' : 'user'
+            }
+          }
+          : { authenticated: false });
+        return;
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/admin/payment-plans') {
+        if (!email || !users.users[email]) {
+          throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
+        }
+        if (!isAuthorizedAdministrator(users.users[email], email)) {
+          throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
+        }
+        const body = await readBody(request);
+        const paymentPlans = validatePaymentPlans(body.paymentPlans);
+        const previousPaymentPlans = users.paymentPlans;
+        users.paymentPlans = paymentPlans;
+        try {
+          await persistPaymentPlans(users);
+        } catch (error) {
+          users.paymentPlans = previousPaymentPlans;
+          console.error('Falha ao salvar configurações Pix no armazenamento configurado:', error);
+          throw new HttpError(
+            503,
+            'Não foi possível salvar as configurações Pix. Verifique a conexão e se a tabela Supabase está criada com as colunas setting_name, setting_value e updated_at.',
+            'PIX_CONFIG_STORAGE_FAILED'
+          );
+        }
+        sendJson(response, 200, {
+          paymentPlans: PAYMENT_PLAN_AMOUNTS.map((amount) => ({
+            unitValue: amount,
+            ...paymentPlans[amount],
+            qrCodeConfigured: Boolean(paymentPlans[amount].qrCodeSrc),
+            copyPasteConfigured: Boolean(paymentPlans[amount].copyPasteCode)
+          }))
+        });
+        return;
+      }
+
+      const purchaseStatusMatch = url.pathname.match(/^\/api\/admin\/purchases\/([^/]+)\/status$/);
+      if (request.method === 'POST' && purchaseStatusMatch) {
+        if (!email || !users.users[email]) {
+          throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
+        }
+        if (!isAuthorizedAdministrator(users.users[email], email)) {
+          throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
+        }
+        const purchaseId = decodeURIComponent(purchaseStatusMatch[1]);
+        const body = await readBody(request);
+        if (!['aprovado', 'rejeitado'].includes(body.status)) {
+          throw new HttpError(400, 'Status inválido.', 'INVALID_PURCHASE_STATUS');
+        }
+        let found = null;
+        let owner = null;
+        for (const user of Object.values(users.users)) {
+          const purchase = Array.isArray(user.state && user.state.positionPurchases)
+            ? user.state.positionPurchases.find((item) => item.id === purchaseId)
+            : null;
+          if (purchase) {
+            found = purchase;
+            owner = user;
+            break;
+          }
+        }
+        if (!found) {
+          throw new HttpError(404, 'Compra não encontrada.', 'PURCHASE_NOT_FOUND');
+        }
+        const previousStatus = found.status || 'pendente';
+        const newStatus = body.status;
+        const purchaseTotal = found.unitValue * found.quantity;
+        const currentBalance = Number(owner.state.balance) || 0;
+        if (previousStatus !== newStatus) {
+          if (newStatus === 'aprovado') {
+            owner.state.balance = currentBalance + purchaseTotal;
+            found.approvedAt = Date.now();
+          } else if (previousStatus === 'aprovado') {
+            owner.state.balance = currentBalance - purchaseTotal;
+            delete found.approvedAt;
+          }
+          found.status = newStatus;
+          await persistUsers(users);
+        }
+        sendJson(response, 200, {
+          id: purchaseId,
+          status: found.status,
+          userBalance: Number(owner.state.balance) || 0
+        });
+        return;
+      }
+
+      if (request.method === 'GET' && url.pathname === '/api/admin/overview') {
+        if (!email || !users.users[email]) {
+          throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
+        }
+        if (!isAuthorizedAdministrator(users.users[email], email)) {
+          throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
+        }
+        let referralCodesAdded = false;
+        for (const user of Object.values(users.users)) {
+          if (!user.referralCode) {
+            user.referralCode = createReferralCode(users);
+            referralCodesAdded = true;
+          }
+          if (!Array.isArray(user.referrals)) user.referrals = [];
+        }
+        if (referralCodesAdded) await persistUsers(users);
+        sendJson(response, 200, {
+          queueList: buildQueues(users),
+          users: Object.entries(users.users).map(([userEmail, user]) =>
+            getAdminUserOverview(userEmail, user)
+          ),
+          paymentPlans: [
+            ...PAYMENT_PLAN_AMOUNTS.map((amount) => ({
+              unitValue: amount,
+              ...users.paymentPlans[amount],
+              qrCodeConfigured: Boolean(users.paymentPlans[amount].qrCodeSrc),
+              copyPasteConfigured: Boolean(users.paymentPlans[amount].copyPasteCode)
+            }))
+          ]
+        });
+        return;
+      }
+
+      if (!url.pathname.startsWith('/api/')) {
+        sendJson(response, 404, { error: 'Rota não encontrada.' });
+        return;
+      }
+
+      if (!email || !users.users[email]) {
+        sendJson(response, 401, { error: 'Entre na sua conta para continuar.' });
+        return;
+      }
+
+      const user = users.users[email];
+      const state = user.state || (user.state = createInitialState());
+
+      if (request.method === 'GET' && url.pathname === '/api/queues') {
+        const queues = buildQueues(users);
+        const toView = (list) => list.map((entry) => ({
+          position: entry.position,
+          name: entry.name,
+          isMine: entry.email === email
+        }));
+        sendJson(response, 200, { 5: toView(queues[5]), 10: toView(queues[10]) });
+        return;
+      }
+
+      const paymentPlanMatch = url.pathname.match(/^\/api\/payment-plans\/(5|10|15|20|25)$/);
+      if (request.method === 'GET' && paymentPlanMatch) {
+        const amount = Number(paymentPlanMatch[1]);
+        sendJson(response, 200, {
+          paymentPlan: {
+            amount,
+            ...users.paymentPlans[amount]
+          }
+        });
+        return;
+      }
+
+      if (request.method === 'GET' && url.pathname === '/api/state') {
+        const now = new Date();
+        getPositionPurchaseCooldown(state, now.getTime());
+        const dailyPositionCount = getDailyPositionCount(state, now);
+        await persistUsers(users);
+        sendJson(response, 200, {
+          ...state,
+          dailyPositionCount,
+          dailyPositionLimit: 15,
+          purchaseSummary: getPositionPurchaseSummary(state),
+          entryCredits: ENTRY_CREDITS,
+          returnCredits: RETURN_CREDITS,
+          disclaimer: 'Simulação educativa: créditos fictícios sem valor monetário.'
+        });
+        return;
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/positions') {
+        const body = await readBody(request);
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          throw new HttpError(400, 'Informe uma quantidade válida de posições.', 'INVALID_POSITION_AMOUNT');
+        }
+        const now = new Date();
+        const amount = body.amount === undefined ? 1 : body.amount;
+        const positionValue = body.positionValue === undefined ? 5 : body.positionValue;
+        const confirmationId = body.confirmationId;
+        if (
+          confirmationId !== undefined &&
+          (typeof confirmationId !== 'string' || !confirmationId.trim() || confirmationId.length > 128)
+        ) {
+          throw new HttpError(400, 'Identificador de confirmação inválido.', 'INVALID_CONFIRMATION_ID');
+        }
+        if (confirmationId !== undefined && Array.isArray(state.positionPurchases)) {
+          const previousPurchase = state.positionPurchases.find(
+            (purchase) => purchase.confirmationId === confirmationId
+          );
+          if (previousPurchase) {
+            if (previousPurchase.quantity !== amount || previousPurchase.unitValue !== positionValue) {
+              throw new HttpError(409, 'Este identificador já foi usado em outra compra.', 'CONFIRMATION_ID_REUSED');
+            }
+            await persistUsers(users);
+            sendJson(response, 200, {
+              ...state,
+              dailyPositionCount: getDailyPositionCount(state, now),
+              dailyPositionLimit: 15,
+              purchaseSummary: getPositionPurchaseSummary(state)
+            });
+            return;
+          }
+        }
+        const activeCooldown = getPositionPurchaseCooldown(state, now.getTime());
+        if (activeCooldown) {
+          throw new HttpError(
+            429,
+            'Aguarde a contagem para fazer sua próxima compra de posição.',
+            'POSITION_PURCHASE_COOLDOWN',
+            {
+              positionPurchaseCooldownStartedAt: activeCooldown.startedAt,
+              positionPurchaseCooldownUntil: activeCooldown.until
+            }
+          );
+        }
+        startPosition(
+          state,
+          now,
+          amount,
+          positionValue,
+          confirmationId
+        );
+        state.positionPurchaseCooldownStartedAt = now.getTime() + POSITION_PURCHASE_PENDING_MS;
+        state.positionPurchaseCooldownUntil =
+          state.positionPurchaseCooldownStartedAt + POSITION_PURCHASE_COOLDOWN_MS;
+        await persistUsers(users);
+        sendJson(response, 201, {
+          ...state,
+          dailyPositionCount: getDailyPositionCount(state, now),
+          dailyPositionLimit: 15,
+          purchaseSummary: getPositionPurchaseSummary(state)
+        });
+        return;
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/continue') {
+        continueSimulation(state);
+        await persistUsers(users);
+        sendJson(response, 201, state);
+        return;
+      }
+
+      const returnMatch = url.pathname.match(/^\/api\/positions\/(\d+)\/return$/);
+      if (request.method === 'POST' && returnMatch) {
+        simulateReturn(state, Number(returnMatch[1]));
+        await persistUsers(users);
+        sendJson(response, 200, state);
+        return;
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/reset') {
+        await readBody(request);
+        const dailyPositionPurchases = Array.isArray(state.dailyPositionPurchases)
+          ? state.dailyPositionPurchases
+          : [];
+        const activeCooldown = getPositionPurchaseCooldown(state);
+        user.state = createInitialState();
+        user.state.dailyPositionPurchases = dailyPositionPurchases;
+        if (activeCooldown) {
+          user.state.positionPurchaseCooldownStartedAt = activeCooldown.startedAt;
+          user.state.positionPurchaseCooldownUntil = activeCooldown.until;
+        }
+        await persistUsers(users);
+        const freshState = user.state;
+        sendJson(response, 200, freshState);
+        return;
+      }
+
+      sendJson(response, 404, { error: 'Rota não encontrada.' });
+    } catch (error) {
+      if (error instanceof HttpError) {
+        sendJson(response, error.status, { error: error.message, code: error.code, ...error.details });
+        return;
+      }
+      console.error('Erro ao processar requisição:', error);
+      sendJson(response, 500, { error: 'Erro interno ao processar a simulação.' });
+    }
+  });
+
+  return server;
+}
+
+if (require.main === module) {
+  const server = createServer();
+  server.on('error', (error) => {
+    if (error.code === 'EADDRINUSE') {
+      console.error(`A porta ${PORT} já está em uso. Encerre o processo anterior que a utiliza (Get-NetTCPConnection -LocalPort ${PORT}; Stop-Process -Id <PID>) ou escolha outra porta definindo PORT.`);
+      process.exitCode = 1;
+      return;
+    }
+    throw error;
+  });
+  server.listen(PORT, HOST, () => {
+    console.log(`Simulador local disponível em http://${HOST}:${PORT}`);
+  });
+}
+
+module.exports = {
+  ENTRY_CREDITS,
+  RETURN_CREDITS,
+  createServer,
+  createInitialState,
+  continueSimulation,
+  simulateReturn,
+  startPosition
+};
