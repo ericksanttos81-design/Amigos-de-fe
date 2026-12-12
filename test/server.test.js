@@ -173,6 +173,12 @@ test('aprova compras em ordem FIFO, sem duplicar posições, e mantém as filas 
   };
   const adminCookie = await login('ericksanttos81@gmail.com');
   const userCookie = await login('b@example.com');
+  const manualEntry = await fetch(`${baseUrl()}/api/admin/cash`, {
+    method: 'POST',
+    headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ type: 'entrada', amount: '1,25', description: 'Manual', occurredAt: '2026-01-02T03:04:00.000Z' })
+  });
+  assert.equal(manualEntry.status, 201);
   const setStatus = (cookie, id, status) => fetch(`${baseUrl()}/api/admin/purchases/${id}/status`, {
     method: 'POST',
     headers: { Cookie: cookie, 'Content-Type': 'application/json' },
@@ -193,6 +199,18 @@ test('aprova compras em ordem FIFO, sem duplicar posições, e mantém as filas 
   } finally {
     Date.now = originalNow;
   }
+  const readCash = async (cookie) => {
+    const response = await fetch(`${baseUrl()}/api/admin/cash`, { headers: { Cookie: cookie } });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  let cash = await readCash(adminCookie);
+  assert.equal(cash.totalEntriesCents, '4125');
+  assert.equal(cash.entries.length, 5);
+  assert.equal(cash.entries.find((entry) => entry.purchase_id === 'B').amount_cents, 1000);
+  assert.equal(cash.entries.find((entry) => entry.purchase_id === 'C').amount_cents, 1500);
+  assert.equal(cash.entries.find((entry) => entry.purchase_id === 'D').amount_cents, 1000);
+  assert.match(cash.entries.find((entry) => entry.purchase_id === 'D').description, /R\$ 10.*d@example\.com/);
   const getQueues = async (cookie) => {
     const response = await fetch(`${baseUrl()}/api/queues`, { headers: { Cookie: cookie } });
     assert.equal(response.status, 200);
@@ -206,6 +224,9 @@ test('aprova compras em ordem FIFO, sem duplicar posições, e mantém as filas 
   assert.deepEqual(queues[10].map((entry) => entry.purchasedPositions), [1]);
   assert.equal((await setStatus(adminCookie, 'C', 'rejeitado')).status, 200);
   assert.equal((await setStatus(adminCookie, 'C', 'aprovado')).status, 200);
+  cash = await readCash(adminCookie);
+  assert.equal(cash.totalEntriesCents, '4125');
+  assert.equal(cash.entries.filter((entry) => entry.purchase_id === 'C').length, 1);
   queues = await getQueues(userCookie);
   assert.deepEqual(queues[5].map((entry) => entry.name), ['B', 'B', 'A', 'C', 'C', 'C']);
   await close();
@@ -213,6 +234,11 @@ test('aprova compras em ordem FIFO, sem duplicar posições, e mantém as filas 
   await start();
   const newCookie = await login('b@example.com');
   assert.deepEqual(await getQueues(newCookie), queues);
+  const newAdminCookie = await login('ericksanttos81@gmail.com');
+  cash = await readCash(newAdminCookie);
+  assert.equal(cash.totalEntriesCents, '4125');
+  assert.equal((await setStatus(newAdminCookie, 'D', 'aprovado')).status, 200);
+  assert.equal((await readCash(newAdminCookie)).totalEntriesCents, '4125');
 });
 
 test('cadastro, login e simulações são autenticados, persistidos e separados por conta', async (context) => {
@@ -673,6 +699,8 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
   const legacySalt = randomBytes(16);
   const legacyHash = scryptSync('senha-legada-segura', legacySalt, 64);
   const localUsersFile = path.join(directory, 'first-users.json');
+  const legacyState = createInitialState();
+  startPosition(legacyState, new Date(), 3, 10, 'cash-purchase');
   await fs.writeFile(localUsersFile, JSON.stringify({
     users: {
       'legacy-pix@example.com': {
@@ -681,7 +709,7 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
         role: 'user',
         passwordHash: `${legacySalt.toString('hex')}:${legacyHash.toString('hex')}`,
         pixKey: { type: 'email', value: 'legada@example.com' },
-        state: createInitialState()
+        state: legacyState
       }
     }
   }));
@@ -692,6 +720,23 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
     assert.equal(headers.get('apikey'), 'test-secret-key');
     assert.equal(headers.get('authorization'), 'Bearer test-secret-key');
 
+    if (table === 'amigos_caixa_total_entradas') {
+      return new Response(JSON.stringify(String(cashRows.filter((row) => row.type === 'entrada')
+        .reduce((sum, row) => sum + row.amount_cents, 0))), { status: 200 });
+    }
+    if (table === 'amigos_aprovar_compra_caixa') {
+      if (cashUnavailable) return new Response('Tabela indisponível', { status: 503 });
+      const body = JSON.parse(options.body);
+      const stored = supabaseRows.get(body.p_email);
+      const purchase = stored.user_data.state.positionPurchases.find((item) => item.id === body.p_purchase_id);
+      assert.equal(purchase.status, body.p_previous_status);
+      assert.equal(stored.user_data.state.balance, body.p_previous_balance);
+      stored.user_data.state.balance = body.p_new_balance;
+      purchase.status = 'aprovado';
+      purchase.approvedAt = body.p_approved_at;
+      if (!cashRows.some((row) => row.purchase_id === body.p_purchase_id)) cashRows.push(body.p_entry);
+      return new Response(null, { status: 204 });
+    }
     if (table === 'amigos_caixa') {
       if (cashUnavailable) return new Response('Tabela indisponível', { status: 503 });
       if (options.method === 'POST') {
@@ -779,6 +824,19 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
   assert.equal((await saveCash()).status, 503);
   assert.equal(cashRows.length, 1);
   cashUnavailable = false;
+  const approve = () => fetch(`${firstUrl}/api/admin/purchases/cash-purchase/status`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+    body: JSON.stringify({ status: 'aprovado' })
+  });
+  cashUnavailable = true;
+  assert.equal((await approve()).status, 503);
+  assert.equal(supabaseRows.get('legacy-pix@example.com').user_data.state.positionPurchases[0].status, 'pendente');
+  cashUnavailable = false;
+  assert.equal((await approve()).status, 200);
+  assert.equal((await approve()).status, 200);
+  assert.equal(cashRows.filter((row) => row.purchase_id === 'cash-purchase').length, 1);
+  assert.equal(cashRows.find((row) => row.purchase_id === 'cash-purchase').amount_cents, 3000);
 
   const userRegistration = await fetch(`${firstUrl}/api/register`, {
     method: 'POST',
@@ -873,7 +931,10 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
     headers: { Cookie: restartedAdminCookie }
   });
   assert.equal(cashResponse.status, 200);
-  assert.equal((await cashResponse.json()).entries[0].description, 'Supabase');
+  const cashResult = await cashResponse.json();
+  assert.equal(cashResult.totalEntriesCents, '4234');
+  assert.ok(cashResult.entries.some((entry) => entry.description === 'Supabase'));
+  assert.ok(cashResult.entries.some((entry) => entry.purchase_id === 'cash-purchase'));
   const overviewResponse = await fetch(`${restartedUrl}/api/admin/overview`, {
     headers: { Cookie: restartedAdminCookie }
   });
@@ -981,6 +1042,35 @@ test('Caixa restringe acesso, valida e persiste entradas e saídas locais após 
     { type: 'entrada', amount_cents: 1025, description: 'Entrada manual' },
     { type: 'saida', amount_cents: 250, description: '<teste>' }
   ]);
+});
+
+test('Caixa soma todas as entradas mesmo quando o histórico mostra apenas 100', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-caixa-total-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  const entries = Array.from({ length: 105 }, (_, index) => ({
+    id: String(index), type: index === 104 ? 'saida' : 'entrada', amount_cents: 101,
+    description: 'Registro', occurred_at: '2026-01-02T03:04:00.000Z', created_at: '2026-01-02T03:04:00.000Z'
+  }));
+  await fs.writeFile(path.join(directory, 'caixa.json'), JSON.stringify(entries));
+  const server = createServer({ usersFilePath, adminBootstrapPassword: 'Adm1n!234' });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const registration = await fetch(`${url}/api/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'ADM', email: 'ericksanttos81@gmail.com', cpf: cpfForTest(72), password: 'Adm1n!234' })
+  });
+  assert.equal(registration.status, 201);
+  const cookie = registration.headers.get('set-cookie').split(';', 1)[0];
+  const response = await fetch(`${url}/api/admin/cash`, { headers: { Cookie: cookie } });
+  assert.equal(response.status, 200);
+  const cash = await response.json();
+  assert.equal(cash.entries.length, 100);
+  assert.equal(cash.totalEntriesCents, '10504');
 });
 
 test('login e cadastro usam CPF em user_data se colunas opcionais e configuração Pix estiverem indisponíveis', async (context) => {

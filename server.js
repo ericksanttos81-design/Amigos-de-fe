@@ -723,19 +723,33 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
   }
 
   async function loadCash() {
-    const rows = await request(
-      'amigos_caixa', 'GET',
-      '?select=id,type,amount_cents,description,occurred_at,created_at&order=created_at.desc,id.desc&limit=100'
-    );
+    const [rows, total] = await Promise.all([
+      request('amigos_caixa', 'GET',
+        '?select=id,type,amount_cents,description,occurred_at,created_at&order=created_at.desc,id.desc&limit=100'),
+      request('rpc/amigos_caixa_total_entradas', 'POST', '', {})
+    ]);
     if (!Array.isArray(rows)) throw new Error('Resposta inválida do Supabase amigos_caixa.');
-    return rows;
+    if (typeof total !== 'string' || !/^\d+$/.test(total)) throw new Error('Total de entradas do caixa inválido.');
+    return { entries: rows, totalEntriesCents: total };
   }
 
   async function saveCash(entry) {
     await request('amigos_caixa', 'POST', '', [entry], 'return=minimal');
   }
 
-  return { load, save, loadPaymentPlans, savePaymentPlans, loadCash, saveCash };
+  async function approvePurchase(email, purchaseId, previousStatus, previousBalance, balance, approvedAt, entry) {
+    await request('rpc/amigos_aprovar_compra_caixa', 'POST', '', {
+      p_email: email,
+      p_purchase_id: purchaseId,
+      p_previous_status: previousStatus,
+      p_previous_balance: previousBalance === undefined ? null : previousBalance,
+      p_new_balance: balance,
+      p_approved_at: approvedAt,
+      p_entry: entry
+    });
+  }
+
+  return { load, save, loadPaymentPlans, savePaymentPlans, loadCash, saveCash, approvePurchase };
 }
 
 function createRecoveryEmailSender(env = process.env) {
@@ -1300,7 +1314,7 @@ function createServer(options = {}) {
         }
         const entry = request.method === 'POST' ? validateCashEntry(await readBody(request)) : null;
         try {
-          const entries = await withStoreWrite(async () => {
+          const cash = await withStoreWrite(async () => {
             if (supabaseStore) {
               if (entry) {
                 await supabaseStore.saveCash(entry);
@@ -1316,9 +1330,20 @@ function createServer(options = {}) {
               await fs.rename(temporaryPath, cashFilePath);
               return null;
             }
-            return storedEntries.slice(-100).reverse();
+            const automaticEntries = users.cashPurchaseEntries || [];
+            if (!Array.isArray(automaticEntries)) throw new Error('Lançamentos automáticos inválidos.');
+            const allEntries = storedEntries.concat(automaticEntries);
+            const totalEntriesCents = allEntries.reduce((total, item) => {
+              if (!item || !Number.isSafeInteger(item.amount_cents) || item.amount_cents < 1 ||
+                  !['entrada', 'saida'].includes(item.type)) {
+                throw new Error('Lançamento do caixa inválido.');
+              }
+              return item.type === 'entrada' ? total + BigInt(item.amount_cents) : total;
+            }, 0n).toString();
+            const entries = allEntries.sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, 100);
+            return { entries, totalEntriesCents };
           });
-          sendJson(response, entry ? 201 : 200, entry ? { entry } : { entries });
+          sendJson(response, entry ? 201 : 200, entry ? { entry } : cash);
         } catch (error) {
           console.error('Falha ao acessar o armazenamento do caixa:', error);
           throw new HttpError(503, 'Não foi possível acessar o caixa. Verifique o armazenamento e tente novamente.', 'CASH_STORAGE_FAILED');
@@ -1374,13 +1399,15 @@ function createServer(options = {}) {
         }
         let found = null;
         let owner = null;
-        for (const user of Object.values(users.users)) {
+        let ownerEmail = null;
+        for (const [userEmail, user] of Object.entries(users.users)) {
           const purchase = Array.isArray(user.state && user.state.positionPurchases)
             ? user.state.positionPurchases.find((item) => item.id === purchaseId)
             : null;
           if (purchase) {
             found = purchase;
             owner = user;
+            ownerEmail = userEmail;
             break;
           }
         }
@@ -1395,7 +1422,12 @@ function createServer(options = {}) {
           const previousApprovedAt = found.approvedAt;
           const currentBalance = Number(previousBalance) || 0;
           if (previousStatus !== newStatus) {
+            let cashEntry;
             if (newStatus === 'aprovado') {
+              if (![5, 10].includes(found.unitValue) || !Number.isSafeInteger(found.quantity) ||
+                  found.quantity < 1 || !Number.isSafeInteger(purchaseTotal * 100) || purchaseTotal * 100 > 999999999) {
+                throw new HttpError(400, 'Valor ou quantidade da compra inválidos para o caixa.', 'INVALID_PURCHASE_CASH_AMOUNT');
+              }
               let latestApproval = 0;
               for (const user of Object.values(users.users)) {
                 const purchases = Array.isArray(user.state?.positionPurchases)
@@ -1409,19 +1441,52 @@ function createServer(options = {}) {
               }
               owner.state.balance = currentBalance + purchaseTotal;
               found.approvedAt = Math.max(Date.now(), latestApproval + 1);
+              const now = new Date().toISOString();
+              cashEntry = {
+                id: randomUUID(),
+                type: 'entrada',
+                amount_cents: purchaseTotal * 100,
+                description: `Aprovação de compra de posições de R$ ${found.unitValue} - ${owner.name || 'Usuário'} (${ownerEmail})`.slice(0, 300),
+                occurred_at: now,
+                created_at: now,
+                purchase_id: purchaseId
+              };
             } else if (previousStatus === 'aprovado') {
               owner.state.balance = currentBalance - purchaseTotal;
               delete found.approvedAt;
             }
             found.status = newStatus;
+            const previousCashEntries = users.cashPurchaseEntries;
             try {
-              await writeUsers(users);
+              if (cashEntry && supabaseStore) {
+                await supabaseStore.approvePurchase(ownerEmail, purchaseId, previousStatus, previousBalance, owner.state.balance, found.approvedAt, cashEntry);
+                try {
+                  await saveUsers(users, usersFilePath);
+                } catch (error) {
+                  console.error('A aprovação foi salva no Supabase, mas não foi possível atualizar a cópia local de contas:', error);
+                }
+              } else {
+                if (cashEntry) {
+                  if (previousCashEntries !== undefined && !Array.isArray(previousCashEntries)) {
+                    throw new Error('Lançamentos automáticos inválidos.');
+                  }
+                  const entries = previousCashEntries || [];
+                  users.cashPurchaseEntries = entries.some((item) => item.purchase_id === purchaseId)
+                    ? entries
+                    : [...entries, cashEntry];
+                }
+                await writeUsers(users);
+              }
             } catch (error) {
               owner.state.balance = previousBalance;
               found.status = previousStatus;
               if (previousApprovedAt === undefined) delete found.approvedAt;
               else found.approvedAt = previousApprovedAt;
-              throw error;
+              if (previousCashEntries === undefined) delete users.cashPurchaseEntries;
+              else users.cashPurchaseEntries = previousCashEntries;
+              if (!cashEntry) throw error;
+              console.error('Falha ao registrar aprovação e entrada no caixa:', error);
+              throw new HttpError(503, 'Não foi possível aprovar a compra e registrar a entrada no caixa. Verifique o armazenamento e tente novamente.', 'PURCHASE_CASH_STORAGE_FAILED');
             }
           }
         });

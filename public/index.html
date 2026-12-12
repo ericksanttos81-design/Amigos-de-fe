@@ -891,6 +891,7 @@
         <div class="cash-forms">
           <form class="cash-form admin-section" data-cash-type="entrada">
             <h3>Entrada no caixa</h3>
+            <p class="admin-section-description">Total de entradas: <strong id="cash-entry-total">Carregando...</strong></p>
             <label class="field">Valor (R$)
               <input name="amount" type="text" inputmode="decimal" pattern="[0-9]{1,7}([.,][0-9]{1,2})?" placeholder="0,00" required>
             </label>
@@ -920,7 +921,7 @@
         </div>
         <section class="admin-section cash-history" aria-labelledby="cash-history-title">
           <h2 id="cash-history-title">Últimos lançamentos</h2>
-          <p class="admin-section-description">Os 100 lançamentos manuais mais recentes.</p>
+          <p class="admin-section-description">Os 100 lançamentos mais recentes.</p>
           <p id="cash-history-message" class="admin-message" role="status" aria-live="polite"></p>
           <div id="cash-history-wrap" class="admin-table-wrap" hidden>
             <table class="admin-table">
@@ -1133,6 +1134,7 @@
     const cashHistoryWrap = document.querySelector('#cash-history-wrap');
     const cashHistoryEmpty = document.querySelector('#cash-history-empty');
     const cashHistoryMessage = document.querySelector('#cash-history-message');
+    const cashEntryTotal = document.querySelector('#cash-entry-total');
     let previousAdminTab = 'users';
     const pixToggleButton = document.querySelector('#toggle-pix-fields');
     const pixFields = document.querySelector('#pix-fields');
@@ -1411,10 +1413,16 @@
 
     async function loadCashHistory() {
       cashHistoryMessage.textContent = 'Carregando lançamentos...';
+      cashEntryTotal.textContent = 'Carregando...';
       cashHistoryWrap.hidden = true;
       cashHistoryEmpty.hidden = true;
       try {
-        const { entries } = await request('/api/admin/cash');
+        const { entries, totalEntriesCents } = await request('/api/admin/cash');
+        if (typeof totalEntriesCents !== 'string' || !/^\d+$/.test(totalEntriesCents)) {
+          throw new Error('Total de entradas do caixa inválido.');
+        }
+        const cents = BigInt(totalEntriesCents);
+        cashEntryTotal.textContent = `R$ ${(cents / 100n).toLocaleString('pt-BR')},${String(cents % 100n).padStart(2, '0')}`;
         cashHistoryBody.replaceChildren();
         entries.forEach((entry) => {
           const row = document.createElement('tr');
@@ -1434,6 +1442,7 @@
         cashHistoryEmpty.hidden = entries.length !== 0;
         cashHistoryMessage.textContent = '';
       } catch (error) {
+        cashEntryTotal.textContent = 'Indisponível';
         cashHistoryMessage.textContent = error.message;
       }
     }
