@@ -990,6 +990,7 @@
         <button class="buy-option queue-option" type="button" data-queue-value="10" aria-pressed="false">Filas de R$ 10</button>
       </div>
       <p id="queue-selection-status" class="queue-selection-status" role="status" aria-live="polite"></p>
+      <p id="queue-my-positions" class="queue-selection-status" aria-live="polite"></p>
       <div id="queue-list" class="queue-list" aria-live="polite"></div>
     </dialog>
 
@@ -1268,6 +1269,7 @@
       quickActions.hidden = false;
       headerBalance.hidden = false;
       await refresh();
+      await openApprovedQueues();
     }
 
     function selectAdminTab(tabName) {
@@ -1751,6 +1753,30 @@
         adminMessage.dataset.status = 'error';
         adminMessage.textContent = error.message;
       }
+    }
+
+    async function openApprovedQueues() {
+      const summary = document.querySelector('#queue-my-positions');
+      summary.textContent = '';
+      document.querySelector('#queue-list').textContent = '';
+      let queues;
+      try {
+        queues = await request('/api/queues');
+      } catch (error) {
+        dispatchMenuAction('Filas');
+        document.querySelector('#queue-list').textContent = `Não foi possível verificar suas posições: ${error.message}`;
+        return;
+      }
+      const ownQueues = [5, 10].map((amount) => ({
+        amount,
+        positions: queues[amount].filter((entry) => entry.isMine).map((entry) => entry.position)
+      })).filter((queue) => queue.positions.length);
+      summary.textContent = ownQueues.map((queue) =>
+        `Suas posições na fila de R$ ${queue.amount}: ${queue.positions.map((position) => `${position}º`).join(', ')}.`
+      ).join(' ');
+      if (!ownQueues.length) return;
+      dispatchMenuAction('Filas');
+      queueOptionButtons.find((button) => Number(button.dataset.queueValue) === ownQueues[0].amount).click();
     }
 
     async function loadQueue(amount) {

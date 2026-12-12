@@ -170,6 +170,43 @@ function getPositionPurchaseSummary(state) {
   return summary;
 }
 
+function buildQueues(users) {
+  const approved = [];
+  for (const [storedEmail, user] of Object.entries(users.users)) {
+    const email = normalizeEmailAddress(user.email || storedEmail);
+    const name = typeof user.name === 'string' && user.name ? user.name : 'Sem nome';
+    const purchases = Array.isArray(user.state && user.state.positionPurchases)
+      ? user.state.positionPurchases
+      : [];
+    for (const purchase of purchases) {
+      if (purchase.status !== 'aprovado' || ![5, 10].includes(purchase.unitValue)) continue;
+      if (!Number.isInteger(purchase.quantity) || purchase.quantity < 1) continue;
+      approved.push({
+        email,
+        name,
+        unitValue: purchase.unitValue,
+        quantity: purchase.quantity,
+        approvedAt: Number(purchase.approvedAt) || 0,
+        order: approved.length
+      });
+    }
+  }
+  approved.sort((a, b) => a.approvedAt - b.approvedAt || a.order - b.order);
+  const queues = { 5: [], 10: [] };
+  for (const item of approved) {
+    for (let index = 0; index < item.quantity; index += 1) {
+      const list = queues[item.unitValue];
+      list.push({
+        position: list.length + 1,
+        name: item.name,
+        email: item.email,
+        approvedAt: item.approvedAt
+      });
+    }
+  }
+  return queues;
+}
+
 function normalizeEmailAddress(email) {
   return typeof email === 'string' ? email.trim().toLowerCase() : '';
 }
@@ -748,12 +785,19 @@ function createServer(options = {}) {
         : process.env.SUPABASE_SECRET_KEY,
       fetchImpl: options.fetchImpl
     });
-  const persistUsers = (users) => supabaseStore
+  const writeUsers = (users) => supabaseStore
     ? supabaseStore.save(users, usersFilePath)
     : saveUsers(users, usersFilePath);
-  const persistPaymentPlans = (users) => supabaseStore
+  let pendingStoreWrite = Promise.resolve();
+  function withStoreWrite(operation) {
+    const result = pendingStoreWrite.then(operation);
+    pendingStoreWrite = result.then(() => undefined, () => undefined);
+    return result;
+  }
+  const persistUsers = (users) => withStoreWrite(() => writeUsers(users));
+  const persistPaymentPlans = (users) => withStoreWrite(() => supabaseStore
     ? supabaseStore.savePaymentPlans(users, usersFilePath)
-    : saveUsers(users, usersFilePath);
+    : saveUsers(users, usersFilePath));
   const configuredAdminBootstrapPassword = Object.prototype.hasOwnProperty.call(options, 'adminBootstrapPassword')
     ? options.adminBootstrapPassword
     : process.env.ADMIN_BOOTSTRAP_PASSWORD || '';
@@ -1253,19 +1297,44 @@ function createServer(options = {}) {
         if (!found) {
           throw new HttpError(404, 'Compra não encontrada.', 'PURCHASE_NOT_FOUND');
         }
-        const previousStatus = found.status || 'pendente';
-        const newStatus = body.status;
-        const purchaseTotal = found.unitValue * found.quantity;
-        const currentBalance = Number(owner.state.balance) || 0;
-        if (previousStatus !== newStatus) {
-          if (newStatus === 'aprovado') {
-            owner.state.balance = currentBalance + purchaseTotal;
-          } else if (previousStatus === 'aprovado') {
-            owner.state.balance = currentBalance - purchaseTotal;
+        await withStoreWrite(async () => {
+          const previousStatus = found.status || 'pendente';
+          const newStatus = body.status;
+          const purchaseTotal = found.unitValue * found.quantity;
+          const previousBalance = owner.state.balance;
+          const previousApprovedAt = found.approvedAt;
+          const currentBalance = Number(previousBalance) || 0;
+          if (previousStatus !== newStatus) {
+            if (newStatus === 'aprovado') {
+              let latestApproval = 0;
+              for (const user of Object.values(users.users)) {
+                const purchases = Array.isArray(user.state?.positionPurchases)
+                  ? user.state.positionPurchases
+                  : [];
+                for (const purchase of purchases) {
+                  if (purchase.status === 'aprovado') {
+                    latestApproval = Math.max(latestApproval, Number(purchase.approvedAt) || 0);
+                  }
+                }
+              }
+              owner.state.balance = currentBalance + purchaseTotal;
+              found.approvedAt = Math.max(Date.now(), latestApproval + 1);
+            } else if (previousStatus === 'aprovado') {
+              owner.state.balance = currentBalance - purchaseTotal;
+              delete found.approvedAt;
+            }
+            found.status = newStatus;
+            try {
+              await writeUsers(users);
+            } catch (error) {
+              owner.state.balance = previousBalance;
+              found.status = previousStatus;
+              if (previousApprovedAt === undefined) delete found.approvedAt;
+              else found.approvedAt = previousApprovedAt;
+              throw error;
+            }
           }
-          found.status = newStatus;
-          await persistUsers(users);
-        }
+        });
         sendJson(response, 200, {
           id: purchaseId,
           status: found.status,
@@ -1291,6 +1360,7 @@ function createServer(options = {}) {
         }
         if (referralCodesAdded) await persistUsers(users);
         sendJson(response, 200, {
+          queueList: buildQueues(users),
           users: Object.entries(users.users).map(([userEmail, user]) =>
             getAdminUserOverview(userEmail, user)
           ),
@@ -1318,6 +1388,17 @@ function createServer(options = {}) {
 
       const user = users.users[email];
       const state = user.state || (user.state = createInitialState());
+
+      if (request.method === 'GET' && url.pathname === '/api/queues') {
+        const queues = buildQueues(users);
+        const toView = (list) => list.map((entry) => ({
+          position: entry.position,
+          name: entry.name,
+          isMine: entry.email === email
+        }));
+        sendJson(response, 200, { 5: toView(queues[5]), 10: toView(queues[10]) });
+        return;
+      }
 
       const paymentPlanMatch = url.pathname.match(/^\/api\/payment-plans\/(5|10|15|20|25)$/);
       if (request.method === 'GET' && paymentPlanMatch) {

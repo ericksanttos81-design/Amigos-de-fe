@@ -83,6 +83,87 @@ test('exige a etapa pendente antes de iniciar outro ciclo', () => {
   assert.equal(state.needsNextCycle, true);
 });
 
+test('aprova compras em ordem FIFO, sem duplicar posições, e mantém as filas após reiniciar', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'position-queues-'));
+  const usersFile = path.join(directory, 'users.json');
+  const salt = randomBytes(16);
+  const password = 'senha-segura-1';
+  const passwordHash = `${salt.toString('hex')}:${scryptSync(password, salt, 64).toString('hex')}`;
+  const users = {};
+  const addUser = (email, name, amount, unitValue) => {
+    const state = createInitialState();
+    if (amount) startPosition(state, new Date(), amount, unitValue, name);
+    users[email] = { email, name, passwordHash, state };
+  };
+  addUser('ericksanttos81@gmail.com', 'Administrador', 0, 5);
+  users['ericksanttos81@gmail.com'].role = 'admin';
+  users['ericksanttos81@gmail.com'].adminEmailVerified = true;
+  addUser('a@example.com', 'A', 1, 5);
+  addUser('b@example.com', 'B', 2, 5);
+  addUser('c@example.com', 'C', 3, 5);
+  addUser('d@example.com', 'D', 1, 10);
+  await fs.writeFile(usersFile, JSON.stringify({ users }));
+
+  let server = createServer({ usersFilePath: usersFile });
+  const start = () => new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const close = () => new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  await start();
+  context.after(async () => {
+    if (server.listening) await close();
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const baseUrl = () => `http://127.0.0.1:${server.address().port}`;
+  const login = async (email) => {
+    const response = await fetch(`${baseUrl()}/api/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password })
+    });
+    assert.equal(response.status, 200);
+    return response.headers.get('set-cookie').split(';', 1)[0];
+  };
+  const adminCookie = await login('ericksanttos81@gmail.com');
+  const userCookie = await login('b@example.com');
+  const setStatus = (cookie, id, status) => fetch(`${baseUrl()}/api/admin/purchases/${id}/status`, {
+    method: 'POST',
+    headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status })
+  });
+  assert.equal((await setStatus(userCookie, 'A', 'aprovado')).status, 403);
+  const originalNow = Date.now;
+  try {
+    Date.now = () => 1800000000000;
+    for (const id of ['B', 'C', 'A', 'D']) {
+      assert.equal((await setStatus(adminCookie, id, 'aprovado')).status, 200);
+    }
+    const repeated = await Promise.all([
+      setStatus(adminCookie, 'B', 'aprovado'),
+      setStatus(adminCookie, 'B', 'aprovado')
+    ]);
+    assert.deepEqual(repeated.map((response) => response.status), [200, 200]);
+  } finally {
+    Date.now = originalNow;
+  }
+  const getQueues = async (cookie) => {
+    const response = await fetch(`${baseUrl()}/api/queues`, { headers: { Cookie: cookie } });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  let queues = await getQueues(userCookie);
+  assert.deepEqual(queues[5].map((entry) => entry.name), ['B', 'B', 'C', 'C', 'C', 'A']);
+  assert.deepEqual(queues[5].filter((entry) => entry.isMine).map((entry) => entry.position), [1, 2]);
+  assert.deepEqual(queues[10].map((entry) => entry.name), ['D']);
+  assert.equal((await setStatus(adminCookie, 'C', 'rejeitado')).status, 200);
+  assert.equal((await setStatus(adminCookie, 'C', 'aprovado')).status, 200);
+  queues = await getQueues(userCookie);
+  assert.deepEqual(queues[5].map((entry) => entry.name), ['B', 'B', 'A', 'C', 'C', 'C']);
+  await close();
+  server = createServer({ usersFilePath: usersFile });
+  await start();
+  const newCookie = await login('b@example.com');
+  assert.deepEqual(await getQueues(newCookie), queues);
+});
+
 test('cadastro, login e simulações são autenticados, persistidos e separados por conta', async (context) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'position-simulator-'));
   const usersFile = path.join(directory, 'users.json');
