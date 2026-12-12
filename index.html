@@ -319,7 +319,7 @@
     .position-quantity-price, .position-daily-count { color: var(--muted); line-height: 1.5; }
     .position-quantity-price { margin: 0 0 22px; }
     .position-daily-count { margin: 20px 0 12px; }
-    .position-quantity-choices { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+    .position-quantity-choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
     .position-quantity-choice[aria-pressed="true"] { outline: 3px solid var(--gold); outline-offset: 2px; }
     .position-quantity-field { display: grid; gap: 8px; margin-top: 20px; color: var(--ink); font-weight: 650; }
     .position-quantity-field input {
@@ -516,6 +516,8 @@
     .admin-message[data-status="success"] { color: #176b3a; }
     .admin-message { min-height: 22px; margin: 12px 0; color: #a12c2c; line-height: 1.45; }
     .admin-message:empty { min-height: 0; margin: 0; }
+
+    .admin-subtitle { margin: 22px 0 8px; color: var(--navy); font-size: 1.05rem; }
 
     @media (max-width: 560px) {
       .quick-actions { grid-template-columns: 1.1fr 1.05fr 1fr; gap: 6px; padding: 12px 6px; }
@@ -755,7 +757,15 @@
             <tbody id="admin-purchases-body"></tbody>
           </table>
         </div>
-        <p id="admin-purchases-empty" class="admin-empty" hidden>Nenhuma compra registrada.</p>
+        <p id="admin-purchases-empty" class="admin-empty" hidden>Nenhuma compra pendente de aprovação.</p>
+        <h3 class="admin-subtitle">Já processadas (aprovadas ou recusadas)</h3>
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead><tr><th>Usuário</th><th>Data</th><th>Valor por posição</th><th>Quantidade</th><th>Total</th><th>Status</th></tr></thead>
+            <tbody id="admin-processed-body"></tbody>
+          </table>
+        </div>
+        <p id="admin-processed-empty" class="admin-empty" hidden>Nenhuma compra processada ainda.</p>
       </section>
       <section id="admin-section-pix" class="admin-section" role="tabpanel" data-admin-section="pix" aria-labelledby="admin-title" hidden>
         <h2>Configuração de Pix</h2>
@@ -846,11 +856,9 @@
           <button class="position-quantity-choice" type="button" data-quantity-choice="1" aria-pressed="false">1</button>
           <button class="position-quantity-choice" type="button" data-quantity-choice="2" aria-pressed="false">2</button>
           <button class="position-quantity-choice" type="button" data-quantity-choice="3" aria-pressed="false">3</button>
-          <button class="position-quantity-choice" type="button" data-quantity-choice="4" aria-pressed="false">4</button>
-          <button class="position-quantity-choice" type="button" data-quantity-choice="5" aria-pressed="false">5</button>
         </div>
-        <label class="position-quantity-field" for="position-quantity-input">Ou digite a quantidade (de 1 a 5)
-          <input id="position-quantity-input" type="number" inputmode="numeric" min="1" max="5" step="1" required>
+        <label class="position-quantity-field" for="position-quantity-input">Ou digite a quantidade (de 1 a 3)
+          <input id="position-quantity-input" type="number" inputmode="numeric" min="1" max="3" step="1" required>
         </label>
         <p id="position-daily-count" class="position-daily-count" aria-live="polite"></p>
         <p id="position-quantity-error" class="position-quantity-error" role="alert" aria-live="polite"></p>
@@ -1551,20 +1559,33 @@
       return `<div class="adm-compra-acoes"><button type="button" class="adm-btn-aprovar" onclick="atualizarStatusCompra('${id}', 'aprovado')">Aprovar</button><button type="button" class="adm-btn-rejeitar" onclick="atualizarStatusCompra('${id}', 'rejeitado')">Rejeitar</button></div>`;
     }
 
-    function renderAdminOverview(overview) {
+    function renderAdminOverview(overview, { renderPix = true } = {}) {
       if (!Array.isArray(overview.users) || !Array.isArray(overview.paymentPlans)) {
         throw new Error('Os dados do painel ADM estão em formato inválido.');
       }
       const users = overview.users;
-      const purchases = users.flatMap((user) => (Array.isArray(user.purchases) ? user.purchases : [])
-        .map((purchase) => [
-          user.email,
-          purchase.date,
-          `R$ ${purchase.unitValue}`,
-          purchase.quantity,
-          `R$ ${purchase.totalValue}`,
-      renderPurchaseAction(purchase)
-        ]));
+      const allPurchases = users.flatMap((user) => (Array.isArray(user.purchases) ? user.purchases : [])
+        .map((purchase) => ({ user, purchase })));
+      const isProcessed = ({ purchase }) => ['aprovado', 'rejeitado'].includes(purchase.status);
+      const buyerLabel = (user) => `${user.name || 'Sem nome'} (${user.email})`;
+      const purchases = allPurchases.filter((item) => !isProcessed(item)).map(({ user, purchase }) => [
+        buyerLabel(user),
+        purchase.date,
+        `R$ ${purchase.unitValue}`,
+        purchase.quantity,
+        `R$ ${purchase.totalValue}`,
+        renderPurchaseAction(purchase)
+      ]);
+      const processedPurchases = allPurchases.filter(isProcessed).map(({ user, purchase }) => [
+        buyerLabel(user),
+        purchase.date,
+        `R$ ${purchase.unitValue}`,
+        purchase.quantity,
+        `R$ ${purchase.totalValue}`,
+        purchase.status === 'aprovado'
+          ? '<span style="color:#16a34a;font-weight:700;">Aprovado</span>'
+          : '<span style="color:#dc2626;font-weight:700;">Rejeitado</span>'
+      ]);
       const withdrawals = users.flatMap((user) => (Array.isArray(user.withdrawals) ? user.withdrawals : [])
         .filter((withdrawal) => withdrawal && typeof withdrawal === 'object')
         .map((withdrawal) => [
@@ -1596,6 +1617,7 @@
         user.role === 'admin' ? 'ADM' : 'Usuário'
       ]));
       renderAdminTable(document.querySelector('#admin-purchases-body'), document.querySelector('#admin-purchases-empty'), purchases);
+      renderAdminTable(document.querySelector('#admin-processed-body'), document.querySelector('#admin-processed-empty'), processedPurchases);
       renderAdminTable(document.querySelector('#admin-positions-body'), document.querySelector('#admin-positions-empty'), users.map((user) => [
         user.email,
         user.positionSummary ? user.positionSummary.total : 0,
@@ -1616,17 +1638,20 @@
       renderAdminTable(document.querySelector('#admin-referrals-body'), document.querySelector('#admin-referrals-empty'), referrals);
 
       renderAdminPaymentPlanSummary(overview.paymentPlans);
-      renderAdminPixSettings(overview.paymentPlans);
+      if (renderPix) renderAdminPixSettings(overview.paymentPlans);
     }
 
-    async function loadAdminOverview() {
-      adminMessage.textContent = 'Carregando dados administrativos...';
+    async function loadAdminOverview({ silent = false } = {}) {
+      if (!silent) adminMessage.textContent = 'Carregando dados administrativos...';
       try {
         const overview = await request('/api/admin/overview');
-        renderAdminOverview(overview);
-        adminMessage.textContent = '';
+        renderAdminOverview(overview, { renderPix: !silent });
+        if (!silent) adminMessage.textContent = '';
       } catch (error) {
-        adminMessage.textContent = error.message;
+        if (!silent) {
+          adminMessage.dataset.status = 'error';
+          adminMessage.textContent = error.message;
+        }
       }
     }
 
@@ -1702,15 +1727,9 @@
           method: 'POST',
           body: JSON.stringify({ status })
         });
-        const linha = celula.parentElement;
-        linha.style.transition = 'background-color 0.6s ease';
-        linha.style.backgroundColor = status === 'aprovado' ? '#dcfce7' : '#fee2e2';
-        setTimeout(() => { linha.style.backgroundColor = ''; }, 1200);
-        celula.innerHTML = status === 'aprovado'
-          ? '<span style="color:#16a34a;font-weight:700;">Aprovado</span>'
-          : '<span style="color:#dc2626;font-weight:700;">Rejeitado</span>';
+        await loadAdminOverview({ silent: true });
         adminMessage.dataset.status = 'success';
-        adminMessage.textContent = `Compra ${status === 'aprovado' ? 'aprovada' : 'rejeitada'} com sucesso.`;
+        adminMessage.textContent = `Compra ${status === 'aprovado' ? 'aprovada' : 'rejeitada'} com sucesso. Saldo do cliente: R$ ${result.userBalance ?? '—'}.`;
       } catch (error) {
         botoes.forEach((botao) => { botao.disabled = false; });
         mostrar(`Erro: ${error.message}`, '#dc2626');
@@ -2067,7 +2086,7 @@
       if (
         !Number.isInteger(quantity) ||
         quantity < 1 ||
-        quantity > (positionValue === 5 ? 5 : 1) ||
+        quantity > (positionValue === 5 ? 3 : 1) ||
         ![5, 10].includes(positionValue) ||
         !currentPositionConfirmationId
       ) {
@@ -2176,7 +2195,7 @@
 
     function updatePositionQuantity() {
       const quantityValue = positionQuantityInput.value;
-      const validQuantity = /^[1-5]$/.test(quantityValue);
+      const validQuantity = /^[1-3]$/.test(quantityValue);
       const quantity = validQuantity ? Number(quantityValue) : 0;
       const remainingPositions = Math.max(0, dailyPositionLimit - dailyPositionCount);
       positionDailyCount.textContent = `${dailyPositionCount} de ${dailyPositionLimit} posições compradas hoje`;
@@ -2187,7 +2206,7 @@
       if (remainingPositions === 0) {
         positionQuantityError.textContent = 'O limite de posição diária acabou. Tente novamente amanhã.';
       } else if (quantityValue && !validQuantity) {
-        positionQuantityError.textContent = 'Informe um número inteiro de 1 a 5.';
+        positionQuantityError.textContent = 'Informe um número inteiro de 1 a 3.';
       } else if (validQuantity && quantity > remainingPositions) {
         positionQuantityError.textContent = `Você só pode comprar mais ${remainingPositions} posição(ões) hoje. O limite diário é de 15 posições.`;
       } else {
@@ -2408,6 +2427,10 @@
         logoutButton.disabled = false;
       }
     });
+    setInterval(() => {
+      if (!adminPanel.hidden && !document.hidden) loadAdminOverview({ silent: true });
+    }, 10000);
+
     request('/api/session').then((session) => {
       if (session.authenticated) return showAccount(session.user);
     }).catch((error) => {

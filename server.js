@@ -293,8 +293,8 @@ function getAdminUserOverview(email, user) {
 }
 
 function startPosition(state, date = new Date(), amount = 1, unitValue = 5, confirmationId = '') {
-  if (!Number.isInteger(amount) || amount < 1 || amount > 5) {
-    throw new HttpError(400, 'Escolha entre 1 e 5 posições por compra.', 'INVALID_POSITION_AMOUNT');
+  if (!Number.isInteger(amount) || amount < 1 || amount > 3) {
+    throw new HttpError(400, 'Escolha entre 1 e 3 posições por compra.', 'INVALID_POSITION_AMOUNT');
   }
   if (![5, 10].includes(unitValue)) {
     throw new HttpError(400, 'Escolha um plano de R$ 5 ou R$ 10 por posição.', 'INVALID_POSITION_VALUE');
