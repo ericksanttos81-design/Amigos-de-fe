@@ -292,6 +292,11 @@
     .buy-option[data-position-value="10"] { border-color: #b89337; background: #f4ce72; color: var(--navy); }
     .buy-option[data-position-value="10"]:hover:not(:disabled) { background: #ffe29a; }
     .queue-dialog { width: min(440px, calc(100% - 32px)); max-width: 440px; }
+    .queue-dialog-header.is-selected { align-items: center; gap: 4px; }
+    .queue-dialog-header.is-selected .queue-header-side { flex: 1 1 0; min-width: 75px; }
+    .queue-dialog-header.is-selected .queue-header-right { text-align: right; }
+    .queue-dialog-header.is-selected #queue-selection-status { flex: 0 1 auto; min-width: 0; margin: 0; text-align: center; }
+    .queue-dialog #queue-my-queues { margin-top: 14px; align-self: flex-start; }
     .queue-option[data-queue-value="10"] { border-color: #b89337; background: #f4ce72; color: var(--navy); }
     .queue-option[data-queue-value="10"]:hover:not(:disabled) { background: #ffe29a; }
     .queue-option[aria-pressed="true"] { outline: 3px solid var(--gold); outline-offset: 2px; }
@@ -560,7 +565,6 @@
         border-radius: 0;
       }
       .queue-dialog #queue-details-view:not([hidden]) { display: flex; flex: 1; flex-direction: column; min-height: 0; }
-      .queue-dialog #queue-back { align-self: flex-start; }
       .queue-dialog .queue-list { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scroll-behavior: smooth; -webkit-overflow-scrolling: touch; }
       .queue-dialog .queue-entries { flex: 1 0 auto; max-height: none; overflow: visible; }
       .buy-options { grid-template-columns: 1fr; gap: 10px; }
@@ -999,11 +1003,17 @@
     </dialog>
 
     <dialog id="queue-dialog" class="buy-dialog queue-dialog" aria-labelledby="queue-dialog-title">
-      <div class="buy-dialog-header">
-        <h2 id="queue-dialog-title" class="buy-dialog-title">Filas</h2>
-        <form method="dialog">
-          <button class="buy-dialog-close" type="submit">Fechar</button>
-        </form>
+      <div class="buy-dialog-header queue-dialog-header">
+        <div class="queue-header-side">
+          <h2 id="queue-dialog-title" class="buy-dialog-title">Filas</h2>
+          <button id="queue-back" class="buy-dialog-close" type="button" hidden>Voltar</button>
+        </div>
+        <p id="queue-selection-status" class="queue-selection-status" role="status" aria-live="polite" hidden></p>
+        <div class="queue-header-side queue-header-right">
+          <form method="dialog">
+            <button class="buy-dialog-close" type="submit">Fechar</button>
+          </form>
+        </div>
       </div>
       <div id="queue-selection-view">
         <p class="buy-dialog-description">Escolha uma opção de fila.</p>
@@ -1013,8 +1023,7 @@
         </div>
       </div>
       <div id="queue-details-view" hidden>
-        <button id="queue-back" class="buy-dialog-close" type="button">Voltar</button>
-        <p id="queue-selection-status" class="queue-selection-status" role="status" aria-live="polite"></p>
+        <button id="queue-my-queues" class="buy-dialog-close" type="button">Minhas Filas</button>
         <p id="queue-my-positions" class="queue-selection-status" aria-live="polite"></p>
         <div id="queue-list" class="queue-list" aria-live="polite"></div>
       </div>
@@ -1075,6 +1084,8 @@
     const positionSummaryTen = document.querySelector('#position-summary-ten');
     const positionSummaryStatus = document.querySelector('#position-summary-status');
     const queueDialog = document.querySelector('#queue-dialog');
+    const queueHeader = queueDialog.querySelector('.queue-dialog-header');
+    const queueTitle = document.querySelector('#queue-dialog-title');
     const queueSelectionView = document.querySelector('#queue-selection-view');
     const queueDetailsView = document.querySelector('#queue-details-view');
     const queueBackButton = document.querySelector('#queue-back');
@@ -2431,6 +2442,10 @@
         const amount = Number(button.dataset.queueValue);
         queueSelectionView.hidden = true;
         queueDetailsView.hidden = false;
+        queueTitle.hidden = true;
+        queueBackButton.hidden = false;
+        queueSelectionStatus.hidden = false;
+        queueHeader.classList.add('is-selected');
         queueBackButton.focus();
         queueOptionButtons.forEach((option) => {
           option.setAttribute('aria-pressed', String(option === button));
@@ -2447,6 +2462,10 @@
       queueRequestInProgress = false;
       queueOptionButtons.forEach((button) => button.setAttribute('aria-pressed', 'false'));
       queueSelectionStatus.textContent = '';
+      queueTitle.hidden = false;
+      queueBackButton.hidden = true;
+      queueSelectionStatus.hidden = true;
+      queueHeader.classList.remove('is-selected');
       document.querySelector('#queue-my-positions').textContent = '';
       document.querySelector('#queue-list').textContent = '';
       queueDetailsView.hidden = true;
@@ -2456,6 +2475,7 @@
       showQueueSelection();
       queueOptionButtons[0].focus();
     });
+    document.querySelector('#queue-my-queues').addEventListener('click', () => {});
     queueDialog.addEventListener('close', showQueueSelection);
     window.addEventListener('pageshow', (event) => {
       if (event.persisted && queueDialog.open) queueDialog.close();
