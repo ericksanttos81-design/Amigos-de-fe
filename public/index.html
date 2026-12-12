@@ -1273,9 +1273,12 @@
         const tableRow = document.createElement('tr');
         row.forEach((value) => {
           const cell = document.createElement('td');
-          cell.textContent = value === null || value === undefined || value === ''
-            ? '—'
-            : String(value);
+        if (typeof value === 'string' && value.trim().startsWith('<')) {
+        cell.innerHTML = value;
+      } else {
+        cell.textContent = value === null || value === undefined || value === '' ? '-' : String(value);
+      }
+
           tableRow.append(cell);
         });
         tbody.append(tableRow);
