@@ -1544,6 +1544,13 @@
       });
     }
 
+    function renderPurchaseAction(purchase) {
+      if (purchase.status === 'aprovado') return '<span style="color:#16a34a;font-weight:700;">Aprovado</span>';
+      if (purchase.status === 'rejeitado') return '<span style="color:#dc2626;font-weight:700;">Rejeitado</span>';
+      const id = purchase.id || '';
+      return `<div class="adm-compra-acoes"><button type="button" class="adm-btn-aprovar" onclick="atualizarStatusCompra('${id}', 'aprovado')">Aprovar</button><button type="button" class="adm-btn-rejeitar" onclick="atualizarStatusCompra('${id}', 'rejeitado')">Rejeitar</button></div>`;
+    }
+
     function renderAdminOverview(overview) {
       if (!Array.isArray(overview.users) || !Array.isArray(overview.paymentPlans)) {
         throw new Error('Os dados do painel ADM estão em formato inválido.');
@@ -1556,7 +1563,7 @@
           `R$ ${purchase.unitValue}`,
           purchase.quantity,
           `R$ ${purchase.totalValue}`,
-      `<div class="adm-compra-acoes"><button type="button" class="adm-btn-aprovar" onclick="atualizarStatusCompra('${purchase.id || ''}', 'aprovado')">Aprovar</button><button type="button" class="adm-btn-rejeitar" onclick="atualizarStatusCompra('${purchase.id || ''}', 'rejeitado')">Rejeitar</button></div>`
+      renderPurchaseAction(purchase)
         ]));
       const withdrawals = users.flatMap((user) => (Array.isArray(user.withdrawals) ? user.withdrawals : [])
         .filter((withdrawal) => withdrawal && typeof withdrawal === 'object')
