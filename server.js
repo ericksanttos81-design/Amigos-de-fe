@@ -247,10 +247,12 @@ function getAdminUserOverview(email, user) {
         purchase.quantity > 0
       )
       .map((purchase) => ({
+        id: purchase.id || null,
         date: purchase.date,
         unitValue: purchase.unitValue,
         quantity: purchase.quantity,
-        totalValue: purchase.unitValue * purchase.quantity
+        totalValue: purchase.unitValue * purchase.quantity,
+        status: purchase.status || 'pendente'
       }))
     : [];
   const referralCode = user.referralCode || null;
@@ -299,7 +301,13 @@ function startPosition(state, date = new Date(), amount = 1, unitValue = 5, conf
   }
   purchase.count += amount;
   if (!Array.isArray(state.positionPurchases)) state.positionPurchases = [];
-  const positionPurchase = { date: today, unitValue, quantity: amount };
+  const positionPurchase = {
+    id: confirmationId || `${today}-${randomBytes(6).toString('hex')}`,
+    date: today,
+    unitValue,
+    quantity: amount,
+    status: 'pendente'
+  };
   if (confirmationId) positionPurchase.confirmationId = confirmationId;
   state.positionPurchases.push(positionPurchase);
   let firstPosition;
@@ -1196,6 +1204,38 @@ function createServer(options = {}) {
             copyPasteConfigured: Boolean(paymentPlans[amount].copyPasteCode)
           }))
         });
+        return;
+      }
+
+      const purchaseStatusMatch = url.pathname.match(/^\/api\/admin\/purchases\/([^/]+)\/status$/);
+      if (request.method === 'POST' && purchaseStatusMatch) {
+        if (!email || !users.users[email]) {
+          throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
+        }
+        if (!isAuthorizedAdministrator(users.users[email], email)) {
+          throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
+        }
+        const purchaseId = decodeURIComponent(purchaseStatusMatch[1]);
+        const body = await readBody(request);
+        if (!['aprovado', 'rejeitado'].includes(body.status)) {
+          throw new HttpError(400, 'Status inválido.', 'INVALID_PURCHASE_STATUS');
+        }
+        let found = null;
+        for (const user of Object.values(users.users)) {
+          const purchase = Array.isArray(user.state && user.state.positionPurchases)
+            ? user.state.positionPurchases.find((item) => item.id === purchaseId)
+            : null;
+          if (purchase) {
+            found = purchase;
+            break;
+          }
+        }
+        if (!found) {
+          throw new HttpError(404, 'Compra não encontrada.', 'PURCHASE_NOT_FOUND');
+        }
+        found.status = body.status;
+        await persistUsers(users);
+        sendJson(response, 200, { id: purchaseId, status: found.status });
         return;
       }
 

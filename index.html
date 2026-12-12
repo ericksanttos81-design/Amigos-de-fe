@@ -751,7 +751,7 @@
         <div id="admin-payment-plans" class="admin-plan-grid"></div>
         <div class="admin-table-wrap">
           <table class="admin-table">
-            <thead><tr><th>Usuário</th><th>Data</th><th>Valor por posição</th><th>Quantidade</th><th>Total</th></tr></thead>
+            <thead><tr><th>Usuário</th><th>Data</th><th>Valor por posição</th><th>Quantidade</th><th>Total</th><th>Ação</th></tr></thead>
             <tbody id="admin-purchases-body"></tbody>
           </table>
         </div>
@@ -1662,6 +1662,38 @@
       }
     }
 
+    async function atualizarStatusCompra(purchaseId, status) {
+      if (!purchaseId) {
+        adminMessage.dataset.status = 'error';
+        adminMessage.textContent = 'Esta compra não tem identificador; não é possível alterar o status.';
+        return;
+      }
+      const botoes = [...document.querySelectorAll('#admin-purchases-body button')]
+        .filter((botao) => botao.getAttribute('onclick') && botao.getAttribute('onclick').includes(`'${purchaseId}'`));
+      const celula = botoes.length ? botoes[0].closest('td') : null;
+      if (!celula) return;
+
+      botoes.forEach((botao) => { botao.disabled = true; });
+      adminMessage.dataset.status = '';
+      adminMessage.textContent = 'Atualizando status da compra...';
+
+      try {
+        await request(`/api/admin/purchases/${encodeURIComponent(purchaseId)}/status`, {
+          method: 'POST',
+          body: JSON.stringify({ status })
+        });
+        celula.innerHTML = status === 'aprovado'
+          ? '<span style="color:#16a34a;font-weight:700;">Aprovado</span>'
+          : '<span style="color:#dc2626;font-weight:700;">Rejeitado</span>';
+        adminMessage.dataset.status = 'success';
+        adminMessage.textContent = `Compra ${status === 'aprovado' ? 'aprovada' : 'rejeitada'} com sucesso.`;
+      } catch (error) {
+        botoes.forEach((botao) => { botao.disabled = false; });
+        adminMessage.dataset.status = 'error';
+        adminMessage.textContent = error.message;
+      }
+    }
+
     async function submitAuth(form, endpoint) {
       authMessage.textContent = '';
       const submitButton = form.querySelector('button[type="submit"]');
@@ -1700,32 +1732,6 @@
         authMessage.textContent = error.message;
       } finally {
         submitButton.disabled = false;
-      }
-    }
-
-    async function atualizarStatusCompra(purchaseId, status) {
-      const botoes = document.querySelectorAll(`button[onclick*="atualizarStatusCompra('${purchaseId}'"]`);
-      const celula = botoes.length ? botoes[0].closest('td') : null;
-      if (!celula) return;
-
-      botoes.forEach((botao) => { botao.disabled = true; });
-      adminMessage.dataset.status = '';
-      adminMessage.textContent = 'Atualizando status da compra...';
-
-      try {
-        await request(`/api/admin/purchases/${encodeURIComponent(purchaseId)}/status`, {
-          method: 'POST',
-          body: JSON.stringify({ status })
-        });
-        celula.innerHTML = status === 'aprovado'
-          ? '<span class="status-aprovado" style="color:#16a34a;font-weight:700;">Aprovado</span>'
-          : '<span class="status-rejeitado" style="color:#dc2626;font-weight:700;">Rejeitado</span>';
-        adminMessage.dataset.status = 'success';
-        adminMessage.textContent = `Compra ${status === 'aprovado' ? 'aprovada' : 'rejeitada'} com sucesso.`;
-      } catch (error) {
-        botoes.forEach((botao) => { botao.disabled = false; });
-        adminMessage.dataset.status = 'error';
-        adminMessage.textContent = error.message;
       }
     }
 
