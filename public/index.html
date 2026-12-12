@@ -991,7 +991,6 @@
       </div>
       <p id="queue-selection-status" class="queue-selection-status" role="status" aria-live="polite"></p>
       <p id="queue-my-positions" class="queue-selection-status" aria-live="polite"></p>
-      <p id="queue-receive-count" class="queue-selection-status" aria-live="polite"></p>
       <div id="queue-list" class="queue-list" aria-live="polite"></div>
     </dialog>
 
@@ -1052,7 +1051,6 @@
     const queueDialog = document.querySelector('#queue-dialog');
     const queueSelectionStatus = document.querySelector('#queue-selection-status');
     const queueOptionButtons = [...queueDialog.querySelectorAll('[data-queue-value]')];
-    const queueReceiveCount = document.querySelector('#queue-receive-count');
     let queueRequestVersion = 0;
     let queueRequestInProgress = false;
     const positionQuantityScreen = document.querySelector('#position-quantity-screen');
@@ -1793,7 +1791,6 @@
       const requestVersion = ++queueRequestVersion;
       queueRequestInProgress = true;
       if (!silent) {
-        queueReceiveCount.textContent = '';
         list.textContent = 'Carregando fila...';
       }
       try {
@@ -1801,10 +1798,6 @@
         if (requestVersion !== queueRequestVersion) return;
         const entries = data[String(amount)] || [];
         renderQueueSummary(data);
-        const count = entries.filter((entry) => entry.isMine).length;
-        queueReceiveCount.textContent = count === 0
-          ? 'Você ainda não possui posições a receber nesta fila.'
-          : `Você vai receber ${count} ${count === 1 ? 'posição' : 'posições'} nesta fila.`;
         list.replaceChildren();
         if (!entries.length) {
           list.textContent = `Ainda não há nomes na fila de R$ ${amount}. Aparecem aqui quando o pagamento é aprovado.`;
@@ -1814,14 +1807,13 @@
         ol.className = 'queue-entries';
         entries.forEach((entry) => {
           const li = document.createElement('li');
-          li.textContent = `${entry.position}º — ${entry.name}${entry.isMine ? ' (você)' : ''}`;
+          li.textContent = `${entry.position}º — ${entry.name}${entry.isMine ? ' (você)' : ''} (${entry.positionCount} ${entry.positionCount === 1 ? 'posição' : 'posições'})`;
           if (entry.isMine) li.className = 'queue-mine';
           ol.append(li);
         });
         list.append(ol);
       } catch (error) {
         if (requestVersion !== queueRequestVersion) return;
-        queueReceiveCount.textContent = '';
         list.textContent = `Não foi possível carregar a fila: ${error.message}`;
       } finally {
         if (requestVersion === queueRequestVersion) queueRequestInProgress = false;
@@ -2436,7 +2428,6 @@
       queueRequestInProgress = false;
       queueOptionButtons.forEach((button) => button.setAttribute('aria-pressed', 'false'));
       queueSelectionStatus.textContent = '';
-      queueReceiveCount.textContent = '';
     });
     setInterval(() => {
       if (!queueDialog.open || queueRequestInProgress) return;

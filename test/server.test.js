@@ -83,6 +83,55 @@ test('exige a etapa pendente antes de iniciar outro ciclo', () => {
   assert.equal(state.needsNextCycle, true);
 });
 
+test('conta posições por conta e por fila, mesmo com nomes iguais', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'position-queue-counts-'));
+  const usersFile = path.join(directory, 'users.json');
+  const salt = randomBytes(16);
+  const password = 'senha-segura-1';
+  const passwordHash = `${salt.toString('hex')}:${scryptSync(password, salt, 64).toString('hex')}`;
+  const firstState = createInitialState();
+  firstState.positionPurchases = [
+    { id: 'a', unitValue: 5, quantity: 2, status: 'aprovado', approvedAt: 1 },
+    { id: 'b', unitValue: 5, quantity: 1, status: 'aprovado', approvedAt: 3 },
+    { id: 'c', unitValue: 10, quantity: 2, status: 'aprovado', approvedAt: 4 },
+    { id: 'pending', unitValue: 5, quantity: 3, status: 'pendente' }
+  ];
+  const secondState = createInitialState();
+  secondState.positionPurchases = [
+    { id: 'd', unitValue: 5, quantity: 1, status: 'aprovado', approvedAt: 2 }
+  ];
+  await fs.writeFile(usersFile, JSON.stringify({
+    users: {
+      'primeiro@example.com': { name: 'Mesmo nome', email: 'primeiro@example.com', passwordHash, state: firstState },
+      'segundo@example.com': { name: 'Mesmo nome', email: 'segundo@example.com', passwordHash, state: secondState }
+    }
+  }));
+  const server = createServer({ usersFilePath: usersFile });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const login = await fetch(`${baseUrl}/api/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'primeiro@example.com', password })
+  });
+  assert.equal(login.status, 200);
+  const cookie = login.headers.get('set-cookie').split(';', 1)[0];
+  const response = await fetch(`${baseUrl}/api/queues`, { headers: { Cookie: cookie } });
+  assert.equal(response.status, 200);
+  const queues = await response.json();
+  assert.deepEqual(queues[5].map(({ position, isMine, positionCount }) => [position, isMine, positionCount]), [
+    [1, true, 3], [2, true, 3], [3, false, 1], [4, true, 3]
+  ]);
+  assert.deepEqual(queues[10].map(({ isMine, positionCount }) => [isMine, positionCount]), [
+    [true, 2], [true, 2]
+  ]);
+  assert.equal(queues[5].some((entry) => 'email' in entry), false);
+});
+
 test('aprova compras em ordem FIFO, sem duplicar posições, e mantém as filas após reiniciar', async (context) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'position-queues-'));
   const usersFile = path.join(directory, 'users.json');

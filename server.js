@@ -1391,11 +1391,18 @@ function createServer(options = {}) {
 
       if (request.method === 'GET' && url.pathname === '/api/queues') {
         const queues = buildQueues(users);
-        const toView = (list) => list.map((entry) => ({
-          position: entry.position,
-          name: entry.name,
-          isMine: entry.email === email
-        }));
+        const toView = (list) => {
+          const counts = new Map();
+          for (const entry of list) {
+            counts.set(entry.email, (counts.get(entry.email) || 0) + 1);
+          }
+          return list.map((entry) => ({
+            position: entry.position,
+            name: entry.name,
+            isMine: entry.email === email,
+            positionCount: counts.get(entry.email)
+          }));
+        };
         sendJson(response, 200, { 5: toView(queues[5]), 10: toView(queues[10]) });
         return;
       }
