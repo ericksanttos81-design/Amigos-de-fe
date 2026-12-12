@@ -1807,7 +1807,8 @@
         ol.className = 'queue-entries';
         entries.forEach((entry) => {
           const li = document.createElement('li');
-          li.textContent = `${entry.position}º — ${entry.name}${entry.isMine ? ' (você)' : ''} (${entry.positionCount} ${entry.positionCount === 1 ? 'posição' : 'posições'})`;
+          const purchasedPositions = entry.purchasedPositions ?? 1;
+          li.textContent = `${entry.position}º — ${entry.name}${entry.isMine ? ' (você)' : ''} (vai receber ${purchasedPositions} ${purchasedPositions === 1 ? 'posição' : 'posições'})`;
           if (entry.isMine) li.className = 'queue-mine';
           ol.append(li);
         });

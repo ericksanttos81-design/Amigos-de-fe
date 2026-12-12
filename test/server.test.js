@@ -83,7 +83,7 @@ test('exige a etapa pendente antes de iniciar outro ciclo', () => {
   assert.equal(state.needsNextCycle, true);
 });
 
-test('conta posições por conta e por fila, mesmo com nomes iguais', async (context) => {
+test('exibe a quantidade de cada compra aprovada em cada fila', async (context) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'position-queue-counts-'));
   const usersFile = path.join(directory, 'users.json');
   const salt = randomBytes(16);
@@ -123,10 +123,10 @@ test('conta posições por conta e por fila, mesmo com nomes iguais', async (con
   const response = await fetch(`${baseUrl}/api/queues`, { headers: { Cookie: cookie } });
   assert.equal(response.status, 200);
   const queues = await response.json();
-  assert.deepEqual(queues[5].map(({ position, isMine, positionCount }) => [position, isMine, positionCount]), [
-    [1, true, 3], [2, true, 3], [3, false, 1], [4, true, 3]
+  assert.deepEqual(queues[5].map(({ position, isMine, purchasedPositions }) => [position, isMine, purchasedPositions]), [
+    [1, true, 2], [2, true, 2], [3, false, 1], [4, true, 1]
   ]);
-  assert.deepEqual(queues[10].map(({ isMine, positionCount }) => [isMine, positionCount]), [
+  assert.deepEqual(queues[10].map(({ isMine, purchasedPositions }) => [isMine, purchasedPositions]), [
     [true, 2], [true, 2]
   ]);
   assert.equal(queues[5].some((entry) => 'email' in entry), false);
@@ -200,8 +200,10 @@ test('aprova compras em ordem FIFO, sem duplicar posições, e mantém as filas 
   };
   let queues = await getQueues(userCookie);
   assert.deepEqual(queues[5].map((entry) => entry.name), ['B', 'B', 'C', 'C', 'C', 'A']);
+  assert.deepEqual(queues[5].map((entry) => entry.purchasedPositions), [2, 2, 3, 3, 3, 1]);
   assert.deepEqual(queues[5].filter((entry) => entry.isMine).map((entry) => entry.position), [1, 2]);
   assert.deepEqual(queues[10].map((entry) => entry.name), ['D']);
+  assert.deepEqual(queues[10].map((entry) => entry.purchasedPositions), [1]);
   assert.equal((await setStatus(adminCookie, 'C', 'rejeitado')).status, 200);
   assert.equal((await setStatus(adminCookie, 'C', 'aprovado')).status, 200);
   queues = await getQueues(userCookie);
