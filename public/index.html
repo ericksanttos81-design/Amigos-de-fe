@@ -1023,7 +1023,7 @@
         </div>
       </div>
       <div id="queue-details-view" hidden>
-        <button id="queue-my-queues" class="buy-dialog-close" type="button">Minhas Filas</button>
+        <button id="queue-my-queues" class="buy-dialog-close" type="button" aria-pressed="false">Minhas Filas</button>
         <p id="queue-my-positions" class="queue-selection-status" aria-live="polite"></p>
         <div id="queue-list" class="queue-list" aria-live="polite"></div>
       </div>
@@ -1089,10 +1089,13 @@
     const queueSelectionView = document.querySelector('#queue-selection-view');
     const queueDetailsView = document.querySelector('#queue-details-view');
     const queueBackButton = document.querySelector('#queue-back');
+    const queueMyQueuesButton = document.querySelector('#queue-my-queues');
     const queueSelectionStatus = document.querySelector('#queue-selection-status');
     const queueOptionButtons = [...queueDialog.querySelectorAll('[data-queue-value]')];
     let queueRequestVersion = 0;
     let queueRequestInProgress = false;
+    let onlyMyQueueEntries = false;
+    let loadedQueue = null;
     const positionQuantityScreen = document.querySelector('#position-quantity-screen');
     const positionPaymentScreen = document.querySelector('#position-payment-screen');
     const positionQuantityTitle = document.querySelector('#position-quantity-title');
@@ -1812,6 +1815,28 @@
       summary.replaceChildren(name, document.createTextNode(' está recebendo.'));
     }
 
+    function renderQueueList(entries, amount) {
+      const list = document.querySelector('#queue-list');
+      const visibleEntries = onlyMyQueueEntries ? entries.filter((entry) => entry.isMine) : entries;
+      list.replaceChildren();
+      if (!visibleEntries.length) {
+        list.textContent = onlyMyQueueEntries
+          ? 'Você não possui posições nesta fila.'
+          : `Ainda não há nomes na fila de R$ ${amount}. Aparecem aqui quando o pagamento é aprovado.`;
+        return;
+      }
+      const ol = document.createElement('ol');
+      ol.className = 'queue-entries';
+      visibleEntries.forEach((entry) => {
+        const li = document.createElement('li');
+        const purchasedPositions = entry.purchasedPositions ?? 1;
+        li.textContent = `${entry.position}º — ${entry.name}${entry.isMine ? ' (você)' : ''} (vai receber ${purchasedPositions} ${purchasedPositions === 1 ? 'posição' : 'posições'})`;
+        if (entry.isMine) li.className = 'queue-mine';
+        ol.append(li);
+      });
+      list.append(ol);
+    }
+
     async function loadQueue(amount, { silent = false } = {}) {
       const list = document.querySelector('#queue-list');
       const requestVersion = ++queueRequestVersion;
@@ -1824,23 +1849,11 @@
         if (requestVersion !== queueRequestVersion) return;
         const entries = data[String(amount)] || [];
         renderQueueSummary(data, amount);
-        list.replaceChildren();
-        if (!entries.length) {
-          list.textContent = `Ainda não há nomes na fila de R$ ${amount}. Aparecem aqui quando o pagamento é aprovado.`;
-          return;
-        }
-        const ol = document.createElement('ol');
-        ol.className = 'queue-entries';
-        entries.forEach((entry) => {
-          const li = document.createElement('li');
-          const purchasedPositions = entry.purchasedPositions ?? 1;
-          li.textContent = `${entry.position}º — ${entry.name}${entry.isMine ? ' (você)' : ''} (vai receber ${purchasedPositions} ${purchasedPositions === 1 ? 'posição' : 'posições'})`;
-          if (entry.isMine) li.className = 'queue-mine';
-          ol.append(li);
-        });
-        list.append(ol);
+        loadedQueue = { entries, amount };
+        renderQueueList(entries, amount);
       } catch (error) {
         if (requestVersion !== queueRequestVersion) return;
+        loadedQueue = null;
         list.textContent = `Não foi possível carregar a fila: ${error.message}`;
       } finally {
         if (requestVersion === queueRequestVersion) queueRequestInProgress = false;
@@ -2460,6 +2473,10 @@
     function showQueueSelection() {
       queueRequestVersion += 1;
       queueRequestInProgress = false;
+      onlyMyQueueEntries = false;
+      loadedQueue = null;
+      queueMyQueuesButton.textContent = 'Minhas Filas';
+      queueMyQueuesButton.setAttribute('aria-pressed', 'false');
       queueOptionButtons.forEach((button) => button.setAttribute('aria-pressed', 'false'));
       queueSelectionStatus.textContent = '';
       queueTitle.hidden = false;
@@ -2475,7 +2492,12 @@
       showQueueSelection();
       queueOptionButtons[0].focus();
     });
-    document.querySelector('#queue-my-queues').addEventListener('click', () => {});
+    queueMyQueuesButton.addEventListener('click', () => {
+      onlyMyQueueEntries = !onlyMyQueueEntries;
+      queueMyQueuesButton.textContent = onlyMyQueueEntries ? 'Todas as Filas' : 'Minhas Filas';
+      queueMyQueuesButton.setAttribute('aria-pressed', String(onlyMyQueueEntries));
+      if (loadedQueue) renderQueueList(loadedQueue.entries, loadedQueue.amount);
+    });
     queueDialog.addEventListener('close', showQueueSelection);
     window.addEventListener('pageshow', (event) => {
       if (event.persisted && queueDialog.open) queueDialog.close();
