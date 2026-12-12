@@ -751,7 +751,7 @@
         <div id="admin-payment-plans" class="admin-plan-grid"></div>
         <div class="admin-table-wrap">
           <table class="admin-table">
-            <thead><tr><th>Usuário</th><th>Data</th><th>Valor por posição</th><th>Quantidade</th><th>Total</th></tr></thead>
+            <thead><tr><th>Usuário</th><th>Data</th><th>Valor por posição</th><th>Quantidade</th><th>Total</th><th>Ação</th></tr></thead>
             <tbody id="admin-purchases-body"></tbody>
           </table>
         </div>
@@ -1544,6 +1544,13 @@
       });
     }
 
+    function renderPurchaseAction(purchase) {
+      if (purchase.status === 'aprovado') return '<span style="color:#16a34a;font-weight:700;">Aprovado</span>';
+      if (purchase.status === 'rejeitado') return '<span style="color:#dc2626;font-weight:700;">Rejeitado</span>';
+      const id = purchase.id || '';
+      return `<div class="adm-compra-acoes"><button type="button" class="adm-btn-aprovar" onclick="atualizarStatusCompra('${id}', 'aprovado')">Aprovar</button><button type="button" class="adm-btn-rejeitar" onclick="atualizarStatusCompra('${id}', 'rejeitado')">Rejeitar</button></div>`;
+    }
+
     function renderAdminOverview(overview) {
       if (!Array.isArray(overview.users) || !Array.isArray(overview.paymentPlans)) {
         throw new Error('Os dados do painel ADM estão em formato inválido.');
@@ -1556,7 +1563,7 @@
           `R$ ${purchase.unitValue}`,
           purchase.quantity,
           `R$ ${purchase.totalValue}`,
-      `<div class="adm-compra-acoes"><button type="button" class="adm-btn-aprovar" onclick="atualizarStatusCompra('${purchase.id || ''}', 'aprovado')">Aprovar</button><button type="button" class="adm-btn-rejeitar" onclick="atualizarStatusCompra('${purchase.id || ''}', 'rejeitado')">Rejeitar</button></div>`
+      renderPurchaseAction(purchase)
         ]));
       const withdrawals = users.flatMap((user) => (Array.isArray(user.withdrawals) ? user.withdrawals : [])
         .filter((withdrawal) => withdrawal && typeof withdrawal === 'object')
@@ -1659,6 +1666,56 @@
         adminPixMessage.textContent = error.message;
       } finally {
         submitButton.disabled = false;
+      }
+    }
+
+    async function atualizarStatusCompra(purchaseId, status) {
+      const botoes = [...document.querySelectorAll('#admin-purchases-body button')]
+        .filter((botao) => (botao.getAttribute('onclick') || '').includes(`'${purchaseId}'`));
+      const celula = botoes.length ? botoes[0].closest('td') : null;
+      if (!celula) {
+        adminMessage.dataset.status = 'error';
+        adminMessage.textContent = 'Compra não encontrada na tabela. Recarregue a página.';
+        return;
+      }
+      let feedback = celula.querySelector('.adm-compra-feedback');
+      if (!feedback) {
+        feedback = document.createElement('div');
+        feedback.className = 'adm-compra-feedback';
+        feedback.style.cssText = 'margin-top:6px;font-size:12px;font-weight:600;';
+        celula.append(feedback);
+      }
+      const mostrar = (texto, cor) => {
+        feedback.textContent = texto;
+        feedback.style.color = cor;
+      };
+      if (!purchaseId) {
+        mostrar('Compra sem identificador. Reinicie o servidor e recarregue a página.', '#dc2626');
+        return;
+      }
+
+      botoes.forEach((botao) => { botao.disabled = true; });
+      mostrar('Salvando...', '#526784');
+
+      try {
+        const result = await request(`/api/admin/purchases/${encodeURIComponent(purchaseId)}/status`, {
+          method: 'POST',
+          body: JSON.stringify({ status })
+        });
+        const linha = celula.parentElement;
+        linha.style.transition = 'background-color 0.6s ease';
+        linha.style.backgroundColor = status === 'aprovado' ? '#dcfce7' : '#fee2e2';
+        setTimeout(() => { linha.style.backgroundColor = ''; }, 1200);
+        celula.innerHTML = status === 'aprovado'
+          ? '<span style="color:#16a34a;font-weight:700;">Aprovado</span>'
+          : '<span style="color:#dc2626;font-weight:700;">Rejeitado</span>';
+        adminMessage.dataset.status = 'success';
+        adminMessage.textContent = `Compra ${status === 'aprovado' ? 'aprovada' : 'rejeitada'} com sucesso.`;
+      } catch (error) {
+        botoes.forEach((botao) => { botao.disabled = false; });
+        mostrar(`Erro: ${error.message}`, '#dc2626');
+        adminMessage.dataset.status = 'error';
+        adminMessage.textContent = error.message;
       }
     }
 
