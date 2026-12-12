@@ -229,6 +229,23 @@ function synchronizeAdministratorRoles(users) {
   return changed;
 }
 
+function backfillPurchaseIds(users) {
+  let changed = false;
+  for (const [storedEmail, user] of Object.entries(users.users)) {
+    const purchases = user && user.state && Array.isArray(user.state.positionPurchases)
+      ? user.state.positionPurchases
+      : [];
+    const emailHex = Buffer.from(normalizeEmailAddress(user.email || storedEmail)).toString('hex').slice(0, 24);
+    purchases.forEach((purchase, index) => {
+      if (purchase && !purchase.id) {
+        purchase.id = `legacy-${emailHex}-${index}`;
+        changed = true;
+      }
+    });
+  }
+  return changed;
+}
+
 function createReferralCode(users) {
   let referralCode;
   do {
@@ -765,7 +782,8 @@ function createServer(options = {}) {
       users.paymentPlans = supabaseStore
         ? await supabaseStore.loadPaymentPlans(usersFilePath)
         : normalizeStoredPaymentPlans(users.paymentPlans);
-      if (synchronizeAdministratorRoles(users)) {
+      const idsBackfilled = backfillPurchaseIds(users);
+      if (synchronizeAdministratorRoles(users) || idsBackfilled) {
         await persistUsers(users);
       }
       return users;
