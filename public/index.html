@@ -297,6 +297,7 @@
     .queue-option[aria-pressed="true"] { outline: 3px solid var(--gold); outline-offset: 2px; }
     .queue-selection-status { min-height: 22px; margin: 14px 0 0; color: var(--muted); line-height: 1.45; }
     .queue-selection-status:empty { min-height: 0; margin: 0; }
+    .queue-recipient-name { display: inline-block; max-width: 100%; padding: 2px 8px; border: 1px solid #cbd9ef; border-radius: 6px; background: #e8effb; font-weight: 700; overflow-wrap: anywhere; }
     .buy-option:focus-visible, .buy-dialog-close:focus-visible { outline: 3px solid #3b82f6; outline-offset: 2px; }
     .buy-dialog--quantity[open] {
       position: fixed;
@@ -1770,9 +1771,14 @@
     function renderQueueSummary(queues, amount) {
       const summary = document.querySelector('#queue-my-positions');
       const first = (queues[amount] || []).find((entry) => entry.position === 1);
-      summary.textContent = first
-        ? `${first.name} está recebendo.`
-        : 'Nenhuma pessoa na fila no momento.';
+      if (!first) {
+        summary.textContent = 'Nenhuma pessoa na fila no momento.';
+        return;
+      }
+      const name = document.createElement('span');
+      name.className = 'queue-recipient-name';
+      name.textContent = first.name;
+      summary.replaceChildren(name, document.createTextNode(' está recebendo.'));
     }
 
     async function loadQueue(amount, { silent = false } = {}) {
