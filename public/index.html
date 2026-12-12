@@ -895,20 +895,13 @@
               <input id="cash-entry-total" type="text" value="Carregando..." readonly>
             </label>
           </section>
-          <form class="cash-form admin-section" data-cash-type="saida">
+          <div class="cash-form admin-section">
             <h3>Saída do caixa</h3>
             <label class="field">Valor (R$)
               <input name="amount" type="text" inputmode="decimal" pattern="[0-9]{1,7}([.,][0-9]{1,2})?" placeholder="0,00" required>
             </label>
-            <label class="field">Descrição / motivo
-              <input name="description" type="text" maxlength="300" required>
-            </label>
-            <label class="field">Data e hora
-              <input name="occurredAt" type="datetime-local" required>
-            </label>
-            <button type="submit">Salvar saída</button>
             <p class="admin-message" data-cash-message role="status" aria-live="polite"></p>
-          </form>
+          </div>
         </div>
         <section class="admin-section cash-history" aria-labelledby="cash-history-title">
           <h2 id="cash-history-title">Últimos lançamentos</h2>
