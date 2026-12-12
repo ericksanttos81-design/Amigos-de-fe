@@ -1221,21 +1221,38 @@ function createServer(options = {}) {
           throw new HttpError(400, 'Status inválido.', 'INVALID_PURCHASE_STATUS');
         }
         let found = null;
+        let owner = null;
         for (const user of Object.values(users.users)) {
           const purchase = Array.isArray(user.state && user.state.positionPurchases)
             ? user.state.positionPurchases.find((item) => item.id === purchaseId)
             : null;
           if (purchase) {
             found = purchase;
+            owner = user;
             break;
           }
         }
         if (!found) {
           throw new HttpError(404, 'Compra não encontrada.', 'PURCHASE_NOT_FOUND');
         }
-        found.status = body.status;
-        await persistUsers(users);
-        sendJson(response, 200, { id: purchaseId, status: found.status });
+        const previousStatus = found.status || 'pendente';
+        const newStatus = body.status;
+        const purchaseTotal = found.unitValue * found.quantity;
+        const currentBalance = Number(owner.state.balance) || 0;
+        if (previousStatus !== newStatus) {
+          if (newStatus === 'aprovado') {
+            owner.state.balance = currentBalance + purchaseTotal;
+          } else if (previousStatus === 'aprovado') {
+            owner.state.balance = currentBalance - purchaseTotal;
+          }
+          found.status = newStatus;
+          await persistUsers(users);
+        }
+        sendJson(response, 200, {
+          id: purchaseId,
+          status: found.status,
+          userBalance: Number(owner.state.balance) || 0
+        });
         return;
       }
 
