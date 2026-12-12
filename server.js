@@ -1,7 +1,7 @@
 const http = require('node:http');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { randomBytes, randomInt, scrypt, timingSafeEqual } = require('node:crypto');
+const { randomBytes, randomInt, randomUUID, scrypt, timingSafeEqual } = require('node:crypto');
 const { promisify } = require('node:util');
 require('dotenv').config({ path: path.join(__dirname, '.env') });
 const { SMTPClient } = require('emailjs');
@@ -474,6 +474,46 @@ async function saveUsers(store, filePath = USERS_FILE) {
   await fs.rename(temporaryPath, filePath);
 }
 
+function validateCashEntry(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw new HttpError(400, 'Confira os dados do lançamento.', 'INVALID_CASH_ENTRY');
+  }
+  const amount = typeof body.amount === 'string' ? body.amount.trim() : '';
+  const match = /^(\d{1,7})(?:[.,](\d{1,2}))?$/.exec(amount);
+  const amountCents = match ? Number(match[1]) * 100 + Number((match[2] || '').padEnd(2, '0')) : 0;
+  const description = typeof body.description === 'string' ? body.description.trim() : '';
+  const occurredAt = typeof body.occurredAt === 'string' ? body.occurredAt : '';
+  const timestamp = Date.parse(occurredAt);
+  if (
+    !['entrada', 'saida'].includes(body.type) ||
+    !match || amountCents < 1 ||
+    !description || description.length > 300 ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(occurredAt) ||
+    !Number.isFinite(timestamp) || new Date(timestamp).toISOString() !== occurredAt
+  ) {
+    throw new HttpError(400, 'Confira o tipo, valor, descrição e data do lançamento.', 'INVALID_CASH_ENTRY');
+  }
+  return {
+    id: randomUUID(),
+    type: body.type,
+    amount_cents: amountCents,
+    description,
+    occurred_at: occurredAt,
+    created_at: new Date().toISOString()
+  };
+}
+
+async function loadCashEntries(filePath) {
+  try {
+    const entries = JSON.parse(await fs.readFile(filePath, 'utf8'));
+    if (!Array.isArray(entries)) throw new Error('Formato de lançamentos do caixa inválido.');
+    return entries;
+  } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
 function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch }) {
   if (!url && !secretKey) return null;
   if (!url || !secretKey) {
@@ -682,7 +722,20 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     );
   }
 
-  return { load, save, loadPaymentPlans, savePaymentPlans };
+  async function loadCash() {
+    const rows = await request(
+      'amigos_caixa', 'GET',
+      '?select=id,type,amount_cents,description,occurred_at,created_at&order=created_at.desc,id.desc&limit=100'
+    );
+    if (!Array.isArray(rows)) throw new Error('Resposta inválida do Supabase amigos_caixa.');
+    return rows;
+  }
+
+  async function saveCash(entry) {
+    await request('amigos_caixa', 'POST', '', [entry], 'return=minimal');
+  }
+
+  return { load, save, loadPaymentPlans, savePaymentPlans, loadCash, saveCash };
 }
 
 function createRecoveryEmailSender(env = process.env) {
@@ -775,6 +828,7 @@ function readBody(request) {
 
 function createServer(options = {}) {
   const usersFilePath = options.usersFilePath || USERS_FILE;
+  const cashFilePath = options.cashFilePath || path.join(path.dirname(usersFilePath), 'caixa.json');
   const supabaseStore = options.supabaseEnabled === false
     ? null
     : createSupabaseUserStore({
@@ -1234,6 +1288,41 @@ function createServer(options = {}) {
             }
           }
           : { authenticated: false });
+        return;
+      }
+
+      if (['GET', 'POST'].includes(request.method) && url.pathname === '/api/admin/cash') {
+        if (!email || !users.users[email]) {
+          throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
+        }
+        if (!isAuthorizedAdministrator(users.users[email], email)) {
+          throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
+        }
+        const entry = request.method === 'POST' ? validateCashEntry(await readBody(request)) : null;
+        try {
+          const entries = await withStoreWrite(async () => {
+            if (supabaseStore) {
+              if (entry) {
+                await supabaseStore.saveCash(entry);
+                return null;
+              }
+              return supabaseStore.loadCash();
+            }
+            const storedEntries = await loadCashEntries(cashFilePath);
+            if (entry) {
+              storedEntries.push(entry);
+              const temporaryPath = `${cashFilePath}.tmp`;
+              await fs.writeFile(temporaryPath, JSON.stringify(storedEntries, null, 2), 'utf8');
+              await fs.rename(temporaryPath, cashFilePath);
+              return null;
+            }
+            return storedEntries.slice(-100).reverse();
+          });
+          sendJson(response, entry ? 201 : 200, entry ? { entry } : { entries });
+        } catch (error) {
+          console.error('Falha ao acessar o armazenamento do caixa:', error);
+          throw new HttpError(503, 'Não foi possível acessar o caixa. Verifique o armazenamento e tente novamente.', 'CASH_STORAGE_FAILED');
+        }
         return;
       }
 

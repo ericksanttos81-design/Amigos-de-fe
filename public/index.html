@@ -523,6 +523,17 @@
     .admin-message { min-height: 22px; margin: 12px 0; color: #a12c2c; line-height: 1.45; }
     .admin-message:empty { min-height: 0; margin: 0; }
 
+    .cash-dialog { width: 100vw; max-width: none; height: 100vh; height: 100dvh; max-height: none; margin: 0; padding: 24px; border: 0; background: #edf4ff; color: var(--ink); }
+    .cash-dialog::backdrop { background: rgb(5 20 48 / 62%); }
+    .cash-content { width: min(100%, 1120px); margin: 0 auto; }
+    .cash-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 20px; }
+    .cash-header h2 { margin: 0 0 6px; color: var(--navy); font-size: clamp(1.7rem, 5vw, 2.2rem); }
+    .cash-header p { margin: 0; color: var(--muted); line-height: 1.5; }
+    .cash-forms { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; }
+    .cash-form { display: grid; gap: 12px; align-content: start; }
+    .cash-form h3 { margin: 0; color: var(--navy); }
+    .cash-history { margin-top: 20px; }
+
     .admin-subtitle { margin: 22px 0 8px; color: var(--navy); font-size: 1.05rem; }
 
     .queue-list { margin-top: 12px; }
@@ -868,6 +879,60 @@
       </section>
     </section>
 
+    <dialog id="cash-dialog" class="cash-dialog" aria-labelledby="cash-title">
+      <div class="cash-content">
+        <div class="cash-header">
+          <div>
+            <h2 id="cash-title">Caixa</h2>
+            <p>Registre entradas e saídas manuais do caixa.</p>
+          </div>
+          <button id="cash-close" class="buy-dialog-close" type="button">Voltar ao Painel de ADM</button>
+        </div>
+        <div class="cash-forms">
+          <form class="cash-form admin-section" data-cash-type="entrada">
+            <h3>Entrada no caixa</h3>
+            <label class="field">Valor (R$)
+              <input name="amount" type="text" inputmode="decimal" pattern="[0-9]{1,7}([.,][0-9]{1,2})?" placeholder="0,00" required>
+            </label>
+            <label class="field">Descrição / motivo
+              <input name="description" type="text" maxlength="300" required>
+            </label>
+            <label class="field">Data e hora
+              <input name="occurredAt" type="datetime-local" required>
+            </label>
+            <button type="submit">Salvar entrada</button>
+            <p class="admin-message" data-cash-message role="status" aria-live="polite"></p>
+          </form>
+          <form class="cash-form admin-section" data-cash-type="saida">
+            <h3>Saída do caixa</h3>
+            <label class="field">Valor (R$)
+              <input name="amount" type="text" inputmode="decimal" pattern="[0-9]{1,7}([.,][0-9]{1,2})?" placeholder="0,00" required>
+            </label>
+            <label class="field">Descrição / motivo
+              <input name="description" type="text" maxlength="300" required>
+            </label>
+            <label class="field">Data e hora
+              <input name="occurredAt" type="datetime-local" required>
+            </label>
+            <button type="submit">Salvar saída</button>
+            <p class="admin-message" data-cash-message role="status" aria-live="polite"></p>
+          </form>
+        </div>
+        <section class="admin-section cash-history" aria-labelledby="cash-history-title">
+          <h2 id="cash-history-title">Últimos lançamentos</h2>
+          <p class="admin-section-description">Os 100 lançamentos manuais mais recentes.</p>
+          <p id="cash-history-message" class="admin-message" role="status" aria-live="polite"></p>
+          <div id="cash-history-wrap" class="admin-table-wrap" hidden>
+            <table class="admin-table">
+              <thead><tr><th>Tipo</th><th>Valor</th><th>Descrição / motivo</th><th>Data e hora</th></tr></thead>
+              <tbody id="cash-history-body"></tbody>
+            </table>
+          </div>
+          <p id="cash-history-empty" class="admin-empty" hidden>Nenhum lançamento registrado.</p>
+        </section>
+      </div>
+    </dialog>
+
     <dialog id="buy-dialog" class="buy-dialog" aria-labelledby="buy-dialog-title">
       <div class="buy-dialog-header">
         <h2 id="buy-dialog-title" class="buy-dialog-title">Comprar posições</h2>
@@ -1062,6 +1127,13 @@
     let pendingPixQrReads = 0;
     const adminTabButtons = [...document.querySelectorAll('[data-admin-tab]')];
     const adminSections = [...document.querySelectorAll('[data-admin-section]')];
+    const cashDialog = document.querySelector('#cash-dialog');
+    const cashForms = [...cashDialog.querySelectorAll('[data-cash-type]')];
+    const cashHistoryBody = document.querySelector('#cash-history-body');
+    const cashHistoryWrap = document.querySelector('#cash-history-wrap');
+    const cashHistoryEmpty = document.querySelector('#cash-history-empty');
+    const cashHistoryMessage = document.querySelector('#cash-history-message');
+    let previousAdminTab = 'users';
     const pixToggleButton = document.querySelector('#toggle-pix-fields');
     const pixFields = document.querySelector('#pix-fields');
     const pixKeyTypeInput = document.querySelector('#pix-key-type');
@@ -1330,6 +1402,76 @@
       adminSections.forEach((section) => {
         section.hidden = section.dataset.adminSection !== tabName;
       });
+    }
+
+    function currentLocalDateTime() {
+      const now = new Date();
+      return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    }
+
+    async function loadCashHistory() {
+      cashHistoryMessage.textContent = 'Carregando lançamentos...';
+      cashHistoryWrap.hidden = true;
+      cashHistoryEmpty.hidden = true;
+      try {
+        const { entries } = await request('/api/admin/cash');
+        cashHistoryBody.replaceChildren();
+        entries.forEach((entry) => {
+          const row = document.createElement('tr');
+          [
+            entry.type === 'entrada' ? 'Entrada' : 'Saída',
+            (entry.amount_cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }),
+            entry.description,
+            new Date(entry.occurred_at).toLocaleString('pt-BR')
+          ].forEach((value) => {
+            const cell = document.createElement('td');
+            cell.textContent = value;
+            row.append(cell);
+          });
+          cashHistoryBody.append(row);
+        });
+        cashHistoryWrap.hidden = entries.length === 0;
+        cashHistoryEmpty.hidden = entries.length !== 0;
+        cashHistoryMessage.textContent = '';
+      } catch (error) {
+        cashHistoryMessage.textContent = error.message;
+      }
+    }
+
+    async function saveCashEntry(event) {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const message = form.querySelector('[data-cash-message]');
+      const button = form.querySelector('button[type="submit"]');
+      const date = new Date(form.elements.occurredAt.value);
+      if (!Number.isFinite(date.getTime())) {
+        message.dataset.status = 'error';
+        message.textContent = 'Informe uma data e hora válidas.';
+        return;
+      }
+      button.disabled = true;
+      message.textContent = '';
+      try {
+        await request('/api/admin/cash', {
+          method: 'POST',
+          body: JSON.stringify({
+            type: form.dataset.cashType,
+            amount: form.elements.amount.value,
+            description: form.elements.description.value,
+            occurredAt: date.toISOString()
+          })
+        });
+        form.reset();
+        form.elements.occurredAt.value = currentLocalDateTime();
+        message.dataset.status = 'success';
+        message.textContent = 'Lançamento salvo com sucesso.';
+        await loadCashHistory();
+      } catch (error) {
+        message.dataset.status = 'error';
+        message.textContent = error.message;
+      } finally {
+        button.disabled = false;
+      }
     }
 
     function renderAdminTable(tbody, emptyState, rows) {
@@ -2388,8 +2530,23 @@
     loginTab.addEventListener('click', () => selectAuthTab('login'));
     registerTab.addEventListener('click', () => selectAuthTab('register'));
     adminTabButtons.forEach((button) => {
-      button.addEventListener('click', () => selectAdminTab(button.dataset.adminTab));
+      button.addEventListener('click', () => {
+        if (button.dataset.adminTab === 'cash') {
+          previousAdminTab = adminTabButtons.find((tab) => tab.getAttribute('aria-selected') === 'true')?.dataset.adminTab || 'users';
+          selectAdminTab('cash');
+          cashForms.forEach((form) => {
+            if (!form.elements.occurredAt.value) form.elements.occurredAt.value = currentLocalDateTime();
+          });
+          cashDialog.showModal();
+          loadCashHistory();
+        } else {
+          selectAdminTab(button.dataset.adminTab);
+        }
+      });
     });
+    document.querySelector('#cash-close').addEventListener('click', () => cashDialog.close());
+    cashDialog.addEventListener('close', () => selectAdminTab(previousAdminTab));
+    cashForms.forEach((form) => form.addEventListener('submit', saveCashEntry));
     adminPixForm.addEventListener('submit', saveAdminPaymentPlans);
     adminPixForm.addEventListener('input', (event) => {
       const urlInput = event.target;
