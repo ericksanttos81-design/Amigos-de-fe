@@ -1553,7 +1553,7 @@
           `R$ ${purchase.unitValue}`,
           purchase.quantity,
           `R$ ${purchase.totalValue}`,
-      <div class="adm-compra-acoes"><button type="button" class="adm-btn-aprovar" data-compra-id="${purchase.id || ''}" onclick="atualizarStatusCompra('${purchase.id || ''}', 'aprovado')">Aprovar</button><button type="button" class="adm-btn-rejeitar" data-compra-id="${purchase.id || ''}" onclick="atualizarStatusCompra('${purchase.id || ''}', 'rejeitado')">Rejeitar</button></div>
+      `<div class="adm-compra-acoes"><button type="button" class="adm-btn-aprovar" onclick="atualizarStatusCompra('${purchase.id || ''}', 'aprovado')">Aprovar</button><button type="button" class="adm-btn-rejeitar" onclick="atualizarStatusCompra('${purchase.id || ''}', 'rejeitado')">Rejeitar</button></div>`
         ]));
       const withdrawals = users.flatMap((user) => (Array.isArray(user.withdrawals) ? user.withdrawals : [])
         .filter((withdrawal) => withdrawal && typeof withdrawal === 'object')
