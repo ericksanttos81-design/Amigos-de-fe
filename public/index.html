@@ -1248,6 +1248,7 @@
     }
 
     async function showAccount(user) {
+      if (queueDialog.open) queueDialog.close();
       authScreen.hidden = true;
       recoveryScreen.hidden = true;
       siteHeader.classList.remove('auth-mode');
@@ -1270,8 +1271,9 @@
       menuContainer.hidden = false;
       quickActions.hidden = false;
       headerBalance.hidden = false;
+      document.querySelector('#queue-my-positions').textContent = '';
+      document.querySelector('#queue-list').textContent = '';
       await refresh();
-      await openApprovedQueues();
     }
 
     function selectAdminTab(tabName) {
@@ -1767,23 +1769,6 @@
         `Suas posições na fila de R$ ${queue.amount}: ${queue.positions.map((position) => `${position}º`).join(', ')}.`
       ).join(' ');
       return ownQueues;
-    }
-
-    async function openApprovedQueues() {
-      document.querySelector('#queue-my-positions').textContent = '';
-      document.querySelector('#queue-list').textContent = '';
-      let queues;
-      try {
-        queues = await request('/api/queues');
-      } catch (error) {
-        dispatchMenuAction('Filas');
-        document.querySelector('#queue-list').textContent = `Não foi possível verificar suas posições: ${error.message}`;
-        return;
-      }
-      const ownQueues = renderQueueSummary(queues);
-      if (!ownQueues.length) return;
-      dispatchMenuAction('Filas');
-      queueOptionButtons.find((button) => Number(button.dataset.queueValue) === ownQueues[0].amount).click();
     }
 
     async function loadQueue(amount, { silent = false } = {}) {
@@ -2429,6 +2414,9 @@
       queueRequestInProgress = false;
       queueOptionButtons.forEach((button) => button.setAttribute('aria-pressed', 'false'));
       queueSelectionStatus.textContent = '';
+    });
+    window.addEventListener('pageshow', (event) => {
+      if (event.persisted && queueDialog.open) queueDialog.close();
     });
     setInterval(() => {
       if (!queueDialog.open || queueRequestInProgress) return;
