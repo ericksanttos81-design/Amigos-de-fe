@@ -23,6 +23,31 @@
       --surface: #fff;
       font-synthesis: none;
     }
+    .adm-compra-acoes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.adm-btn-aprovar,
+.adm-btn-rejeitar {
+  padding: 6px 10px;
+  border: none;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.adm-btn-aprovar {
+  background: #16a34a;
+  color: #ffffff;
+}
+
+.adm-btn-rejeitar {
+  background: #dc2626;
+  color: #ffffff;
+}
 
     * { box-sizing: border-box; }
 
@@ -1527,7 +1552,8 @@
           purchase.date,
           `R$ ${purchase.unitValue}`,
           purchase.quantity,
-          `R$ ${purchase.totalValue}`
+          `R$ ${purchase.totalValue}`,
+      <div class="adm-compra-acoes"><button type="button" class="adm-btn-aprovar" data-compra-id="${purchase.id || ''}" onclick="atualizarStatusCompra('${purchase.id || ''}', 'aprovado')">Aprovar</button><button type="button" class="adm-btn-rejeitar" data-compra-id="${purchase.id || ''}" onclick="atualizarStatusCompra('${purchase.id || ''}', 'rejeitado')">Rejeitar</button></div>
         ]));
       const withdrawals = users.flatMap((user) => (Array.isArray(user.withdrawals) ? user.withdrawals : [])
         .filter((withdrawal) => withdrawal && typeof withdrawal === 'object')
