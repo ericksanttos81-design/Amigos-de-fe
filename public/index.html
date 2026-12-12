@@ -889,21 +889,12 @@
           <button id="cash-close" class="buy-dialog-close" type="button">Voltar ao Painel de ADM</button>
         </div>
         <div class="cash-forms">
-          <form class="cash-form admin-section" data-cash-type="entrada">
-            <h3>Entrada no caixa</h3>
-            <p class="admin-section-description">Total de entradas: <strong id="cash-entry-total">Carregando...</strong></p>
+          <section class="cash-form admin-section" aria-labelledby="cash-entry-title">
+            <h3 id="cash-entry-title">Entrada no caixa</h3>
             <label class="field">Valor (R$)
-              <input name="amount" type="text" inputmode="decimal" pattern="[0-9]{1,7}([.,][0-9]{1,2})?" placeholder="0,00" required>
+              <input id="cash-entry-total" type="text" value="Carregando..." readonly>
             </label>
-            <label class="field">Descrição / motivo
-              <input name="description" type="text" maxlength="300" required>
-            </label>
-            <label class="field">Data e hora
-              <input name="occurredAt" type="datetime-local" required>
-            </label>
-            <button type="submit">Salvar entrada</button>
-            <p class="admin-message" data-cash-message role="status" aria-live="polite"></p>
-          </form>
+          </section>
           <form class="cash-form admin-section" data-cash-type="saida">
             <h3>Saída do caixa</h3>
             <label class="field">Valor (R$)
@@ -1413,7 +1404,7 @@
 
     async function loadCashHistory() {
       cashHistoryMessage.textContent = 'Carregando lançamentos...';
-      cashEntryTotal.textContent = 'Carregando...';
+      cashEntryTotal.value = 'Carregando...';
       cashHistoryWrap.hidden = true;
       cashHistoryEmpty.hidden = true;
       try {
@@ -1422,7 +1413,7 @@
           throw new Error('Total de entradas do caixa inválido.');
         }
         const cents = BigInt(totalEntriesCents);
-        cashEntryTotal.textContent = `R$ ${(cents / 100n).toLocaleString('pt-BR')},${String(cents % 100n).padStart(2, '0')}`;
+        cashEntryTotal.value = `${(cents / 100n).toLocaleString('pt-BR')},${String(cents % 100n).padStart(2, '0')}`;
         cashHistoryBody.replaceChildren();
         entries.forEach((entry) => {
           const row = document.createElement('tr');
@@ -1442,7 +1433,7 @@
         cashHistoryEmpty.hidden = entries.length !== 0;
         cashHistoryMessage.textContent = '';
       } catch (error) {
-        cashEntryTotal.textContent = 'Indisponível';
+        cashEntryTotal.value = 'Indisponível';
         cashHistoryMessage.textContent = error.message;
       }
     }
