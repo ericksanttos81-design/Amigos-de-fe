@@ -83,138 +83,6 @@ test('exige a etapa pendente antes de iniciar outro ciclo', () => {
   assert.equal(state.needsNextCycle, true);
 });
 
-test('compras de ciclos usam identificadores distintos mesmo com a mesma confirmação em contas diferentes', () => {
-  const first = createInitialState();
-  const second = createInitialState();
-  startPosition(first, new Date(), 1, 5, 'confirmacao-igual', true);
-  startPosition(second, new Date(), 1, 5, 'confirmacao-igual', true);
-  assert.notEqual(first.positionPurchases[0].id, second.positionPurchases[0].id);
-  assert.equal(first.positionPurchases[0].confirmationId, 'confirmacao-igual');
-});
-
-test('ciclos aprovados bloqueiam retornos e liberam somente o plano adquirido novamente', async (context) => {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-ciclos-'));
-  const usersFilePath = path.join(directory, 'users.json');
-  const salt = randomBytes(16);
-  const password = 'senha-ciclos-123';
-  const passwordHash = `${salt.toString('hex')}:${scryptSync(password, salt, 64).toString('hex')}`;
-  const state = createInitialState();
-  const purchaseIds = {};
-  for (const [id, quantity, value] of [['c5', 2, 5], ['c10', 3, 10], ['r5', 1, 5], ['r10', 1, 10]]) {
-    startPosition(state, new Date(2026, 0, 5, 12), quantity, value, id, true);
-    purchaseIds[id] = state.positionPurchases.at(-1).id;
-  }
-  const adminEmail = 'ericksanttos81@gmail.com';
-  const userEmail = 'ciclos@example.com';
-  await fs.writeFile(usersFilePath, JSON.stringify({ users: {
-    [adminEmail]: { email: adminEmail, name: 'ADM', passwordHash, role: 'admin', adminAccessProvisioned: true, state: createInitialState() },
-    [userEmail]: { email: userEmail, name: 'Pessoa', passwordHash, state }
-  } }));
-  let server = createServer({ usersFilePath });
-  const start = () => new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const close = () => new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-  await start();
-  context.after(async () => {
-    if (server.listening) await close();
-    await fs.rm(directory, { recursive: true, force: true });
-  });
-  const baseUrl = () => `http://127.0.0.1:${server.address().port}`;
-  const login = async (email) => {
-    const response = await fetch(`${baseUrl()}/api/login`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password })
-    });
-    assert.equal(response.status, 200);
-    return response.headers.get('set-cookie').split(';', 1)[0];
-  };
-  let adminCookie = await login(adminEmail);
-  let userCookie = await login(userEmail);
-  const post = (url, cookie, body = {}) => fetch(`${baseUrl()}${url}`, {
-    method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify(body)
-  });
-  const approve = (id, status = 'aprovado') => post(`/api/admin/purchases/${purchaseIds[id]}/status`, adminCookie, { status });
-  const readState = async () => {
-    const response = await fetch(`${baseUrl()}/api/state`, { headers: { Cookie: userCookie } });
-    assert.equal(response.status, 200);
-    return response.json();
-  };
-  const balances = (result) => [result.displayBalance, result.lockedBalance, result.withdrawableBalance];
-  let current = await readState();
-  assert.deepEqual(balances(current), [0, 0, 0]);
-  assert.equal((await post(`/api/positions/${current.positions[0].id}/return`, userCookie)).status, 404);
-  assert.equal((await approve('c5')).status, 200);
-  assert.equal((await approve('c5')).status, 200);
-  assert.equal((await approve('c10')).status, 200);
-  assert.equal((await approve('c5', 'rejeitado')).status, 409);
-
-  current = await readState();
-  assert.equal(current.creditCycles.length, 5);
-  const firstStages = current.positions.filter((position) => [purchaseIds.c5, purchaseIds.c10].includes(position.purchaseId));
-  const firstId = firstStages[0].id;
-  const simultaneous = await Promise.all([
-    post(`/api/positions/${firstId}/return`, userCookie),
-    post(`/api/positions/${firstId}/return`, userCookie)
-  ]);
-  assert.deepEqual(simultaneous.map((response) => response.status).sort(), [200, 404]);
-  for (const position of firstStages.slice(1)) {
-    assert.equal((await post(`/api/positions/${position.id}/return`, userCookie)).status, 200);
-  }
-  current = await readState();
-  assert.deepEqual(balances(current), [40, 0, 0]);
-  const secondStages = current.positions.filter((position) => position.stage === 'recycled' && position.creditCycleVersion === 1);
-  assert.equal(secondStages.length, 5);
-  for (const position of secondStages) {
-    assert.equal((await post(`/api/positions/${position.id}/return`, userCookie)).status, 200);
-  }
-  current = await readState();
-  assert.deepEqual(balances(current), [0, 120, 0]);
-  const liveBalancesResponse = await fetch(`${baseUrl()}/api/cycle-balances`, { headers: { Cookie: userCookie } });
-  assert.equal(liveBalancesResponse.status, 200);
-  assert.deepEqual(await liveBalancesResponse.json(), {
-    displayBalance: 0, lockedBalance: 120, withdrawableBalance: 0, balance: current.balance
-  });
-  assert.equal((await fetch(`${baseUrl()}/api/cycle-balances`)).status, 401);
-  assert.equal((await approve('r5')).status, 200);
-  assert.deepEqual(balances(await readState()), [0, 90, 30]);
-  assert.equal((await approve('r10')).status, 200);
-  assert.deepEqual(balances(await readState()), [0, 0, 120]);
-  current = await readState();
-  let position = current.positions.find((item) => item.purchaseId === purchaseIds.r5 && item.status === 'active');
-  assert.equal((await post(`/api/positions/${position.id}/return`, userCookie)).status, 200);
-  current = await readState();
-  assert.deepEqual(balances(current), [5, 0, 120]);
-  position = current.positions.find((item) => item.purchaseId === purchaseIds.r5 && item.stage === 'recycled' && item.status === 'active');
-  assert.equal((await post(`/api/positions/${position.id}/return`, userCookie)).status, 200);
-  assert.equal((await approve('r5')).status, 200);
-  assert.deepEqual(balances(await readState()), [0, 15, 120]);
-
-  assert.equal((await post('/api/reset', userCookie)).status, 200);
-  assert.deepEqual(balances(await readState()), [0, 15, 120]);
-  await close();
-  server = createServer({ usersFilePath });
-  await start();
-  adminCookie = await login(adminEmail);
-  userCookie = await login(userEmail);
-  current = await readState();
-  assert.deepEqual(balances(current), [0, 15, 120]);
-  assert.equal(current.creditCycles.length, 7);
-  assert.equal((await approve('c5', 'rejeitado')).status, 409);
-  const purchase = await post('/api/positions', userCookie, {
-    amount: 3, positionValue: 10, confirmationId: 'nova-compra'
-  });
-  assert.equal(purchase.status, 201);
-  current = await purchase.json();
-  purchaseIds['nova-compra'] = current.positionPurchases.find((item) => item.confirmationId === 'nova-compra').id;
-  const newPositions = current.positions.filter((item) => item.purchaseId === purchaseIds['nova-compra']);
-  assert.equal(newPositions.length, 3);
-  assert.ok(newPositions.every((item) => item.status === 'pending' && item.entryCredits === 10));
-  assert.equal((await post(`/api/positions/${newPositions[0].id}/return`, userCookie)).status, 404);
-  assert.equal((await approve('nova-compra')).status, 200);
-  current = await readState();
-  assert.deepEqual(balances(current), [0, 15, 120]);
-  assert.equal(current.creditCycles.filter((cycle) => cycle.purchaseId === purchaseIds['nova-compra']).length, 3);
-});
-
 test('exibe a quantidade de cada compra aprovada em cada fila', async (context) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'position-queue-counts-'));
   const usersFile = path.join(directory, 'users.json');
@@ -833,8 +701,6 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
   const localUsersFile = path.join(directory, 'first-users.json');
   const legacyState = createInitialState();
   startPosition(legacyState, new Date(), 3, 10, 'cash-purchase');
-  startPosition(legacyState, new Date(), 2, 5, 'cycle-supabase', true);
-  const supabaseCyclePurchaseId = legacyState.positionPurchases.at(-1).id;
   await fs.writeFile(localUsersFile, JSON.stringify({
     users: {
       'legacy-pix@example.com': {
@@ -858,19 +724,13 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
       return new Response(JSON.stringify(String(cashRows.filter((row) => row.type === 'entrada')
         .reduce((sum, row) => sum + row.amount_cents, 0))), { status: 200 });
     }
-    if (['amigos_aprovar_compra_caixa', 'amigos_aprovar_compra_com_ciclos'].includes(table)) {
+    if (table === 'amigos_aprovar_compra_caixa') {
       if (cashUnavailable) return new Response('Tabela indisponível', { status: 503 });
       const body = JSON.parse(options.body);
       const stored = supabaseRows.get(body.p_email);
       const purchase = stored.user_data.state.positionPurchases.find((item) => item.id === body.p_purchase_id);
       assert.equal(purchase.status, body.p_previous_status);
       assert.equal(stored.user_data.state.balance, body.p_previous_balance);
-      if (table === 'amigos_aprovar_compra_com_ciclos') {
-        assert.deepEqual(stored.user_data.state.positions, body.p_before_state.positions);
-        assert.deepEqual(stored.user_data.state.creditCycles, body.p_before_state.creditCycles);
-        stored.user_data.state.positions = body.p_after_state.positions;
-        stored.user_data.state.creditCycles = body.p_after_state.creditCycles;
-      }
       stored.user_data.state.balance = body.p_new_balance;
       purchase.status = 'aprovado';
       purchase.approvedAt = body.p_approved_at;
@@ -977,19 +837,6 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
   assert.equal((await approve()).status, 200);
   assert.equal(cashRows.filter((row) => row.purchase_id === 'cash-purchase').length, 1);
   assert.equal(cashRows.find((row) => row.purchase_id === 'cash-purchase').amount_cents, 3000);
-  const approveCycle = () => fetch(`${firstUrl}/api/admin/purchases/${supabaseCyclePurchaseId}/status`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
-    body: JSON.stringify({ status: 'aprovado' })
-  });
-  cashUnavailable = true;
-  assert.equal((await approveCycle()).status, 503);
-  assert.equal(supabaseRows.get('legacy-pix@example.com').user_data.state.creditCycles, undefined);
-  cashUnavailable = false;
-  assert.equal((await approveCycle()).status, 200);
-  assert.equal((await approveCycle()).status, 200);
-  assert.equal(supabaseRows.get('legacy-pix@example.com').user_data.state.creditCycles.length, 2);
-  assert.equal(cashRows.filter((row) => row.purchase_id === supabaseCyclePurchaseId).length, 1);
 
   const userRegistration = await fetch(`${firstUrl}/api/register`, {
     method: 'POST',
@@ -1085,20 +932,9 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
   });
   assert.equal(cashResponse.status, 200);
   const cashResult = await cashResponse.json();
-  assert.equal(cashResult.totalEntriesCents, '5234');
+  assert.equal(cashResult.totalEntriesCents, '4234');
   assert.ok(cashResult.entries.some((entry) => entry.description === 'Supabase'));
   assert.ok(cashResult.entries.some((entry) => entry.purchase_id === 'cash-purchase'));
-  const legacyLogin = await fetch(`${restartedUrl}/api/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email: 'legacy-pix@example.com', password: 'senha-legada-segura' })
-  });
-  assert.equal(legacyLogin.status, 200);
-  const legacyCookie = legacyLogin.headers.get('set-cookie').split(';', 1)[0];
-  const legacyStateResponse = await fetch(`${restartedUrl}/api/state`, { headers: { Cookie: legacyCookie } });
-  const restoredCycleState = await legacyStateResponse.json();
-  assert.equal(restoredCycleState.creditCycles.length, 2);
-  assert.equal(restoredCycleState.positions.filter((position) => position.purchaseId === supabaseCyclePurchaseId && position.status === 'active').length, 2);
   const overviewResponse = await fetch(`${restartedUrl}/api/admin/overview`, {
     headers: { Cookie: restartedAdminCookie }
   });

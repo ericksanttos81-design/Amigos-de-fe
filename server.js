@@ -140,52 +140,6 @@ function createPosition(state, stage) {
   return position;
 }
 
-function restoreState(state, snapshot) {
-  for (const key of Object.keys(state)) delete state[key];
-  Object.assign(state, snapshot);
-}
-
-function getCycleBalances(state) {
-  const cycles = state.creditCycles === undefined ? [] : state.creditCycles;
-  if (!Array.isArray(cycles)) throw new Error('Ciclos de créditos inválidos.');
-  const balances = { displayBalance: 0, lockedBalance: 0, withdrawableBalance: 0 };
-  for (const cycle of cycles) {
-    if (!cycle || ![5, 10].includes(cycle.unitValue) || !Number.isSafeInteger(cycle.balance) ||
-        cycle.balance < 0 || !['first', 'second', 'locked', 'withdrawable'].includes(cycle.status)) {
-      throw new Error('Ciclo de créditos inválido.');
-    }
-    const key = cycle.status === 'locked' ? 'lockedBalance'
-      : cycle.status === 'withdrawable' ? 'withdrawableBalance' : 'displayBalance';
-    balances[key] += cycle.balance;
-    if (!Number.isSafeInteger(balances[key])) throw new Error('Saldo de ciclos excede o limite seguro.');
-  }
-  return balances;
-}
-
-function activatePurchaseCycles(state, purchase) {
-  getCycleBalances(state);
-  const positions = state.positions.filter((position) =>
-    position.purchaseId === purchase.id && position.creditCycleVersion === 1 && position.status === 'pending'
-  );
-  if (positions.length !== purchase.quantity) {
-    throw new Error('Posições pendentes da compra não correspondem à quantidade aprovada.');
-  }
-  const cycles = state.creditCycles || [];
-  if (cycles.some((cycle) => cycle.purchaseId === purchase.id)) {
-    throw new Error('A compra já possui ciclos registrados.');
-  }
-  for (const cycle of cycles) {
-    if (cycle.unitValue === purchase.unitValue && cycle.status === 'locked') cycle.status = 'withdrawable';
-  }
-  for (const position of positions) {
-    const cycle = { id: randomUUID(), purchaseId: purchase.id, unitValue: purchase.unitValue, status: 'first', balance: 0 };
-    position.cycleId = cycle.id;
-    position.status = 'active';
-    cycles.push(cycle);
-  }
-  state.creditCycles = cycles;
-}
-
 function getPositionDay(date) {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/Sao_Paulo',
@@ -376,7 +330,7 @@ function getAdminUserOverview(email, user) {
   };
 }
 
-function startPosition(state, date = new Date(), amount = 1, unitValue = 5, confirmationId = '', trackCycles = false) {
+function startPosition(state, date = new Date(), amount = 1, unitValue = 5, confirmationId = '') {
   if (!Number.isInteger(amount) || amount < 1 || amount > 3) {
     throw new HttpError(400, 'Escolha entre 1 e 3 posições por compra.', 'INVALID_POSITION_AMOUNT');
   }
@@ -403,25 +357,17 @@ function startPosition(state, date = new Date(), amount = 1, unitValue = 5, conf
   purchase.count += amount;
   if (!Array.isArray(state.positionPurchases)) state.positionPurchases = [];
   const positionPurchase = {
-    id: trackCycles ? randomUUID() : confirmationId || `${today}-${randomBytes(6).toString('hex')}`,
+    id: confirmationId || `${today}-${randomBytes(6).toString('hex')}`,
     date: today,
     unitValue,
     quantity: amount,
     status: 'pendente'
   };
   if (confirmationId) positionPurchase.confirmationId = confirmationId;
-  if (trackCycles) positionPurchase.creditCycleVersion = 1;
   state.positionPurchases.push(positionPurchase);
   let firstPosition;
   for (let index = 0; index < amount; index += 1) {
     const position = createPosition(state, 'initial');
-    if (trackCycles) {
-      position.status = 'pending';
-      position.entryCredits = unitValue;
-      position.purchaseId = positionPurchase.id;
-      position.unitValue = unitValue;
-      position.creditCycleVersion = 1;
-    }
     if (!firstPosition) firstPosition = position;
   }
   return firstPosition;
@@ -440,39 +386,6 @@ function simulateReturn(state, id) {
   const position = state.positions.find((item) => item.id === id);
   if (!position || position.status !== 'active') {
     throw new HttpError(404, 'Posição ativa não encontrada.', 'POSITION_NOT_FOUND');
-  }
-
-  if (position.creditCycleVersion === 1) {
-    getCycleBalances(state);
-    const cycle = Array.isArray(state.creditCycles)
-      ? state.creditCycles.find((item) => item.id === position.cycleId)
-      : null;
-    if (!cycle || cycle.unitValue !== position.unitValue ||
-        (position.stage === 'initial' && cycle.status !== 'first') ||
-        (position.stage === 'recycled' && cycle.status !== 'second') ||
-        !['initial', 'recycled'].includes(position.stage)) {
-      throw new HttpError(409, 'A etapa do ciclo está inválida.', 'INVALID_CREDIT_CYCLE');
-    }
-    position.status = 'completed';
-    position.returnCredits = 2 * cycle.unitValue;
-    if (cycle.status === 'first') {
-      cycle.balance = cycle.unitValue;
-      cycle.status = 'second';
-      state.balance += cycle.unitValue;
-      const recycledPosition = createPosition(state, 'recycled');
-      Object.assign(recycledPosition, {
-        entryCredits: cycle.unitValue,
-        purchaseId: cycle.purchaseId,
-        unitValue: cycle.unitValue,
-        creditCycleVersion: 1,
-        cycleId: cycle.id
-      });
-      return { position, recycledPosition };
-    }
-    cycle.balance += 2 * cycle.unitValue;
-    cycle.status = 'locked';
-    state.balance += 2 * cycle.unitValue;
-    return { position, recycledPosition: null };
   }
 
   position.status = 'completed';
@@ -824,16 +737,15 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     await request('amigos_caixa', 'POST', '', [entry], 'return=minimal');
   }
 
-  async function approvePurchase(email, purchaseId, previousStatus, previousBalance, balance, approvedAt, entry, cycleStates) {
-    await request(cycleStates ? 'rpc/amigos_aprovar_compra_com_ciclos' : 'rpc/amigos_aprovar_compra_caixa', 'POST', '', {
+  async function approvePurchase(email, purchaseId, previousStatus, previousBalance, balance, approvedAt, entry) {
+    await request('rpc/amigos_aprovar_compra_caixa', 'POST', '', {
       p_email: email,
       p_purchase_id: purchaseId,
       p_previous_status: previousStatus,
       p_previous_balance: previousBalance === undefined ? null : previousBalance,
       p_new_balance: balance,
       p_approved_at: approvedAt,
-      p_entry: entry,
-      ...(cycleStates ? { p_before_state: cycleStates.before, p_after_state: cycleStates.after } : {})
+      p_entry: entry
     });
   }
 
@@ -1488,39 +1400,34 @@ function createServer(options = {}) {
         let found = null;
         let owner = null;
         let ownerEmail = null;
+        for (const [userEmail, user] of Object.entries(users.users)) {
+          const purchase = Array.isArray(user.state && user.state.positionPurchases)
+            ? user.state.positionPurchases.find((item) => item.id === purchaseId)
+            : null;
+          if (purchase) {
+            found = purchase;
+            owner = user;
+            ownerEmail = userEmail;
+            break;
+          }
+        }
+        if (!found) {
+          throw new HttpError(404, 'Compra não encontrada.', 'PURCHASE_NOT_FOUND');
+        }
         await withStoreWrite(async () => {
-          for (const [userEmail, user] of Object.entries(users.users)) {
-            const purchase = Array.isArray(user.state && user.state.positionPurchases)
-              ? user.state.positionPurchases.find((item) => item.id === purchaseId)
-              : null;
-            if (purchase) {
-              found = purchase;
-              owner = user;
-              ownerEmail = userEmail;
-              break;
-            }
-          }
-          if (!found) {
-            throw new HttpError(404, 'Compra não encontrada.', 'PURCHASE_NOT_FOUND');
-          }
           const previousStatus = found.status || 'pendente';
           const newStatus = body.status;
           const purchaseTotal = found.unitValue * found.quantity;
           const previousBalance = owner.state.balance;
           const previousApprovedAt = found.approvedAt;
-          const previousState = found.creditCycleVersion === 1 ? structuredClone(owner.state) : null;
           const currentBalance = Number(previousBalance) || 0;
           if (previousStatus !== newStatus) {
-            if (previousStatus === 'aprovado' && found.creditCycleVersion === 1) {
-              throw new HttpError(409, 'Compras aprovadas com ciclos não podem ser rejeitadas.', 'CYCLE_PURCHASE_ALREADY_APPROVED');
-            }
             let cashEntry;
             if (newStatus === 'aprovado') {
               if (![5, 10].includes(found.unitValue) || !Number.isSafeInteger(found.quantity) ||
                   found.quantity < 1 || !Number.isSafeInteger(purchaseTotal * 100) || purchaseTotal * 100 > 999999999) {
                 throw new HttpError(400, 'Valor ou quantidade da compra inválidos para o caixa.', 'INVALID_PURCHASE_CASH_AMOUNT');
               }
-              if (found.creditCycleVersion === 1) activatePurchaseCycles(owner.state, found);
               let latestApproval = 0;
               for (const user of Object.values(users.users)) {
                 const purchases = Array.isArray(user.state?.positionPurchases)
@@ -1552,8 +1459,7 @@ function createServer(options = {}) {
             const previousCashEntries = users.cashPurchaseEntries;
             try {
               if (cashEntry && supabaseStore) {
-                await supabaseStore.approvePurchase(ownerEmail, purchaseId, previousStatus, previousBalance, owner.state.balance, found.approvedAt, cashEntry,
-                  previousState ? { before: previousState, after: owner.state } : null);
+                await supabaseStore.approvePurchase(ownerEmail, purchaseId, previousStatus, previousBalance, owner.state.balance, found.approvedAt, cashEntry);
                 try {
                   await saveUsers(users, usersFilePath);
                 } catch (error) {
@@ -1572,14 +1478,10 @@ function createServer(options = {}) {
                 await writeUsers(users);
               }
             } catch (error) {
-              if (previousState) {
-                restoreState(owner.state, previousState);
-              } else {
-                owner.state.balance = previousBalance;
-                found.status = previousStatus;
-                if (previousApprovedAt === undefined) delete found.approvedAt;
-                else found.approvedAt = previousApprovedAt;
-              }
+              owner.state.balance = previousBalance;
+              found.status = previousStatus;
+              if (previousApprovedAt === undefined) delete found.approvedAt;
+              else found.approvedAt = previousApprovedAt;
               if (previousCashEntries === undefined) delete users.cashPurchaseEntries;
               else users.cashPurchaseEntries = previousCashEntries;
               if (!cashEntry) throw error;
@@ -1642,11 +1544,6 @@ function createServer(options = {}) {
       const user = users.users[email];
       const state = user.state || (user.state = createInitialState());
 
-      if (request.method === 'GET' && url.pathname === '/api/cycle-balances') {
-        sendJson(response, 200, { ...getCycleBalances(state), balance: state.balance });
-        return;
-      }
-
       if (request.method === 'GET' && url.pathname === '/api/queues') {
         const queues = buildQueues(users);
         const toView = (list) => list.map((entry) => ({
@@ -1678,7 +1575,6 @@ function createServer(options = {}) {
         await persistUsers(users);
         sendJson(response, 200, {
           ...state,
-          ...getCycleBalances(state),
           dailyPositionCount,
           dailyPositionLimit: 15,
           purchaseSummary: getPositionPurchaseSummary(state),
@@ -1739,8 +1635,7 @@ function createServer(options = {}) {
           now,
           amount,
           positionValue,
-          confirmationId,
-          true
+          confirmationId
         );
         state.positionPurchaseCooldownStartedAt = now.getTime() + POSITION_PURCHASE_PENDING_MS;
         state.positionPurchaseCooldownUntil =
@@ -1764,54 +1659,27 @@ function createServer(options = {}) {
 
       const returnMatch = url.pathname.match(/^\/api\/positions\/(\d+)\/return$/);
       if (request.method === 'POST' && returnMatch) {
-        await withStoreWrite(async () => {
-          const previousState = structuredClone(state);
-          try {
-            simulateReturn(state, Number(returnMatch[1]));
-            await writeUsers(users);
-          } catch (error) {
-            restoreState(state, previousState);
-            throw error;
-          }
-        });
+        simulateReturn(state, Number(returnMatch[1]));
+        await persistUsers(users);
         sendJson(response, 200, state);
         return;
       }
 
       if (request.method === 'POST' && url.pathname === '/api/reset') {
         await readBody(request);
-        await withStoreWrite(async () => {
-          const previousState = structuredClone(state);
-          try {
-            const dailyPositionPurchases = Array.isArray(state.dailyPositionPurchases)
-              ? state.dailyPositionPurchases
-              : [];
-            const activeCooldown = getPositionPurchaseCooldown(state);
-            const freshState = createInitialState();
-            freshState.dailyPositionPurchases = dailyPositionPurchases;
-            const cyclePurchases = Array.isArray(state.positionPurchases)
-              ? state.positionPurchases.filter((purchase) => purchase.creditCycleVersion === 1)
-              : [];
-            if (cyclePurchases.length || state.creditCycles !== undefined) {
-              getCycleBalances(state);
-              freshState.balance = state.balance;
-              freshState.nextPositionId = state.nextPositionId;
-              freshState.positionPurchases = cyclePurchases;
-              freshState.positions = state.positions.filter((position) => position.creditCycleVersion === 1);
-              if (state.creditCycles !== undefined) freshState.creditCycles = state.creditCycles;
-            }
-            if (activeCooldown) {
-              freshState.positionPurchaseCooldownStartedAt = activeCooldown.startedAt;
-              freshState.positionPurchaseCooldownUntil = activeCooldown.until;
-            }
-            restoreState(state, freshState);
-            await writeUsers(users);
-          } catch (error) {
-            restoreState(state, previousState);
-            throw error;
-          }
-        });
-        sendJson(response, 200, state);
+        const dailyPositionPurchases = Array.isArray(state.dailyPositionPurchases)
+          ? state.dailyPositionPurchases
+          : [];
+        const activeCooldown = getPositionPurchaseCooldown(state);
+        user.state = createInitialState();
+        user.state.dailyPositionPurchases = dailyPositionPurchases;
+        if (activeCooldown) {
+          user.state.positionPurchaseCooldownStartedAt = activeCooldown.startedAt;
+          user.state.positionPurchaseCooldownUntil = activeCooldown.until;
+        }
+        await persistUsers(users);
+        const freshState = user.state;
+        sendJson(response, 200, freshState);
         return;
       }
 

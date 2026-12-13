@@ -762,15 +762,6 @@
       <button class="quick-action" type="button" data-menu-action="Recompromisso">Recompromisso</button>
     </nav>
 
-    <section id="cycle-balances" class="card" aria-labelledby="cycle-balances-title" hidden>
-      <h2 id="cycle-balances-title">Saldos dos ciclos</h2>
-      <p>Saldo do ciclo: <strong data-cycle-balance="displayBalance">R$ 0,00</strong></p>
-      <p>Saldo bloqueado: <strong data-cycle-balance="lockedBalance">R$ 0,00</strong></p>
-      <p>Saldo liberado para saque: <strong data-cycle-balance="withdrawableBalance">R$ 0,00</strong></p>
-      <p id="cycle-balances-message" class="auth-message" role="status" aria-live="polite"></p>
-      <p class="subtle">Simulação educativa: créditos fictícios, sem saques reais.</p>
-    </section>
-
     <section id="admin-panel" class="admin-panel" aria-labelledby="admin-title" hidden>
       <div class="admin-heading">
         <h1 id="admin-title">Painel de ADM</h1>
@@ -1148,11 +1139,6 @@
     const menuButton = document.querySelector('#menu-button');
     const menuDropdown = document.querySelector('#menu-dropdown');
     const quickActions = document.querySelector('#quick-actions');
-    const cycleBalances = document.querySelector('#cycle-balances');
-    const cycleBalancesMessage = document.querySelector('#cycle-balances-message');
-    let currentCycleBalances = null;
-    let cycleBalanceRequestInProgress = false;
-    let cycleBalanceSession = 0;
     const buyDialog = document.querySelector('#buy-dialog');
     const positionSummaryDialog = document.querySelector('#position-summary-dialog');
     const positionSummaryTotal = document.querySelector('#position-summary-total');
@@ -1367,10 +1353,6 @@
     }
 
     async function showAccount(user) {
-      cycleBalanceSession += 1;
-      cycleBalances.hidden = true;
-      currentCycleBalances = null;
-      cycleBalancesMessage.textContent = '';
       if (queueDialog.open) queueDialog.close();
       authScreen.hidden = true;
       recoveryScreen.hidden = true;
@@ -1384,7 +1366,6 @@
         menuContainer.hidden = true;
         quickActions.hidden = true;
         headerBalance.hidden = true;
-        cycleBalances.hidden = true;
         adminPanel.hidden = false;
         selectAdminTab('users');
         await loadAdminOverview();
@@ -1398,7 +1379,6 @@
       document.querySelector('#queue-my-positions').textContent = '';
       document.querySelector('#queue-list').textContent = '';
       await refresh();
-      cycleBalances.hidden = false;
     }
 
     function selectAdminTab(tabName) {
@@ -2062,7 +2042,6 @@
 
     async function refresh() {
       const state = await request('/api/state');
-      setCycleBalances(state);
       currentBalance = String(state.balance);
       dailyPositionCount = Number(state.dailyPositionCount) || 0;
       const cooldownStartedAt = Number(state.positionPurchaseCooldownStartedAt);
@@ -2080,40 +2059,6 @@
         positionPurchaseCooldownUntil = 0;
       }
       updateBalanceDisplay();
-    }
-
-    function setCycleBalances(state) {
-      if (!['displayBalance', 'lockedBalance', 'withdrawableBalance'].every((key) =>
-        Number.isSafeInteger(state[key]) && state[key] >= 0
-      )) throw new Error('Os saldos dos ciclos estão em formato inválido.');
-      currentCycleBalances = {
-        displayBalance: state.displayBalance,
-        lockedBalance: state.lockedBalance,
-        withdrawableBalance: state.withdrawableBalance
-      };
-      updateBalanceDisplay();
-    }
-
-    async function refreshCycleBalances() {
-      if (cycleBalances.hidden || document.hidden || cycleBalanceRequestInProgress) return;
-      const session = cycleBalanceSession;
-      cycleBalanceRequestInProgress = true;
-      try {
-        const balances = await request('/api/cycle-balances');
-        if (session !== cycleBalanceSession || cycleBalances.hidden) return;
-        if (typeof balances.balance !== 'number' || !Number.isFinite(balances.balance)) {
-          throw new Error('O saldo total está em formato inválido.');
-        }
-        currentBalance = String(balances.balance);
-        setCycleBalances(balances);
-        cycleBalancesMessage.textContent = '';
-      } catch (error) {
-        if (session === cycleBalanceSession && !cycleBalances.hidden) {
-          cycleBalancesMessage.textContent = `Não foi possível atualizar os saldos: ${error.message}`;
-        }
-      } finally {
-        cycleBalanceRequestInProgress = false;
-      }
     }
 
     function clearPaymentWaitTimers() {
@@ -2565,12 +2510,6 @@
 
     function updateBalanceDisplay() {
       balanceElement.textContent = balanceHidden ? '••••' : currentBalance;
-      if (currentCycleBalances) {
-        cycleBalances.querySelectorAll('[data-cycle-balance]').forEach((element) => {
-          element.textContent = balanceHidden ? '••••' : currentCycleBalances[element.dataset.cycleBalance]
-            .toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
-        });
-      }
     }
 
     balanceVisibilityButton.addEventListener('click', () => {
@@ -2790,10 +2729,6 @@
         brandBlock.hidden = true;
         menuContainer.hidden = true;
         quickActions.hidden = true;
-        cycleBalances.hidden = true;
-        currentCycleBalances = null;
-        cycleBalanceSession += 1;
-        cycleBalancesMessage.textContent = '';
         setMenuOpen(false);
         headerBalance.hidden = true;
         accountActions.hidden = true;
@@ -2812,7 +2747,6 @@
     setInterval(() => {
       if (!adminPanel.hidden && !document.hidden) loadAdminOverview({ silent: true });
     }, 10000);
-    setInterval(refreshCycleBalances, 10000);
 
     request('/api/session').then((session) => {
       if (session.authenticated) return showAccount(session.user);
