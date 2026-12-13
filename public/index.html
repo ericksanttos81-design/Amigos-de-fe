@@ -57,7 +57,7 @@
       min-height: 100vh;
       background: linear-gradient(180deg, #eaf2ff 0%, #f5f8ff 52%, #fff 100%);
     }
-    body:has(#quick-actions:not([hidden])) {
+    body:has(#quick-actions:not([hidden])):not(:has(#withdrawal-screen:not([hidden]))) {
       background-image:
         linear-gradient(rgb(255 255 255 / 86%), rgb(255 255 255 / 86%)),
         url("assets/amigos-de-fe.png"),
@@ -108,10 +108,15 @@
     .balance { font-size: clamp(2rem, 7vw, 2.8rem); font-weight: 760; letter-spacing: -.04em; }
     .subtle { color: var(--muted); font-size: .9rem; line-height: 1.5; margin: 9px 0 0; }
 
-    .withdrawal-card { max-width: 560px; margin: 0 auto 100px; }
-    .withdrawal-card[hidden] { display: none; }
-    .withdrawal-back { padding: 0; min-height: 44px; background: transparent; color: var(--ink); font-size: 1.25rem; text-align: left; }
-    .withdrawal-back:hover:not(:disabled) { background: transparent; color: var(--royal); }
+    body:has(#withdrawal-screen:not([hidden])) #site-header,
+    body:has(#withdrawal-screen:not([hidden])) #menu-container,
+    body:has(#withdrawal-screen:not([hidden])) #quick-actions { display: none; }
+    .withdrawal-navigation { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
+    .withdrawal-navigation button { padding: 0 8px; background: transparent; color: var(--ink); }
+    .withdrawal-navigation button:hover:not(:disabled) { background: #e8effb; color: var(--royal); }
+    .withdrawal-close { font-size: 1.8rem; line-height: 1; }
+    .withdrawal-card { max-width: 560px; margin: 0 auto; }
+    .withdrawal-card h1 { margin: 0; font-size: 1.25rem; }
     .withdrawal-balance { margin: 20px 0; }
     .withdrawal-balance strong { display: block; color: #b57d10; font-size: 2rem; }
     .withdrawal-balance p { margin: 5px 0; color: var(--muted); }
@@ -777,32 +782,37 @@
       <p id="recovery-message" class="auth-message" role="alert" aria-live="polite"></p>
     </section>
 
-    <section id="withdrawal-screen" class="card withdrawal-card" aria-labelledby="withdrawal-title" hidden>
-      <button id="withdrawal-back" class="withdrawal-back" type="button"><span aria-hidden="true">←</span> <span id="withdrawal-title">Solicitar Saque</span></button>
-      <div class="withdrawal-balance">
-        <p>Saldo disponível para saque</p>
-        <strong id="withdrawal-balance">R$ 0,00</strong>
-        <p>Saldo disponível: <span id="withdrawal-balance-secondary">R$ 0,00</span></p>
-      </div>
-      <p class="subtle">Simulação com créditos fictícios: não há pagamento ou transferência Pix real.</p>
-      <form id="withdrawal-form" novalidate>
-        <label class="field" for="withdrawal-amount">Digite o valor do saque:</label>
-        <div class="withdrawal-input"><span>R$</span><input id="withdrawal-amount" type="text" inputmode="decimal" autocomplete="off" placeholder="0,00" maxlength="6" required></div>
-        <div class="withdrawal-summary" aria-live="polite">
-          <p>Taxa de saque: 6%</p>
-          <p><span>Valor digitado:</span><span id="withdrawal-entered">R$ 0,00</span></p>
-          <p><span>Taxa de saque (6%):</span><span id="withdrawal-fee">R$ 0,00</span></p>
-          <p class="withdrawal-net"><span>Valor líquido a receber:</span><span id="withdrawal-net">R$ 0,00</span></p>
+    <section id="withdrawal-screen" aria-labelledby="withdrawal-title" hidden>
+      <nav class="withdrawal-navigation" aria-label="Navegação do saque">
+        <button id="withdrawal-back" type="button"><span aria-hidden="true">←</span> Voltar</button>
+        <button id="withdrawal-close" class="withdrawal-close" type="button" aria-label="Fechar saque">×</button>
+      </nav>
+      <div class="card withdrawal-card">
+        <h1 id="withdrawal-title">Solicitar Saque</h1>
+        <div class="withdrawal-balance">
+          <p>Saldo disponível para saque</p>
+          <strong id="withdrawal-balance">R$ 0,00</strong>
+          <p>Saldo disponível: <span id="withdrawal-balance-secondary">R$ 0,00</span></p>
         </div>
-        <button id="withdrawal-submit" class="withdrawal-submit" type="submit">CONFIRMAR SAQUE</button>
-        <p id="withdrawal-message" class="withdrawal-message" role="status" aria-live="polite"></p>
-      </form>
-      <ul class="withdrawal-rules">
-        <li><span aria-hidden="true">●</span> Valor mínimo para saque: R$ 30,00</li>
-        <li><span aria-hidden="true">●</span> Valor máximo para saque: R$ 100,00</li>
-        <li><span aria-hidden="true">●</span> Tempo de espera para saque: 24 a 48 horas (referência simulada)</li>
-        <li><span aria-hidden="true">●</span> Taxa de saque: 6%</li>
-      </ul>
+        <form id="withdrawal-form" novalidate>
+          <label class="field" for="withdrawal-amount">Digite o valor do saque:</label>
+          <div class="withdrawal-input"><span>R$</span><input id="withdrawal-amount" type="text" inputmode="decimal" autocomplete="off" placeholder="0,00" maxlength="6" required></div>
+          <div class="withdrawal-summary" aria-live="polite">
+            <p>Taxa de saque: 6%</p>
+            <p><span>Valor digitado:</span><span id="withdrawal-entered">R$ 0,00</span></p>
+            <p><span>Taxa de saque (6%):</span><span id="withdrawal-fee">R$ 0,00</span></p>
+            <p class="withdrawal-net"><span>Valor líquido a receber:</span><span id="withdrawal-net">R$ 0,00</span></p>
+          </div>
+          <button id="withdrawal-submit" class="withdrawal-submit" type="submit">CONFIRMAR SAQUE</button>
+          <p id="withdrawal-message" class="withdrawal-message" role="status" aria-live="polite"></p>
+        </form>
+        <ul class="withdrawal-rules">
+          <li><span aria-hidden="true">●</span> Valor mínimo para saque: R$ 30,00</li>
+          <li><span aria-hidden="true">●</span> Valor máximo para saque: R$ 100,00</li>
+          <li><span aria-hidden="true">●</span> Tempo de espera para saque: 24 a 48 horas (referência simulada)</li>
+          <li><span aria-hidden="true">●</span> Taxa de saque: 6%</li>
+        </ul>
+      </div>
     </section>
 
     <nav id="quick-actions" class="quick-actions" aria-label="Ações rápidas" hidden>
@@ -2590,13 +2600,14 @@
     async function openWithdrawalScreen() {
       const accountEmail = withdrawalEmail;
       withdrawalScreen.hidden = false;
+      document.querySelector('#withdrawal-back').focus();
       withdrawalMessage.dataset.status = '';
       withdrawalMessage.textContent = '';
       withdrawalSubmit.disabled = true;
       withdrawalAmount.disabled = true;
       try {
         await refresh();
-        if (withdrawalEmail !== accountEmail) return;
+        if (withdrawalEmail !== accountEmail || withdrawalScreen.hidden) return;
         updateWithdrawalBalance(Number(currentBalance));
         const saved = sessionStorage.getItem(withdrawalStorageKey());
         const pending = saved ? JSON.parse(saved) : null;
@@ -2611,14 +2622,16 @@
         withdrawalSubmit.disabled = false;
         (withdrawalAmount.disabled ? withdrawalSubmit : withdrawalAmount).focus();
       } catch (error) {
-        if (withdrawalEmail === accountEmail) withdrawalMessage.textContent = `Não foi possível carregar o saque simulado: ${error.message}`;
+        if (withdrawalEmail === accountEmail && !withdrawalScreen.hidden) withdrawalMessage.textContent = `Não foi possível carregar o saque simulado: ${error.message}`;
       }
     }
     withdrawalAmount.addEventListener('input', updateWithdrawalSummary);
-    document.querySelector('#withdrawal-back').addEventListener('click', () => {
+    function closeWithdrawalScreen() {
       withdrawalScreen.hidden = true;
       menuButton.focus();
-    });
+    }
+    document.querySelector('#withdrawal-back').addEventListener('click', closeWithdrawalScreen);
+    document.querySelector('#withdrawal-close').addEventListener('click', closeWithdrawalScreen);
     withdrawalForm.addEventListener('submit', async (event) => {
       event.preventDefault();
       withdrawalMessage.dataset.status = '';
