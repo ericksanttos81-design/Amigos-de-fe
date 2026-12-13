@@ -198,11 +198,19 @@ function buildQueues(users) {
     for (const purchase of purchases) {
       if (purchase.status !== 'aprovado' || ![5, 10].includes(purchase.unitValue)) continue;
       if (!Number.isInteger(purchase.quantity) || purchase.quantity < 1) continue;
+      if (purchase.cycleApprovals !== undefined &&
+          (!Array.isArray(purchase.cycleApprovals) || purchase.cycleApprovals.some((index) =>
+            !Number.isInteger(index) || index < 0 || index >= purchase.quantity))) {
+        throw new Error('Aprovações de posições da compra inválidas.');
+      }
       approved.push({
         email,
         name,
         unitValue: purchase.unitValue,
         quantity: purchase.quantity,
+        purchaseId: purchase.id,
+        cycleApprovals: purchase.cycleApprovals || [],
+        balanceCredited: purchase.balanceCredited !== false,
         approvedAt: Number(purchase.approvedAt) || 0,
         order: approved.length
       });
@@ -218,7 +226,10 @@ function buildQueues(users) {
         name: item.name,
         email: item.email,
         purchasedPositions: item.quantity,
-        approvedAt: item.approvedAt
+        approvedAt: item.approvedAt,
+        purchaseId: item.purchaseId,
+        purchasePositionIndex: index,
+        cycleApproved: item.balanceCredited || item.cycleApprovals.includes(index)
       });
     }
   }
@@ -799,6 +810,16 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
+  async function approveCyclePosition(email, purchaseId, positionIndex, approvedAt, previousBalance) {
+    return request('rpc/amigos_aprovar_posicao_ciclo', 'POST', '', {
+      p_email: email,
+      p_purchase_id: purchaseId,
+      p_position_index: positionIndex,
+      p_approved_at: approvedAt,
+      p_previous_balance: previousBalance
+    });
+  }
+
   async function registerWithdrawal(email, previousBalance, pixKey, withdrawal) {
     return request('rpc/amigos_solicitar_saque_simulado', 'POST', '', {
       p_email: email,
@@ -808,7 +829,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
-  return { load, save, loadPaymentPlans, savePaymentPlans, loadCash, saveCash, approvePurchase, registerWithdrawal };
+  return { load, save, loadPaymentPlans, savePaymentPlans, loadCash, saveCash, approvePurchase, approveCyclePosition, registerWithdrawal };
 }
 
 function createRecoveryEmailSender(env = process.env) {
@@ -1578,6 +1599,92 @@ function createServer(options = {}) {
           status: found.status,
           userBalance: Number(owner.state.balance) || 0
         });
+        return;
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/admin/cycle-positions/approve') {
+        if (!email || !users.users[email]) {
+          throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
+        }
+        if (!isAuthorizedAdministrator(users.users[email], email)) {
+          throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
+        }
+        const body = await readBody(request);
+        const ownerEmail = normalizeEmailAddress(body.email);
+        if (!ownerEmail || typeof body.purchaseId !== 'string' || !body.purchaseId ||
+            !Number.isSafeInteger(body.positionIndex) || body.positionIndex < 0 ||
+            !Number.isSafeInteger(body.approvedAt) || body.approvedAt < 0) {
+          throw new HttpError(400, 'Identificação da posição inválida.', 'INVALID_CYCLE_POSITION');
+        }
+        const result = await withStoreWrite(async () => {
+          const owner = users.users[ownerEmail];
+          const state = owner && owner.state;
+          const purchases = state && state.positionPurchases;
+          const purchase = Array.isArray(purchases) && purchases.find((item) => item.id === body.purchaseId);
+          if (!purchase || purchase.status !== 'aprovado' ||
+              (Number(purchase.approvedAt) || 0) !== body.approvedAt) {
+            throw new HttpError(409, 'A posição da fila foi alterada. Atualize o painel.', 'CYCLE_POSITION_CHANGED');
+          }
+          if (![5, 10].includes(purchase.unitValue) || !Number.isSafeInteger(purchase.quantity) ||
+              body.positionIndex >= purchase.quantity) {
+            throw new HttpError(400, 'Posição ou valor da compra inválido.', 'INVALID_CYCLE_POSITION');
+          }
+          const approvals = purchase.cycleApprovals === undefined ? [] : purchase.cycleApprovals;
+          if (!Array.isArray(approvals) || approvals.some((index) =>
+            !Number.isInteger(index) || index < 0 || index >= purchase.quantity)) {
+            throw new HttpError(409, 'Histórico de aprovações inválido.', 'INVALID_CYCLE_APPROVALS');
+          }
+          if (purchase.balanceCredited !== false || approvals.includes(body.positionIndex)) {
+            return { balance: state.balance, duplicate: true };
+          }
+          const balanceCents = balanceInCents(state.balance);
+          if (!Number.isSafeInteger(balanceCents + purchase.unitValue * 100)) {
+            throw new HttpError(400, 'Saldo resultante inválido.', 'INVALID_CYCLE_BALANCE');
+          }
+          if (supabaseStore) {
+            let saved;
+            try {
+              saved = await supabaseStore.approveCyclePosition(
+                ownerEmail, body.purchaseId, body.positionIndex, body.approvedAt, state.balance
+              );
+            } catch (error) {
+              console.error('Falha ao aprovar posição do ciclo no Supabase:', error);
+              throw new HttpError(503, 'Não foi possível aprovar a posição do ciclo. Verifique o armazenamento e tente novamente.', 'CYCLE_APPROVAL_STORAGE_FAILED');
+            }
+            if (!saved || typeof saved.balance !== 'number' || typeof saved.duplicate !== 'boolean' ||
+                !Array.isArray(saved.cycleApprovals) || !saved.cycleApprovals.includes(body.positionIndex) ||
+                saved.cycleApprovals.some((index) => !Number.isInteger(index) || index < 0 || index >= purchase.quantity)) {
+              throw new Error('Resposta inválida do armazenamento de ciclos.');
+            }
+            balanceInCents(saved.balance);
+            if (!saved.duplicate && saved.balance !== (balanceCents + purchase.unitValue * 100) / 100) {
+              throw new Error('Saldo retornado pelo armazenamento de ciclos é inválido.');
+            }
+            state.balance = saved.balance;
+            purchase.cycleApprovals = saved.cycleApprovals;
+            try {
+              await saveUsers(users, usersFilePath);
+            } catch (error) {
+              console.error('A posição foi aprovada no Supabase, mas a cópia local não pôde ser atualizada:', error);
+            }
+            return { balance: saved.balance, duplicate: saved.duplicate };
+          }
+          const previousApprovals = purchase.cycleApprovals;
+          const previousBalance = state.balance;
+          state.balance = (balanceCents + purchase.unitValue * 100) / 100;
+          purchase.cycleApprovals = [...approvals, body.positionIndex];
+          try {
+            await writeUsers(users);
+          } catch (error) {
+            state.balance = previousBalance;
+            if (previousApprovals === undefined) delete purchase.cycleApprovals;
+            else purchase.cycleApprovals = previousApprovals;
+            console.error('Falha ao aprovar posição do ciclo no armazenamento local:', error);
+            throw new HttpError(503, 'Não foi possível aprovar a posição do ciclo. Tente novamente.', 'CYCLE_APPROVAL_STORAGE_FAILED');
+          }
+          return { balance: state.balance, duplicate: false };
+        });
+        sendJson(response, 200, result);
         return;
       }
 

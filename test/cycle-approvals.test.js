@@ -1,0 +1,141 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const { randomBytes, scryptSync } = require('node:crypto');
+const { createServer, createInitialState } = require('../server');
+
+const adminEmail = 'ericksanttos81@gmail.com';
+const userEmail = 'ciclos@example.com';
+const password = 'senha-segura-1';
+
+function makeUsers() {
+  const salt = randomBytes(16);
+  const passwordHash = `${salt.toString('hex')}:${scryptSync(password, salt, 64).toString('hex')}`;
+  const admin = { name: 'ADM', email: adminEmail, passwordHash, role: 'admin', adminAccessProvisioned: true, state: createInitialState() };
+  const state = createInitialState();
+  state.balance = 12.5;
+  state.positionPurchases = [
+    { id: 'five', date: '2026-01-01', unitValue: 5, quantity: 3, status: 'pendente' },
+    { id: 'ten', date: '2026-01-01', unitValue: 10, quantity: 1, status: 'pendente' },
+    { id: 'legacy', date: '2025-01-01', unitValue: 5, quantity: 1, status: 'aprovado', approvedAt: 1 }
+  ];
+  return { [adminEmail]: admin, [userEmail]: { name: 'Pessoa', email: userEmail, passwordHash, state } };
+}
+
+async function login(url, email) {
+  const response = await fetch(`${url}/api/login`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password })
+  });
+  assert.equal(response.status, 200);
+  return response.headers.get('set-cookie').split(';', 1)[0];
+}
+
+test('aprova cada posição individualmente, sem crédito na compra nem duplicação após reinício', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-cycle-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  await fs.writeFile(usersFilePath, JSON.stringify({ users: makeUsers() }));
+  let server = createServer({ usersFilePath, supabaseEnabled: false });
+  const start = () => new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const close = () => new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  await start();
+  context.after(async () => {
+    if (server.listening) await close();
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const url = () => `http://127.0.0.1:${server.address().port}`;
+  let adminCookie = await login(url(), adminEmail);
+  let userCookie = await login(url(), userEmail);
+  const post = (cookie, route, body) => fetch(`${url()}${route}`, {
+    method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+  });
+  const approvePurchase = (id) => post(adminCookie, `/api/admin/purchases/${id}/status`, { status: 'aprovado' });
+  assert.equal((await approvePurchase('five')).status, 200);
+  assert.equal((await approvePurchase('ten')).status, 200);
+  let state = await (await fetch(`${url()}/api/state`, { headers: { Cookie: userCookie } })).json();
+  assert.equal(state.balance, 12.5);
+  const overview = await (await fetch(`${url()}/api/admin/overview`, { headers: { Cookie: adminCookie } })).json();
+  assert.deepEqual(overview.queueList[5].map((entry) => [entry.position, entry.purchaseId, entry.purchasePositionIndex, entry.cycleApproved]), [
+    [1, 'legacy', 0, true], [2, 'five', 0, false], [3, 'five', 1, false], [4, 'five', 2, false]
+  ]);
+  assert.equal(overview.queueList[10][0].cycleApproved, false);
+  const position = (entry) => ({
+    email: userEmail, purchaseId: entry.purchaseId, positionIndex: entry.purchasePositionIndex, approvedAt: entry.approvedAt
+  });
+  const five = position(overview.queueList[5][1]);
+  const ten = position(overview.queueList[10][0]);
+  const route = '/api/admin/cycle-positions/approve';
+  assert.equal((await post(userCookie, route, five)).status, 403);
+  assert.equal((await post(adminCookie, route, { ...five, positionIndex: 3 })).status, 400);
+  assert.equal((await post(adminCookie, route, { ...five, approvedAt: 0 })).status, 409);
+  const responses = await Promise.all([post(adminCookie, route, five), post(adminCookie, route, five)]);
+  assert.deepEqual((await Promise.all(responses.map((response) => response.json()))).map((result) => result.duplicate).sort(), [false, true]);
+  assert.equal((await (await post(adminCookie, route, ten)).json()).balance, 27.5);
+  assert.equal((await (await post(adminCookie, route, position(overview.queueList[5][0]))).json()).balance, 27.5);
+  await close();
+  server = createServer({ usersFilePath, supabaseEnabled: false });
+  await start();
+  adminCookie = await login(url(), adminEmail);
+  userCookie = await login(url(), userEmail);
+  assert.equal((await (await post(adminCookie, route, five)).json()).duplicate, true);
+  state = await (await fetch(`${url()}/api/state`, { headers: { Cookie: userCookie } })).json();
+  assert.equal(state.balance, 27.5);
+  const after = await (await fetch(`${url()}/api/admin/overview`, { headers: { Cookie: adminCookie } })).json();
+  assert.deepEqual(after.queueList[5].map((entry) => entry.cycleApproved), [true, true, false, false]);
+});
+
+test('recupera aprovação salva no Supabase após perda de resposta sem duplicar crédito', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-cycle-supabase-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  const users = makeUsers();
+  users[userEmail].state.positionPurchases[0] = {
+    id: 'five', unitValue: 5, quantity: 3, status: 'aprovado', approvedAt: 123, balanceCredited: false
+  };
+  const rows = new Map(Object.entries(users).map(([email, user]) => [email, {
+    email, name: user.name, cpf: null, pix_key: null, user_data: user
+  }]));
+  let loseResponse = true;
+  const fetchImpl = async (input, options) => {
+    const table = new URL(input).pathname.split('/').pop();
+    if (table === 'amigos_aprovar_posicao_ciclo') {
+      const body = JSON.parse(options.body);
+      const state = rows.get(body.p_email).user_data.state;
+      const purchase = state.positionPurchases.find((item) => item.id === body.p_purchase_id);
+      const approvals = purchase.cycleApprovals || [];
+      if (approvals.includes(body.p_position_index)) {
+        return new Response(JSON.stringify({ balance: state.balance, cycleApprovals: approvals, duplicate: true }));
+      }
+      assert.equal(state.balance, body.p_previous_balance);
+      state.balance += purchase.unitValue;
+      purchase.cycleApprovals = [...approvals, body.p_position_index];
+      if (loseResponse) {
+        loseResponse = false;
+        throw new Error('Resposta perdida após gravação');
+      }
+      return new Response(JSON.stringify({ balance: state.balance, cycleApprovals: purchase.cycleApprovals, duplicate: false }));
+    }
+    if (table === 'amigos_usuarios' && options.method === 'GET') return new Response(JSON.stringify([...rows.values()]));
+    if (['amigos_pix_config', 'amigos_configuracoes'].includes(table) && options.method === 'GET') return new Response('[]');
+    throw new Error(`Chamada Supabase inesperada: ${table} ${options.method}`);
+  };
+  const server = createServer({ usersFilePath, supabaseUrl: 'https://test.supabase.co', supabaseSecretKey: 'test-secret', fetchImpl });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const adminCookie = await login(url, adminEmail);
+  const approve = () => fetch(`${url}/api/admin/cycle-positions/approve`, {
+    method: 'POST', headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: userEmail, purchaseId: 'five', positionIndex: 0, approvedAt: 123 })
+  });
+  assert.equal((await approve()).status, 503);
+  const retry = await approve();
+  assert.equal(retry.status, 200);
+  assert.deepEqual(await retry.json(), { balance: 17.5, duplicate: true });
+  assert.equal(rows.get(userEmail).user_data.state.balance, 17.5);
+  assert.deepEqual(rows.get(userEmail).user_data.state.positionPurchases[0].cycleApprovals, [0]);
+});

@@ -2057,9 +2057,17 @@
         if (!Number.isInteger(entry.purchasedPositions) || entry.purchasedPositions < 1) {
           throw new Error('A quantidade de posições da fila está inválida.');
         }
+        if (typeof entry.cycleApproved !== 'boolean' || typeof entry.purchaseId !== 'string' || !entry.purchaseId ||
+            !Number.isSafeInteger(entry.purchasePositionIndex) || !Number.isSafeInteger(entry.approvedAt)) {
+          throw new Error('Os dados de aprovação da posição estão inválidos. Atualize o servidor.');
+        }
         const email = String(entry.email || '').trim().toLowerCase();
         if (!queuesByEmail.has(email)) queuesByEmail.set(email, []);
-        queuesByEmail.get(email).push({ amount, position: entry.position, purchasedPositions: entry.purchasedPositions });
+        queuesByEmail.get(email).push({
+          amount, position: entry.position, purchasedPositions: entry.purchasedPositions,
+          purchaseId: entry.purchaseId, positionIndex: entry.purchasePositionIndex,
+          cycleApproved: entry.cycleApproved, approvedAt: entry.approvedAt
+        });
         const rank = { position: entry.position, approvedAt: Number(entry.approvedAt) || 0 };
         const current = queueRanks.get(email);
         if (!current || rank.position < current.position ||
@@ -2092,15 +2100,20 @@
         if (!entries.length) {
           queueCell.append('Sem posição na fila');
         } else {
-          entries.forEach(({ amount, position, purchasedPositions }) => {
+          entries.forEach(({ amount, position, purchasedPositions, purchaseId, positionIndex, cycleApproved, approvedAt }) => {
             const item = document.createElement('div');
             item.className = 'cycle-item';
             item.append(`Fila ${position} (R$ ${amount}) — ${purchasedPositions} ${purchasedPositions === 1 ? 'posição' : 'posições'} • R$ ${amount * purchasedPositions} `);
             const approved = document.createElement('button');
             approved.type = 'button';
-            approved.className = 'cycle-approved';
-            approved.textContent = 'Aprovado';
-            approved.disabled = true;
+            approved.className = cycleApproved ? 'cycle-approved' : 'adm-btn-aprovar';
+            approved.textContent = cycleApproved ? 'Aprovado' : 'Aprovar';
+            approved.disabled = cycleApproved || adminCyclesSaving;
+            if (!cycleApproved) {
+              approved.addEventListener('click', () => approveCyclePurchase(purchaseId, {
+                email: user.email, purchaseId, positionIndex, approvedAt
+              }));
+            }
             item.append(approved);
             queueCell.append(item);
           });
@@ -2151,16 +2164,16 @@
       }
     }
 
-    async function approveCyclePurchase(purchaseId) {
+    async function approveCyclePurchase(purchaseId, cyclePosition = null) {
       if (adminCyclesSaving) return;
       adminCyclesSaving = true;
       adminCyclesVersion += 1;
       adminCyclesBody.querySelectorAll('button').forEach((button) => { button.disabled = true; });
       adminCyclesMessage.textContent = 'Salvando aprovação...';
       try {
-        await request(`/api/admin/purchases/${encodeURIComponent(purchaseId)}/status`, {
+        await request(cyclePosition ? '/api/admin/cycle-positions/approve' : `/api/admin/purchases/${encodeURIComponent(purchaseId)}/status`, {
           method: 'POST',
-          body: JSON.stringify({ status: 'aprovado' })
+          body: JSON.stringify(cyclePosition || { status: 'aprovado' })
         });
         await loadAdminOverview({ silent: true });
         adminCyclesSaving = false;
