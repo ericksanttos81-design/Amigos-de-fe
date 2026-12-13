@@ -113,6 +113,23 @@ function createInitialState() {
   };
 }
 
+function getDepositRequirement(state) {
+  const approved = Array.isArray(state.positionPurchases)
+    ? state.positionPurchases
+      .filter((purchase) => purchase && purchase.status === 'aprovado' && [5, 10].includes(purchase.unitValue) && Number.isInteger(purchase.quantity) && purchase.quantity >= 1 && purchase.quantity <= 3)
+      .sort((a, b) => (Number(b.approvedAt) || 0) - (Number(a.approvedAt) || 0))
+    : [];
+  const latest = approved[0];
+  return latest
+    ? { unitValue: latest.unitValue, quantity: latest.quantity, amount: latest.unitValue * latest.quantity }
+    : { unitValue: 5, quantity: 1, amount: 5 };
+}
+
+function getDepositLock(state) {
+  if (!state || state.needsNextCycle !== true) return { active: false, unitValue: null, quantity: 0, amount: 0 };
+  return { active: true, ...getDepositRequirement(state) };
+}
+
 function getPositionPurchaseCooldown(state, now = Date.now()) {
   const startedAt = Number(state.positionPurchaseCooldownStartedAt);
   const until = Number(state.positionPurchaseCooldownUntil);
@@ -321,6 +338,7 @@ function getAdminUserOverview(email, user) {
     purchases: positionPurchases,
     positionSummary: getPositionPurchaseSummary(state),
     needsNextCycle: Boolean(state.needsNextCycle),
+    depositLock: getDepositLock(state),
     queues: user.queues && typeof user.queues === 'object' ? user.queues : { 5: [], 10: [] },
     withdrawals: Array.isArray(user.withdrawals) ? user.withdrawals : [],
     recommitments: Array.isArray(user.recommitments) ? user.recommitments : [],
@@ -339,14 +357,22 @@ function startPosition(state, date = new Date(), amount = 1, unitValue = 5, conf
   }
   const dailyPositionCount = getDailyPositionCount(state, date);
   const remainingPositions = 15 - dailyPositionCount;
-  if (amount > remainingPositions) {
+  if (!state.needsNextCycle && amount > remainingPositions) {
     const message = remainingPositions === 0
       ? 'O limite de posição diária acabou. Tente novamente amanhã.'
       : `O limite diário é de 15 posições. Restam apenas ${remainingPositions} posição(ões) hoje.`;
     throw new HttpError(429, message, 'DAILY_POSITION_LIMIT');
   }
   if (state.needsNextCycle) {
-    throw new HttpError(409, 'Continue a etapa pendente para iniciar o próximo ciclo.', 'CYCLE_PENDING');
+    const required = getDepositRequirement(state);
+    if (unitValue !== required.unitValue || amount !== required.quantity) {
+      throw new HttpError(
+        409,
+        `Para desbloquear sua conta, solicite o depósito de R$ ${required.amount}, com ${required.quantity} posição(ões) de R$ ${required.unitValue}.`,
+        'DEPOSIT_REQUIRED',
+        { depositLock: { active: true, ...required } }
+      );
+    }
   }
   const today = getPositionDay(date);
   let purchase = state.dailyPositionPurchases.find((item) => item.date === today);
@@ -1453,6 +1479,7 @@ function createServer(options = {}) {
           const purchaseTotal = found.unitValue * found.quantity;
           const previousBalance = owner.state.balance;
           const previousApprovedAt = found.approvedAt;
+          const previousNeedsNextCycle = owner.state.needsNextCycle;
           const currentBalance = Number(previousBalance) || 0;
           if (previousStatus !== newStatus) {
             let cashEntry;
@@ -1474,6 +1501,15 @@ function createServer(options = {}) {
               }
               owner.state.balance = currentBalance + purchaseTotal;
               found.approvedAt = Math.max(Date.now(), latestApproval + 1);
+              if (owner.state.needsNextCycle === true) {
+                const required = getDepositRequirement({
+                  ...owner.state,
+                  positionPurchases: owner.state.positionPurchases.filter((item) => item.id !== found.id)
+                });
+                if (found.unitValue === required.unitValue && found.quantity === required.quantity) {
+                  owner.state.needsNextCycle = false;
+                }
+              }
               const now = new Date().toISOString();
               cashEntry = {
                 id: randomUUID(),
@@ -1487,6 +1523,7 @@ function createServer(options = {}) {
             } else if (previousStatus === 'aprovado') {
               owner.state.balance = currentBalance - purchaseTotal;
               delete found.approvedAt;
+              if (previousNeedsNextCycle === false) owner.state.needsNextCycle = false;
             }
             found.status = newStatus;
             const previousCashEntries = users.cashPurchaseEntries;
@@ -1512,6 +1549,7 @@ function createServer(options = {}) {
               }
             } catch (error) {
               owner.state.balance = previousBalance;
+              owner.state.needsNextCycle = previousNeedsNextCycle;
               found.status = previousStatus;
               if (previousApprovedAt === undefined) delete found.approvedAt;
               else found.approvedAt = previousApprovedAt;
@@ -1576,6 +1614,18 @@ function createServer(options = {}) {
 
       const user = users.users[email];
       const state = user.state || (user.state = createInitialState());
+      const depositLock = getDepositLock(state);
+      const isDepositFlow =
+        (request.method === 'GET' && (url.pathname === '/api/state' || /^\/api\/payment-plans\/(5|10|15|20|25)$/.test(url.pathname))) ||
+        (request.method === 'POST' && url.pathname === '/api/positions');
+      if (depositLock.active && !isDepositFlow) {
+        throw new HttpError(
+          423,
+          `Sua conta está temporariamente bloqueada. Para liberar o acesso, realize o depósito de R$ ${depositLock.amount} e aguarde a confirmação do administrador.`,
+          'ACCOUNT_DEPOSIT_LOCKED',
+          { depositLock }
+        );
+      }
 
       if (request.method === 'POST' && url.pathname === '/api/withdrawals') {
         const { requestId, amountCents } = validateWithdrawal(await readBody(request));
@@ -1692,6 +1742,7 @@ function createServer(options = {}) {
           dailyPositionCount,
           dailyPositionLimit: 15,
           purchaseSummary: getPositionPurchaseSummary(state),
+          depositLock: getDepositLock(state),
           entryCredits: ENTRY_CREDITS,
           returnCredits: RETURN_CREDITS,
           disclaimer: 'Simulação educativa: créditos fictícios sem valor monetário.'
@@ -1765,6 +1816,9 @@ function createServer(options = {}) {
       }
 
       if (request.method === 'POST' && url.pathname === '/api/continue') {
+        if (getDepositLock(state).active) {
+          throw new HttpError(423, 'Realize o depósito pendente e aguarde a confirmação do administrador.', 'ACCOUNT_DEPOSIT_LOCKED', { depositLock: getDepositLock(state) });
+        }
         continueSimulation(state);
         await persistUsers(users);
         sendJson(response, 201, state);
@@ -1837,5 +1891,7 @@ module.exports = {
   createInitialState,
   continueSimulation,
   simulateReturn,
-  startPosition
+  startPosition,
+  getDepositRequirement,
+  getDepositLock
 };
