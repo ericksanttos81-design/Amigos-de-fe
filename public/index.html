@@ -2052,6 +2052,7 @@
         throw new Error('Os dados das filas ou dos usuários estão em formato inválido.');
       }
       const queuesByEmail = new Map();
+      const queueRanks = new Map();
       [5, 10].forEach((amount) => overview.queueList[amount].forEach((entry) => {
         if (!Number.isInteger(entry.purchasedPositions) || entry.purchasedPositions < 1) {
           throw new Error('A quantidade de posições da fila está inválida.');
@@ -2059,11 +2060,24 @@
         const email = String(entry.email || '').trim().toLowerCase();
         if (!queuesByEmail.has(email)) queuesByEmail.set(email, []);
         queuesByEmail.get(email).push({ amount, position: entry.position, purchasedPositions: entry.purchasedPositions });
+        const rank = { position: entry.position, approvedAt: Number(entry.approvedAt) || 0 };
+        const current = queueRanks.get(email);
+        if (!current || rank.position < current.position ||
+            (rank.position === current.position && rank.approvedAt < current.approvedAt)) {
+          queueRanks.set(email, rank);
+        }
       }));
       const rows = document.createDocumentFragment();
       const cycleUsers = overview.users.filter((user) =>
         String(user.email || '').trim().toLowerCase() !== 'ericksanttos81@gmail.com'
       );
+      cycleUsers.sort((a, b) => {
+        const first = queueRanks.get(String(a.email || '').trim().toLowerCase());
+        const second = queueRanks.get(String(b.email || '').trim().toLowerCase());
+        if (!first) return second ? 1 : 0;
+        if (!second) return -1;
+        return first.position - second.position || first.approvedAt - second.approvedAt;
+      });
       cycleUsers.forEach((user) => {
         const row = document.createElement('tr');
         const addCell = () => {
