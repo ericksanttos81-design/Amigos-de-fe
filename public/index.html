@@ -553,7 +553,7 @@
     .admin-cycles .admin-table-wrap { scroll-behavior: smooth; -webkit-overflow-scrolling: touch; }
     .admin-cycles .admin-table { min-width: 860px; }
     .admin-cycles .cycle-item + .cycle-item { margin-top: 8px; }
-    .admin-cycles .cycle-approved { color: #176b3a; font-weight: 700; }
+    .admin-cycles .cycle-approved { padding: 6px 10px; background: #e4f6e9; color: #176b3a; font-size: 12px; font-weight: 700; opacity: 1; }
     .admin-cycles .cycle-note { color: var(--muted); font-size: .82rem; }
 
     .cash-dialog { width: 100vw; max-width: none; height: 100vh; height: 100dvh; max-height: none; margin: 0; padding: 24px; border: 0; background: #edf4ff; color: var(--ink); }
@@ -2077,10 +2077,12 @@
           entries.forEach(({ amount, position }) => {
             const item = document.createElement('div');
             item.className = 'cycle-item';
-            item.append(`Fila ${position} (R$ ${amount}) — `);
-            const approved = document.createElement('span');
+            item.append(`Fila ${position} (R$ ${amount}) `);
+            const approved = document.createElement('button');
+            approved.type = 'button';
             approved.className = 'cycle-approved';
             approved.textContent = 'Aprovado';
+            approved.disabled = true;
             item.append(approved);
             queueCell.append(item);
           });
@@ -2151,7 +2153,7 @@
         }
       } catch (error) {
         adminCyclesMessage.textContent = `Não foi possível aprovar a compra: ${error.message}`;
-        adminCyclesBody.querySelectorAll('button').forEach((button) => { button.disabled = Boolean(button.title); });
+        adminCyclesBody.querySelectorAll('.adm-btn-aprovar').forEach((button) => { button.disabled = Boolean(button.title); });
       } finally {
         adminCyclesSaving = false;
       }
