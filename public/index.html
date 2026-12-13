@@ -2057,7 +2057,10 @@
         queuesByEmail.get(email).push({ amount, position: entry.position });
       }));
       const rows = document.createDocumentFragment();
-      overview.users.forEach((user) => {
+      const cycleUsers = overview.users.filter((user) =>
+        String(user.email || '').trim().toLowerCase() !== 'ericksanttos81@gmail.com'
+      );
+      cycleUsers.forEach((user) => {
         const row = document.createElement('tr');
         const addCell = () => {
           const cell = document.createElement('td');
@@ -2110,8 +2113,8 @@
         rows.append(row);
       });
       adminCyclesBody.replaceChildren(rows);
-      adminCyclesBody.closest('.admin-table-wrap').hidden = overview.users.length === 0;
-      document.querySelector('#admin-cycles-empty').hidden = overview.users.length > 0;
+      adminCyclesBody.closest('.admin-table-wrap').hidden = cycleUsers.length === 0;
+      document.querySelector('#admin-cycles-empty').hidden = cycleUsers.length > 0;
     }
 
     async function loadAdminCycles() {
