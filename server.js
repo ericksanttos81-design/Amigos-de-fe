@@ -503,6 +503,30 @@ function validateCashEntry(body) {
   };
 }
 
+function validateWithdrawal(body) {
+  const amount = body && typeof body.amount === 'string' ? body.amount.trim() : '';
+  const match = /^(\d{1,3})(?:[.,](\d{1,2}))?$/.exec(amount);
+  const amountCents = match ? Number(match[1]) * 100 + Number((match[2] || '').padEnd(2, '0')) : 0;
+  if (!match || amountCents < 3000 || amountCents > 10000) {
+    throw new HttpError(400, 'Informe um valor entre R$ 30,00 e R$ 100,00.', 'INVALID_WITHDRAWAL_AMOUNT');
+  }
+  if (typeof body.requestId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(body.requestId)) {
+    throw new HttpError(400, 'Identificador da solicitação inválido.', 'INVALID_WITHDRAWAL_ID');
+  }
+  return { requestId: body.requestId, amountCents };
+}
+
+function balanceInCents(balance) {
+  if (typeof balance !== 'number' || !Number.isFinite(balance) || balance < 0) {
+    throw new Error('Saldo de simulação inválido.');
+  }
+  const cents = Math.round(balance * 100);
+  if (!Number.isSafeInteger(cents) || Math.abs(balance * 100 - cents) > 0.000001) {
+    throw new Error('Saldo de simulação inválido.');
+  }
+  return cents;
+}
+
 async function loadCashEntries(filePath) {
   try {
     const entries = JSON.parse(await fs.readFile(filePath, 'utf8'));
@@ -749,7 +773,16 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
-  return { load, save, loadPaymentPlans, savePaymentPlans, loadCash, saveCash, approvePurchase };
+  async function registerWithdrawal(email, previousBalance, pixKey, withdrawal) {
+    return request('rpc/amigos_solicitar_saque_simulado', 'POST', '', {
+      p_email: email,
+      p_previous_balance: previousBalance,
+      p_pix_key: pixKey,
+      p_withdrawal: withdrawal
+    });
+  }
+
+  return { load, save, loadPaymentPlans, savePaymentPlans, loadCash, saveCash, approvePurchase, registerWithdrawal };
 }
 
 function createRecoveryEmailSender(env = process.env) {
@@ -1544,6 +1577,87 @@ function createServer(options = {}) {
       const user = users.users[email];
       const state = user.state || (user.state = createInitialState());
 
+      if (request.method === 'POST' && url.pathname === '/api/withdrawals') {
+        const { requestId, amountCents } = validateWithdrawal(await readBody(request));
+        const result = await withStoreWrite(async () => {
+          const currentState = user.state;
+          if (!currentState || typeof currentState !== 'object') throw new Error('Estado da conta inválido.');
+          if (user.withdrawals !== undefined && !Array.isArray(user.withdrawals)) {
+            throw new Error('Histórico de saques inválido.');
+          }
+          const withdrawals = user.withdrawals || [];
+          const previous = withdrawals.find((item) => item && item.id === requestId);
+          if (previous) {
+            if (previous.amountCents !== amountCents) {
+              throw new HttpError(409, 'Este identificador já foi usado para outro valor.', 'WITHDRAWAL_ID_REUSED');
+            }
+            return { withdrawal: previous, balance: currentState.balance, duplicate: true };
+          }
+          if (!user.pixKey || typeof user.pixKey.value !== 'string' || !isValidPixKey(user.pixKey.type, user.pixKey.value)) {
+            throw new HttpError(400, 'Sua conta precisa de uma chave Pix válida cadastrada.', 'WITHDRAWAL_PIX_REQUIRED');
+          }
+          const balanceCents = balanceInCents(currentState.balance);
+          if (!supabaseStore && amountCents > balanceCents) {
+            throw new HttpError(400, 'Saldo disponível insuficiente para este saque simulado.', 'WITHDRAWAL_INSUFFICIENT_BALANCE');
+          }
+          const feeCents = Math.floor((amountCents * 6 + 50) / 100);
+          const withdrawal = {
+            id: requestId,
+            amount: amountCents / 100,
+            amountCents,
+            fee: feeCents / 100,
+            netAmount: (amountCents - feeCents) / 100,
+            pixKey: { ...user.pixKey },
+            status: 'pendente',
+            simulated: true,
+            createdAt: new Date().toISOString()
+          };
+          const previousBalance = currentState.balance;
+          const previousWithdrawals = user.withdrawals;
+          if (supabaseStore) {
+            let saved;
+            try {
+              saved = await supabaseStore.registerWithdrawal(email, previousBalance, user.pixKey, withdrawal);
+            } catch (error) {
+              console.error('Falha ao registrar saque simulado no Supabase:', error);
+              throw new HttpError(503, 'Não foi possível registrar o saque simulado. Verifique o armazenamento e tente novamente.', 'WITHDRAWAL_STORAGE_FAILED');
+            }
+            if (saved && saved.error === 'WITHDRAWAL_INSUFFICIENT_BALANCE') {
+              throw new HttpError(400, 'Saldo disponível insuficiente para este saque simulado.', saved.error);
+            }
+            if (saved && saved.error === 'WITHDRAWAL_ID_REUSED') {
+              throw new HttpError(409, 'Este identificador já foi usado para outro valor.', saved.error);
+            }
+            if (!saved || typeof saved.balance !== 'number' || !Array.isArray(saved.withdrawals) || !saved.withdrawal ||
+                saved.withdrawal.id !== requestId || saved.withdrawal.amountCents !== amountCents) {
+              throw new Error('Resposta inválida do armazenamento de saques.');
+            }
+            currentState.balance = saved.balance;
+            user.withdrawals = saved.withdrawals;
+            try {
+              await saveUsers(users, usersFilePath);
+            } catch (error) {
+              console.error('O saque simulado foi salvo no Supabase, mas a cópia local não pôde ser atualizada:', error);
+            }
+            return { withdrawal: saved.withdrawal, balance: saved.balance, duplicate: saved.duplicate };
+          }
+          currentState.balance = (balanceCents - amountCents) / 100;
+          user.withdrawals = [...withdrawals, withdrawal];
+          try {
+            await writeUsers(users);
+          } catch (error) {
+            currentState.balance = previousBalance;
+            if (previousWithdrawals === undefined) delete user.withdrawals;
+            else user.withdrawals = previousWithdrawals;
+            console.error('Falha ao registrar saque simulado no armazenamento local:', error);
+            throw new HttpError(503, 'Não foi possível registrar o saque simulado. Tente novamente.', 'WITHDRAWAL_STORAGE_FAILED');
+          }
+          return { withdrawal, balance: currentState.balance, duplicate: false };
+        });
+        sendJson(response, result.duplicate ? 200 : 201, result);
+        return;
+      }
+
       if (request.method === 'GET' && url.pathname === '/api/queues') {
         const queues = buildQueues(users);
         const toView = (list) => list.map((entry) => ({
@@ -1659,25 +1773,29 @@ function createServer(options = {}) {
 
       const returnMatch = url.pathname.match(/^\/api\/positions\/(\d+)\/return$/);
       if (request.method === 'POST' && returnMatch) {
-        simulateReturn(state, Number(returnMatch[1]));
-        await persistUsers(users);
-        sendJson(response, 200, state);
+        await withStoreWrite(async () => {
+          simulateReturn(user.state, Number(returnMatch[1]));
+          await writeUsers(users);
+        });
+        sendJson(response, 200, user.state);
         return;
       }
 
       if (request.method === 'POST' && url.pathname === '/api/reset') {
         await readBody(request);
-        const dailyPositionPurchases = Array.isArray(state.dailyPositionPurchases)
-          ? state.dailyPositionPurchases
-          : [];
-        const activeCooldown = getPositionPurchaseCooldown(state);
-        user.state = createInitialState();
-        user.state.dailyPositionPurchases = dailyPositionPurchases;
-        if (activeCooldown) {
-          user.state.positionPurchaseCooldownStartedAt = activeCooldown.startedAt;
-          user.state.positionPurchaseCooldownUntil = activeCooldown.until;
-        }
-        await persistUsers(users);
+        await withStoreWrite(async () => {
+          const dailyPositionPurchases = Array.isArray(user.state.dailyPositionPurchases)
+            ? user.state.dailyPositionPurchases
+            : [];
+          const activeCooldown = getPositionPurchaseCooldown(user.state);
+          user.state = createInitialState();
+          user.state.dailyPositionPurchases = dailyPositionPurchases;
+          if (activeCooldown) {
+            user.state.positionPurchaseCooldownStartedAt = activeCooldown.startedAt;
+            user.state.positionPurchaseCooldownUntil = activeCooldown.until;
+          }
+          await writeUsers(users);
+        });
         const freshState = user.state;
         sendJson(response, 200, freshState);
         return;

@@ -108,6 +108,27 @@
     .balance { font-size: clamp(2rem, 7vw, 2.8rem); font-weight: 760; letter-spacing: -.04em; }
     .subtle { color: var(--muted); font-size: .9rem; line-height: 1.5; margin: 9px 0 0; }
 
+    .withdrawal-card { max-width: 560px; margin: 0 auto 100px; }
+    .withdrawal-card[hidden] { display: none; }
+    .withdrawal-back { padding: 0; min-height: 44px; background: transparent; color: var(--ink); font-size: 1.25rem; text-align: left; }
+    .withdrawal-back:hover:not(:disabled) { background: transparent; color: var(--royal); }
+    .withdrawal-balance { margin: 20px 0; }
+    .withdrawal-balance strong { display: block; color: #b57d10; font-size: 2rem; }
+    .withdrawal-balance p { margin: 5px 0; color: var(--muted); }
+    .withdrawal-input { display: flex; align-items: center; border: 1px solid var(--border); border-radius: 9px; overflow: hidden; }
+    .withdrawal-input span { padding-left: 12px; font-weight: 700; }
+    .withdrawal-input input { width: 100%; padding: 12px; border: 0; outline-offset: -2px; font: inherit; }
+    .withdrawal-summary { margin: 18px 0; padding: 14px; border-radius: 10px; background: #f3f7ff; }
+    .withdrawal-summary p { margin: 8px 0; display: flex; justify-content: space-between; gap: 12px; }
+    .withdrawal-summary .withdrawal-net { color: var(--royal); font-weight: 750; }
+    .withdrawal-submit { width: 100%; background: #e8ba47; color: #302100; }
+    .withdrawal-submit:hover:not(:disabled) { background: #d7a735; }
+    .withdrawal-rules { padding: 0; margin: 20px 0 0; list-style: none; color: var(--muted); font-size: .9rem; }
+    .withdrawal-rules li { margin: 9px 0; display: flex; gap: 9px; }
+    .withdrawal-rules li span { color: #b57d10; }
+    .withdrawal-message { line-height: 1.4; color: #9c2525; }
+    .withdrawal-message[data-status="success"] { color: #15703b; }
+
     button {
       appearance: none;
       border: 0;
@@ -756,6 +777,34 @@
       <p id="recovery-message" class="auth-message" role="alert" aria-live="polite"></p>
     </section>
 
+    <section id="withdrawal-screen" class="card withdrawal-card" aria-labelledby="withdrawal-title" hidden>
+      <button id="withdrawal-back" class="withdrawal-back" type="button"><span aria-hidden="true">←</span> <span id="withdrawal-title">Solicitar Saque</span></button>
+      <div class="withdrawal-balance">
+        <p>Saldo disponível para saque</p>
+        <strong id="withdrawal-balance">R$ 0,00</strong>
+        <p>Saldo disponível: <span id="withdrawal-balance-secondary">R$ 0,00</span></p>
+      </div>
+      <p class="subtle">Simulação com créditos fictícios: não há pagamento ou transferência Pix real.</p>
+      <form id="withdrawal-form" novalidate>
+        <label class="field" for="withdrawal-amount">Digite o valor do saque:</label>
+        <div class="withdrawal-input"><span>R$</span><input id="withdrawal-amount" type="text" inputmode="decimal" autocomplete="off" placeholder="0,00" maxlength="6" required></div>
+        <div class="withdrawal-summary" aria-live="polite">
+          <p>Taxa de saque: 6%</p>
+          <p><span>Valor digitado:</span><span id="withdrawal-entered">R$ 0,00</span></p>
+          <p><span>Taxa de saque (6%):</span><span id="withdrawal-fee">R$ 0,00</span></p>
+          <p class="withdrawal-net"><span>Valor líquido a receber:</span><span id="withdrawal-net">R$ 0,00</span></p>
+        </div>
+        <button id="withdrawal-submit" class="withdrawal-submit" type="submit">CONFIRMAR SAQUE</button>
+        <p id="withdrawal-message" class="withdrawal-message" role="status" aria-live="polite"></p>
+      </form>
+      <ul class="withdrawal-rules">
+        <li><span aria-hidden="true">●</span> Valor mínimo para saque: R$ 30,00</li>
+        <li><span aria-hidden="true">●</span> Valor máximo para saque: R$ 100,00</li>
+        <li><span aria-hidden="true">●</span> Tempo de espera para saque: 24 a 48 horas (referência simulada)</li>
+        <li><span aria-hidden="true">●</span> Taxa de saque: 6%</li>
+      </ul>
+    </section>
+
     <nav id="quick-actions" class="quick-actions" aria-label="Ações rápidas" hidden>
       <button class="quick-action" type="button" data-menu-action="Comprar posições">Comprar posições</button>
       <button class="quick-action" type="button" data-menu-action="Total de posições">Total de posições</button>
@@ -1139,6 +1188,12 @@
     const menuButton = document.querySelector('#menu-button');
     const menuDropdown = document.querySelector('#menu-dropdown');
     const quickActions = document.querySelector('#quick-actions');
+    const withdrawalScreen = document.querySelector('#withdrawal-screen');
+    const withdrawalForm = document.querySelector('#withdrawal-form');
+    const withdrawalAmount = document.querySelector('#withdrawal-amount');
+    const withdrawalMessage = document.querySelector('#withdrawal-message');
+    const withdrawalSubmit = document.querySelector('#withdrawal-submit');
+    let withdrawalEmail = '';
     const buyDialog = document.querySelector('#buy-dialog');
     const positionSummaryDialog = document.querySelector('#position-summary-dialog');
     const positionSummaryTotal = document.querySelector('#position-summary-total');
@@ -1354,6 +1409,8 @@
 
     async function showAccount(user) {
       if (queueDialog.open) queueDialog.close();
+      withdrawalScreen.hidden = true;
+      withdrawalEmail = user.email || '';
       authScreen.hidden = true;
       recoveryScreen.hidden = true;
       siteHeader.classList.remove('auth-mode');
@@ -2512,6 +2569,109 @@
       balanceElement.textContent = balanceHidden ? '••••' : currentBalance;
     }
 
+    const withdrawalMoney = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
+    const withdrawalStorageKey = () => `amigos-withdrawal-${withdrawalEmail}`;
+    function withdrawalAmountCents(value) {
+      const match = /^(\d{1,3})(?:[.,](\d{1,2}))?$/.exec(value.trim());
+      return match ? Number(match[1]) * 100 + Number((match[2] || '').padEnd(2, '0')) : null;
+    }
+    function updateWithdrawalSummary() {
+      const cents = withdrawalAmountCents(withdrawalAmount.value) || 0;
+      const fee = Math.floor((cents * 6 + 50) / 100);
+      document.querySelector('#withdrawal-entered').textContent = withdrawalMoney.format(cents / 100);
+      document.querySelector('#withdrawal-fee').textContent = withdrawalMoney.format(fee / 100);
+      document.querySelector('#withdrawal-net').textContent = withdrawalMoney.format((cents - fee) / 100);
+    }
+    function updateWithdrawalBalance(balance) {
+      const formatted = withdrawalMoney.format(balance);
+      document.querySelector('#withdrawal-balance').textContent = formatted;
+      document.querySelector('#withdrawal-balance-secondary').textContent = formatted;
+    }
+    async function openWithdrawalScreen() {
+      const accountEmail = withdrawalEmail;
+      withdrawalScreen.hidden = false;
+      withdrawalMessage.dataset.status = '';
+      withdrawalMessage.textContent = '';
+      withdrawalSubmit.disabled = true;
+      withdrawalAmount.disabled = true;
+      try {
+        await refresh();
+        if (withdrawalEmail !== accountEmail) return;
+        updateWithdrawalBalance(Number(currentBalance));
+        const saved = sessionStorage.getItem(withdrawalStorageKey());
+        const pending = saved ? JSON.parse(saved) : null;
+        if (pending && typeof pending.requestId === 'string' && typeof pending.amount === 'string') {
+          withdrawalAmount.value = pending.amount;
+          withdrawalMessage.textContent = 'Confirmação anterior não recebida. Confirme novamente para verificar a mesma solicitação.';
+        } else {
+          withdrawalAmount.value = '';
+          withdrawalAmount.disabled = false;
+        }
+        updateWithdrawalSummary();
+        withdrawalSubmit.disabled = false;
+        (withdrawalAmount.disabled ? withdrawalSubmit : withdrawalAmount).focus();
+      } catch (error) {
+        if (withdrawalEmail === accountEmail) withdrawalMessage.textContent = `Não foi possível carregar o saque simulado: ${error.message}`;
+      }
+    }
+    withdrawalAmount.addEventListener('input', updateWithdrawalSummary);
+    document.querySelector('#withdrawal-back').addEventListener('click', () => {
+      withdrawalScreen.hidden = true;
+      menuButton.focus();
+    });
+    withdrawalForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      withdrawalMessage.dataset.status = '';
+      const cents = withdrawalAmountCents(withdrawalAmount.value);
+      if (cents === null || cents < 3000 || cents > 10000) {
+        withdrawalMessage.textContent = 'Informe um valor entre R$ 30,00 e R$ 100,00.';
+        return;
+      }
+      withdrawalSubmit.disabled = true;
+      withdrawalAmount.disabled = true;
+      const accountEmail = withdrawalEmail;
+      const storageKey = withdrawalStorageKey();
+      let pendingStored = false;
+      try {
+        const saved = sessionStorage.getItem(storageKey);
+        const pending = saved ? JSON.parse(saved) : { requestId: createPositionConfirmationId(), amount: withdrawalAmount.value.trim() };
+        sessionStorage.setItem(storageKey, JSON.stringify(pending));
+        pendingStored = true;
+        const result = await request('/api/withdrawals', {
+          method: 'POST',
+          body: JSON.stringify(pending)
+        });
+        if (!result.withdrawal || result.withdrawal.id !== pending.requestId ||
+            result.withdrawal.amountCents !== cents || !Number.isFinite(result.balance)) {
+          throw new Error('Resposta de saque inválida; confirme novamente para verificar a solicitação.');
+        }
+        sessionStorage.removeItem(storageKey);
+        if (withdrawalEmail !== accountEmail) return;
+        currentBalance = String(result.balance);
+        updateBalanceDisplay();
+        updateWithdrawalBalance(result.balance);
+        withdrawalAmount.value = '';
+        withdrawalAmount.disabled = false;
+        updateWithdrawalSummary();
+        withdrawalMessage.dataset.status = 'success';
+        withdrawalMessage.textContent = 'Saque simulado registrado como pendente. Nenhuma transferência real será feita.';
+      } catch (error) {
+        if (withdrawalEmail !== accountEmail) return;
+        if (['INVALID_WITHDRAWAL_AMOUNT', 'INVALID_WITHDRAWAL_ID', 'WITHDRAWAL_PIX_REQUIRED', 'WITHDRAWAL_INSUFFICIENT_BALANCE', 'WITHDRAWAL_ID_REUSED'].includes(error.code)) {
+          sessionStorage.removeItem(storageKey);
+          withdrawalAmount.disabled = false;
+          withdrawalMessage.textContent = error.message;
+        } else if (!pendingStored) {
+          withdrawalAmount.disabled = false;
+          withdrawalMessage.textContent = 'Não foi possível guardar a solicitação nesta sessão. Verifique o armazenamento do navegador.';
+        } else {
+          withdrawalMessage.textContent = `${error.message} Confirme novamente para verificar a mesma solicitação.`;
+        }
+      } finally {
+        if (withdrawalEmail === accountEmail) withdrawalSubmit.disabled = false;
+      }
+    });
+
     balanceVisibilityButton.addEventListener('click', () => {
       balanceHidden = !balanceHidden;
       balanceVisibilityButton.setAttribute('aria-pressed', String(balanceHidden));
@@ -2593,6 +2753,8 @@
       } else if (event.detail.action === 'Filas') {
         setMenuOpen(false);
         if (!queueDialog.open) queueDialog.showModal();
+      } else if (event.detail.action === 'Saques') {
+        openWithdrawalScreen();
       }
     });
     menuDropdown.querySelectorAll('[data-menu-action]').forEach((option) => {
@@ -2729,6 +2891,8 @@
         brandBlock.hidden = true;
         menuContainer.hidden = true;
         quickActions.hidden = true;
+        withdrawalScreen.hidden = true;
+        withdrawalEmail = '';
         setMenuOpen(false);
         headerBalance.hidden = true;
         accountActions.hidden = true;
