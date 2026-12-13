@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const vm = require('node:vm');
 const { randomBytes, scryptSync } = require('node:crypto');
 const { createServer, createInitialState } = require('../server');
 
@@ -34,6 +35,64 @@ async function login(url, email) {
   assert.equal(response.status, 200);
   return response.headers.get('set-cookie').split(';', 1)[0];
 }
+
+test('Ciclos oculta vagas de recompra sem alterar a ordem ou os botões das compras iniciais', async () => {
+  const html = await fs.readFile(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+  const start = html.indexOf('    function renderAdminCycles(overview) {');
+  const end = html.indexOf('    async function loadAdminCycles()', start);
+  assert.ok(start !== -1 && end !== -1);
+  class Element {
+    constructor() { this.children = []; this.attributes = {}; this.listeners = {}; this.hidden = false; this.textContent = ''; }
+    append(...children) { this.children.push(...children); }
+    replaceChildren(fragment) { this.children = fragment.children; }
+    closest() { return this.wrapper; }
+    setAttribute(name, value) { this.attributes[name] = value; }
+    addEventListener(name, callback) { this.listeners[name] = callback; }
+  }
+  const body = new Element();
+  body.wrapper = new Element();
+  const empty = new Element();
+  const clicks = [];
+  const document = {
+    createElement: () => new Element(),
+    createDocumentFragment: () => new Element(),
+    querySelector: () => empty
+  };
+  const render = vm.runInNewContext(`(${html.slice(start, end).trim()})`, {
+    document, adminCyclesBody: body, adminCyclesSaving: false,
+    approveCyclePurchase: (...args) => clicks.push(args)
+  });
+  const entry = (email, position, entryType, purchaseId, repurchaseApproved = false) => ({
+    email, position, entryType, purchaseId, repurchaseApproved, purchasedPositions: 3,
+    purchasePositionIndex: 0, cycleApproved: false, approvedAt: position
+  });
+  const original = entry('alice@example.com', 2, 'purchase', 'initial');
+  const overview = {
+    users: [{ name: 'Alice', email: 'alice@example.com' }, { name: 'Bruno', email: 'bruno@example.com' }],
+    queueList: { 5: [entry('bruno@example.com', 1, 'reentry', 'older'),
+      original, entry('bruno@example.com', 4, 'purchase', 'bruno')], 10: [] }
+  };
+  render(overview);
+  assert.match(body.children[0].children[0].textContent, /^Bruno/);
+  const alice = body.children[1];
+  assert.equal(alice.children[1].children.length, 1);
+  assert.match(alice.children[1].children[0].children[0], /^Fila 2 .*3 posições • R\$ 15/);
+  assert.equal(alice.children[2].children.length, 1);
+  const button = alice.children[2].children[0].children[0];
+  assert.equal(button.textContent, 'Aprovar');
+  button.listeners.click();
+  assert.deepEqual(JSON.parse(JSON.stringify(clicks)), [['initial', {
+    email: 'alice@example.com', sourceType: 'purchase', sourceId: 'initial', positionIndex: 0, approvedAt: 2
+  }, 'repurchase']]);
+  original.repurchaseApproved = true;
+  overview.queueList[5].push(entry('alice@example.com', 5, 'reentry', 'new'));
+  render(overview);
+  const updated = body.children[1];
+  assert.equal(updated.children[1].children.length, 1);
+  assert.equal(updated.children[2].children.length, 1);
+  assert.equal(updated.children[2].children[0].children[0].textContent, 'Aprovado');
+  assert.equal(updated.children[2].children[0].children[0].disabled, true);
+});
 
 test('aprova cada posição individualmente, sem crédito na compra nem duplicação após reinício', async (context) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-cycle-'));

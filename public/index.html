@@ -2064,13 +2064,15 @@
           throw new Error('Os dados de aprovação da posição estão inválidos. Atualize o servidor.');
         }
         const email = String(entry.email || '').trim().toLowerCase();
-        if (!queuesByEmail.has(email)) queuesByEmail.set(email, []);
-        queuesByEmail.get(email).push({
-          amount, position: entry.position, purchasedPositions: entry.purchasedPositions,
-          purchaseId: entry.purchaseId, positionIndex: entry.purchasePositionIndex,
-          cycleApproved: entry.cycleApproved, approvedAt: entry.approvedAt,
-          entryType: entry.entryType, repurchaseApproved: entry.repurchaseApproved
-        });
+        if (entry.entryType === 'purchase') {
+          if (!queuesByEmail.has(email)) queuesByEmail.set(email, []);
+          queuesByEmail.get(email).push({
+            amount, position: entry.position, purchasedPositions: entry.purchasedPositions,
+            purchaseId: entry.purchaseId, positionIndex: entry.purchasePositionIndex,
+            cycleApproved: entry.cycleApproved, approvedAt: entry.approvedAt,
+            entryType: entry.entryType, repurchaseApproved: entry.repurchaseApproved
+          });
+        }
         const rank = { position: entry.position, approvedAt: Number(entry.approvedAt) || 0 };
         const current = queueRanks.get(email);
         if (!current || rank.position < current.position ||
