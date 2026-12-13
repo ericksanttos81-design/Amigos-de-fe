@@ -187,6 +187,29 @@ function getPositionPurchaseSummary(state) {
   return summary;
 }
 
+function getCycleReentries(state) {
+  const entries = !state || state.cycleReentries === undefined ? [] : state.cycleReentries;
+  if (!Array.isArray(entries)) throw new Error('Histórico de recompras inválido.');
+  const ids = new Set();
+  const sources = new Set();
+  for (const entry of entries) {
+    if (!entry || typeof entry.id !== 'string' || !entry.id ||
+        !['purchase', 'reentry'].includes(entry.sourceType) ||
+        typeof entry.sourceId !== 'string' || !entry.sourceId ||
+        !Number.isSafeInteger(entry.sourcePositionIndex) || entry.sourcePositionIndex < 0 ||
+        (entry.sourceType === 'reentry' && entry.sourcePositionIndex !== 0) ||
+        ![5, 10].includes(entry.unitValue) || !Number.isSafeInteger(entry.approvedAt) ||
+        entry.approvedAt < 1 || typeof entry.cycleApproved !== 'boolean') {
+      throw new Error('Registro de recompra inválido.');
+    }
+    const source = JSON.stringify([entry.sourceType, entry.sourceId, entry.sourcePositionIndex]);
+    if (ids.has(entry.id) || sources.has(source)) throw new Error('Registro de recompra duplicado.');
+    ids.add(entry.id);
+    sources.add(source);
+  }
+  return entries;
+}
+
 function buildQueues(users) {
   const approved = [];
   for (const [storedEmail, user] of Object.entries(users.users)) {
@@ -195,6 +218,10 @@ function buildQueues(users) {
     const purchases = Array.isArray(user.state && user.state.positionPurchases)
       ? user.state.positionPurchases
       : [];
+    const reentries = getCycleReentries(user.state || {});
+    const repurchased = new Set(reentries.map((entry) =>
+      JSON.stringify([entry.sourceType, entry.sourceId, entry.sourcePositionIndex])
+    ));
     for (const purchase of purchases) {
       if (purchase.status !== 'aprovado' || ![5, 10].includes(purchase.unitValue)) continue;
       if (!Number.isInteger(purchase.quantity) || purchase.quantity < 1) continue;
@@ -209,10 +236,20 @@ function buildQueues(users) {
         unitValue: purchase.unitValue,
         quantity: purchase.quantity,
         purchaseId: purchase.id,
+        entryType: 'purchase',
+        repurchased,
         cycleApprovals: purchase.cycleApprovals || [],
         balanceCredited: purchase.balanceCredited !== false,
         approvedAt: Number(purchase.approvedAt) || 0,
         order: approved.length
+      });
+    }
+    for (const entry of reentries) {
+      approved.push({
+        email, name, unitValue: entry.unitValue, quantity: 1,
+        purchaseId: entry.id, entryType: 'reentry', repurchased,
+        cycleApprovals: entry.cycleApproved ? [0] : [],
+        balanceCredited: false, approvedAt: entry.approvedAt, order: approved.length
       });
     }
   }
@@ -229,7 +266,9 @@ function buildQueues(users) {
         approvedAt: item.approvedAt,
         purchaseId: item.purchaseId,
         purchasePositionIndex: index,
-        cycleApproved: item.balanceCredited || item.cycleApprovals.includes(index)
+        entryType: item.entryType,
+        cycleApproved: item.balanceCredited || item.cycleApprovals.includes(index),
+        repurchaseApproved: item.repurchased.has(JSON.stringify([item.entryType, item.purchaseId, index]))
       });
     }
   }
@@ -820,6 +859,27 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
+  async function approveCycleRepurchase(email, sourceType, sourceId, sourcePositionIndex, sourceApprovedAt, entry) {
+    return request('rpc/amigos_aprovar_recompra_ciclo', 'POST', '', {
+      p_email: email,
+      p_source_type: sourceType,
+      p_source_id: sourceId,
+      p_source_position_index: sourcePositionIndex,
+      p_source_approved_at: sourceApprovedAt,
+      p_entry_id: entry.id,
+      p_approved_at: entry.approvedAt
+    });
+  }
+
+  async function approveCycleReentry(email, entryId, approvedAt, previousBalance) {
+    return request('rpc/amigos_aprovar_vaga_recompra', 'POST', '', {
+      p_email: email,
+      p_entry_id: entryId,
+      p_approved_at: approvedAt,
+      p_previous_balance: previousBalance
+    });
+  }
+
   async function registerWithdrawal(email, previousBalance, pixKey, withdrawal) {
     return request('rpc/amigos_solicitar_saque_simulado', 'POST', '', {
       p_email: email,
@@ -829,7 +889,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
-  return { load, save, loadPaymentPlans, savePaymentPlans, loadCash, saveCash, approvePurchase, approveCyclePosition, registerWithdrawal };
+  return { load, save, loadPaymentPlans, savePaymentPlans, loadCash, saveCash, approvePurchase, approveCyclePosition, approveCycleRepurchase, approveCycleReentry, registerWithdrawal };
 }
 
 function createRecoveryEmailSender(env = process.env) {
@@ -1520,6 +1580,9 @@ function createServer(options = {}) {
                     latestApproval = Math.max(latestApproval, Number(purchase.approvedAt) || 0);
                   }
                 }
+                for (const entry of getCycleReentries(user.state || {})) {
+                  latestApproval = Math.max(latestApproval, entry.approvedAt);
+                }
               }
               found.balanceCredited = false;
               found.approvedAt = Math.max(Date.now(), latestApproval + 1);
@@ -1682,6 +1745,158 @@ function createServer(options = {}) {
             else purchase.cycleApprovals = previousApprovals;
             console.error('Falha ao aprovar posição do ciclo no armazenamento local:', error);
             throw new HttpError(503, 'Não foi possível aprovar a posição do ciclo. Tente novamente.', 'CYCLE_APPROVAL_STORAGE_FAILED');
+          }
+          return { balance: state.balance, duplicate: false };
+        });
+        sendJson(response, 200, result);
+        return;
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/admin/cycle-repurchases/approve') {
+        if (!email || !users.users[email]) {
+          throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
+        }
+        if (!isAuthorizedAdministrator(users.users[email], email)) {
+          throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
+        }
+        const body = await readBody(request);
+        const ownerEmail = normalizeEmailAddress(body.email);
+        if (!ownerEmail || !['purchase', 'reentry'].includes(body.sourceType) ||
+            typeof body.sourceId !== 'string' || !body.sourceId ||
+            !Number.isSafeInteger(body.positionIndex) || body.positionIndex < 0 ||
+            !Number.isSafeInteger(body.approvedAt) || body.approvedAt < 0) {
+          throw new HttpError(400, 'Identificação da posição inválida.', 'INVALID_CYCLE_POSITION');
+        }
+        const result = await withStoreWrite(async () => {
+          const owner = users.users[ownerEmail];
+          const state = owner && owner.state;
+          if (!state) throw new HttpError(404, 'Usuário não encontrado.', 'CYCLE_USER_NOT_FOUND');
+          const reentries = getCycleReentries(state);
+          const source = body.sourceType === 'purchase'
+            ? (Array.isArray(state.positionPurchases) && state.positionPurchases.find((item) => item.id === body.sourceId))
+            : reentries.find((item) => item.id === body.sourceId);
+          const quantity = body.sourceType === 'purchase' ? source && source.quantity : 1;
+          if (!source || (body.sourceType === 'purchase' && source.status !== 'aprovado') ||
+              (Number(source.approvedAt) || 0) !== body.approvedAt ||
+              ![5, 10].includes(source.unitValue) || !Number.isSafeInteger(quantity) ||
+              body.positionIndex >= quantity) {
+            throw new HttpError(409, 'A posição da fila foi alterada. Atualize o painel.', 'CYCLE_POSITION_CHANGED');
+          }
+          const existing = reentries.find((item) => item.sourceType === body.sourceType &&
+            item.sourceId === body.sourceId && item.sourcePositionIndex === body.positionIndex);
+          if (existing) return { entry: existing, duplicate: true };
+          const queues = buildQueues(users);
+          const latest = [5, 10].reduce((maximum, amount) =>
+            queues[amount].reduce((value, item) => Math.max(value, item.approvedAt), maximum), 0);
+          if (!Number.isSafeInteger(latest + 1)) throw new Error('Ordem da fila inválida.');
+          const entry = {
+            id: randomUUID(), sourceType: body.sourceType, sourceId: body.sourceId,
+            sourcePositionIndex: body.positionIndex, unitValue: source.unitValue,
+            approvedAt: Math.max(Date.now(), latest + 1), cycleApproved: false
+          };
+          if (supabaseStore) {
+            let saved;
+            try {
+              saved = await supabaseStore.approveCycleRepurchase(ownerEmail, body.sourceType, body.sourceId, body.positionIndex, body.approvedAt, entry);
+            } catch (error) {
+              console.error('Falha ao aprovar recompra no Supabase:', error);
+              throw new HttpError(503, 'Não foi possível aprovar a recompra. Verifique o armazenamento e tente novamente.', 'CYCLE_REPURCHASE_STORAGE_FAILED');
+            }
+            if (!saved || typeof saved.duplicate !== 'boolean') throw new Error('Resposta inválida do armazenamento de recompras.');
+            const persisted = getCycleReentries({ cycleReentries: saved.reentries });
+            const actual = persisted.find((item) => item.sourceType === body.sourceType &&
+              item.sourceId === body.sourceId && item.sourcePositionIndex === body.positionIndex);
+            if (!actual || actual.unitValue !== source.unitValue || !saved.entry || saved.entry.id !== actual.id) {
+              throw new Error('Resposta inválida do armazenamento de recompras.');
+            }
+            state.cycleReentries = persisted;
+            try {
+              await saveUsers(users, usersFilePath);
+            } catch (error) {
+              console.error('A recompra foi salva no Supabase, mas a cópia local não pôde ser atualizada:', error);
+            }
+            return { entry: actual, duplicate: saved.duplicate };
+          }
+          const previous = state.cycleReentries;
+          state.cycleReentries = [...reentries, entry];
+          try {
+            await writeUsers(users);
+          } catch (error) {
+            if (previous === undefined) delete state.cycleReentries;
+            else state.cycleReentries = previous;
+            console.error('Falha ao aprovar recompra no armazenamento local:', error);
+            throw new HttpError(503, 'Não foi possível aprovar a recompra. Tente novamente.', 'CYCLE_REPURCHASE_STORAGE_FAILED');
+          }
+          return { entry, duplicate: false };
+        });
+        sendJson(response, 200, result);
+        return;
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/admin/cycle-reentries/approve') {
+        if (!email || !users.users[email]) {
+          throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
+        }
+        if (!isAuthorizedAdministrator(users.users[email], email)) {
+          throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
+        }
+        const body = await readBody(request);
+        const ownerEmail = normalizeEmailAddress(body.email);
+        if (!ownerEmail || typeof body.entryId !== 'string' || !body.entryId ||
+            !Number.isSafeInteger(body.approvedAt) || body.approvedAt < 1) {
+          throw new HttpError(400, 'Identificação da posição inválida.', 'INVALID_CYCLE_POSITION');
+        }
+        const result = await withStoreWrite(async () => {
+          const owner = users.users[ownerEmail];
+          const state = owner && owner.state;
+          if (!state) throw new HttpError(404, 'Usuário não encontrado.', 'CYCLE_USER_NOT_FOUND');
+          const reentries = getCycleReentries(state);
+          const entry = reentries.find((item) => item.id === body.entryId);
+          if (!entry || entry.approvedAt !== body.approvedAt) {
+            throw new HttpError(409, 'A posição da fila foi alterada. Atualize o painel.', 'CYCLE_POSITION_CHANGED');
+          }
+          if (entry.cycleApproved) return { balance: state.balance, duplicate: true };
+          const balanceCents = balanceInCents(state.balance);
+          const newCents = balanceCents + entry.unitValue * 100;
+          if (!Number.isSafeInteger(newCents)) throw new HttpError(400, 'Saldo resultante inválido.', 'INVALID_CYCLE_BALANCE');
+          if (supabaseStore) {
+            let saved;
+            try {
+              saved = await supabaseStore.approveCycleReentry(ownerEmail, entry.id, entry.approvedAt, state.balance);
+            } catch (error) {
+              console.error('Falha ao aprovar vaga de recompra no Supabase:', error);
+              throw new HttpError(503, 'Não foi possível aprovar a posição. Verifique o armazenamento e tente novamente.', 'CYCLE_APPROVAL_STORAGE_FAILED');
+            }
+            if (!saved || typeof saved.duplicate !== 'boolean' || typeof saved.balance !== 'number') {
+              throw new Error('Resposta inválida do armazenamento de ciclos.');
+            }
+            const persisted = getCycleReentries({ cycleReentries: saved.reentries });
+            const actual = persisted.find((item) => item.id === entry.id);
+            if (!actual || !actual.cycleApproved || actual.unitValue !== entry.unitValue ||
+                (!saved.duplicate && saved.balance !== newCents / 100)) {
+              throw new Error('Resposta inválida do armazenamento de ciclos.');
+            }
+            balanceInCents(saved.balance);
+            state.balance = saved.balance;
+            state.cycleReentries = persisted;
+            try {
+              await saveUsers(users, usersFilePath);
+            } catch (error) {
+              console.error('A posição foi aprovada no Supabase, mas a cópia local não pôde ser atualizada:', error);
+            }
+            return { balance: saved.balance, duplicate: saved.duplicate };
+          }
+          const previousBalance = state.balance;
+          const previous = state.cycleReentries;
+          state.balance = newCents / 100;
+          state.cycleReentries = reentries.map((item) => item.id === entry.id ? { ...item, cycleApproved: true } : item);
+          try {
+            await writeUsers(users);
+          } catch (error) {
+            state.balance = previousBalance;
+            state.cycleReentries = previous;
+            console.error('Falha ao aprovar vaga de recompra no armazenamento local:', error);
+            throw new HttpError(503, 'Não foi possível aprovar a posição. Tente novamente.', 'CYCLE_APPROVAL_STORAGE_FAILED');
           }
           return { balance: state.balance, duplicate: false };
         });

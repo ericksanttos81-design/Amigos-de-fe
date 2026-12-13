@@ -553,6 +553,7 @@
     .admin-cycles .admin-table-wrap { scroll-behavior: smooth; -webkit-overflow-scrolling: touch; }
     .admin-cycles .admin-table { min-width: 860px; }
     .admin-cycles .cycle-item + .cycle-item { margin-top: 8px; }
+    .admin-cycles .cycle-queue-item { white-space: nowrap; }
     .admin-cycles .cycle-approved { padding: 6px 10px; background: #e4f6e9; color: #176b3a; font-size: 12px; font-weight: 700; opacity: 1; }
     .admin-cycles .cycle-note { color: var(--muted); font-size: .82rem; }
 
@@ -880,7 +881,7 @@
         </div>
         <section id="admin-cycles" class="admin-cycles" aria-labelledby="admin-cycles-title" hidden>
           <h3 id="admin-cycles-title" class="admin-subtitle">Ciclos</h3>
-          <p class="admin-section-description">A fila atual e as compras são exibidas conforme os registros existentes. O sistema ainda não identifica a etapa da fila nem vincula recompras ou novas filas a um ciclo.</p>
+          <p class="admin-section-description">A fila e as recompras são exibidas conforme os registros existentes. Cada vaga de recompra inicia uma nova posição na fila.</p>
           <p id="admin-cycles-message" class="admin-message" role="status" aria-live="polite"></p>
           <div class="admin-table-wrap">
             <table class="admin-table">
@@ -2057,7 +2058,8 @@
         if (!Number.isInteger(entry.purchasedPositions) || entry.purchasedPositions < 1) {
           throw new Error('A quantidade de posições da fila está inválida.');
         }
-        if (typeof entry.cycleApproved !== 'boolean' || typeof entry.purchaseId !== 'string' || !entry.purchaseId ||
+        if (typeof entry.cycleApproved !== 'boolean' || typeof entry.repurchaseApproved !== 'boolean' ||
+            !['purchase', 'reentry'].includes(entry.entryType) || typeof entry.purchaseId !== 'string' || !entry.purchaseId ||
             !Number.isSafeInteger(entry.purchasePositionIndex) || !Number.isSafeInteger(entry.approvedAt)) {
           throw new Error('Os dados de aprovação da posição estão inválidos. Atualize o servidor.');
         }
@@ -2066,7 +2068,8 @@
         queuesByEmail.get(email).push({
           amount, position: entry.position, purchasedPositions: entry.purchasedPositions,
           purchaseId: entry.purchaseId, positionIndex: entry.purchasePositionIndex,
-          cycleApproved: entry.cycleApproved, approvedAt: entry.approvedAt
+          cycleApproved: entry.cycleApproved, approvedAt: entry.approvedAt,
+          entryType: entry.entryType, repurchaseApproved: entry.repurchaseApproved
         });
         const rank = { position: entry.position, approvedAt: Number(entry.approvedAt) || 0 };
         const current = queueRanks.get(email);
@@ -2100,9 +2103,9 @@
         if (!entries.length) {
           queueCell.append('Sem posição na fila');
         } else {
-          entries.forEach(({ amount, position, purchasedPositions, purchaseId, positionIndex, cycleApproved, approvedAt }) => {
+          entries.forEach(({ amount, position, purchasedPositions, purchaseId, positionIndex, cycleApproved, approvedAt, entryType }) => {
             const item = document.createElement('div');
-            item.className = 'cycle-item';
+            item.className = 'cycle-item cycle-queue-item';
             item.append(`Fila ${position} (R$ ${amount}) — ${purchasedPositions} ${purchasedPositions === 1 ? 'posição' : 'posições'} • R$ ${amount * purchasedPositions} `);
             const approved = document.createElement('button');
             approved.type = 'button';
@@ -2110,15 +2113,36 @@
             approved.textContent = cycleApproved ? 'Aprovado' : 'Aprovar';
             approved.disabled = cycleApproved || adminCyclesSaving;
             if (!cycleApproved) {
-              approved.addEventListener('click', () => approveCyclePurchase(purchaseId, {
-                email: user.email, purchaseId, positionIndex, approvedAt
-              }));
+              approved.addEventListener('click', () => {
+                if (entryType === 'reentry') {
+                  approveCyclePurchase(purchaseId, { email: user.email, entryId: purchaseId, approvedAt }, 'reentry');
+                } else {
+                  approveCyclePurchase(purchaseId, { email: user.email, purchaseId, positionIndex, approvedAt });
+                }
+              });
             }
             item.append(approved);
             queueCell.append(item);
           });
         }
-        addCell();
+        const repurchaseCell = addCell();
+        entries.forEach(({ amount, position, purchaseId, positionIndex, approvedAt, entryType, repurchaseApproved }) => {
+          const item = document.createElement('div');
+          item.className = 'cycle-item cycle-queue-item';
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = repurchaseApproved ? 'cycle-approved' : 'adm-btn-aprovar';
+          button.textContent = repurchaseApproved ? 'Aprovado' : 'Aprovar';
+          button.disabled = repurchaseApproved || adminCyclesSaving;
+          button.setAttribute('aria-label', `${button.textContent} recompra da fila ${position} de R$ ${amount}`);
+          if (!repurchaseApproved) {
+            button.addEventListener('click', () => approveCyclePurchase(purchaseId, {
+              email: user.email, sourceType: entryType, sourceId: purchaseId, positionIndex, approvedAt
+            }, 'repurchase'));
+          }
+          item.append(button);
+          repurchaseCell.append(item);
+        });
         addCell();
         const pendingCell = addCell();
         const pending = (Array.isArray(user.purchases) ? user.purchases : [])
@@ -2164,14 +2188,17 @@
       }
     }
 
-    async function approveCyclePurchase(purchaseId, cyclePosition = null) {
+    async function approveCyclePurchase(purchaseId, cyclePosition = null, action = 'purchase') {
       if (adminCyclesSaving) return;
       adminCyclesSaving = true;
       adminCyclesVersion += 1;
       adminCyclesBody.querySelectorAll('button').forEach((button) => { button.disabled = true; });
       adminCyclesMessage.textContent = 'Salvando aprovação...';
       try {
-        await request(cyclePosition ? '/api/admin/cycle-positions/approve' : `/api/admin/purchases/${encodeURIComponent(purchaseId)}/status`, {
+        const url = action === 'repurchase' ? '/api/admin/cycle-repurchases/approve'
+          : action === 'reentry' ? '/api/admin/cycle-reentries/approve'
+            : cyclePosition ? '/api/admin/cycle-positions/approve' : `/api/admin/purchases/${encodeURIComponent(purchaseId)}/status`;
+        await request(url, {
           method: 'POST',
           body: JSON.stringify(cyclePosition || { status: 'aprovado' })
         });
