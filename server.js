@@ -1560,7 +1560,16 @@ function createServer(options = {}) {
               else users.cashPurchaseEntries = previousCashEntries;
               if (!cashEntry) throw error;
               console.error('Falha ao registrar aprovação e entrada no caixa:', error);
-              throw new HttpError(503, 'Não foi possível aprovar a compra e registrar a entrada no caixa. Verifique o armazenamento e tente novamente.', 'PURCHASE_CASH_STORAGE_FAILED');
+              let detail = error.message;
+              if (error.responseBody) {
+                try {
+                  const supabaseError = JSON.parse(error.responseBody);
+                  detail += ` ${[supabaseError.code, supabaseError.message, supabaseError.details, supabaseError.hint].filter(Boolean).join(' | ')}`;
+                } catch {
+                  detail += ` ${error.responseBody}`;
+                }
+              }
+              throw new HttpError(503, `Não foi possível aprovar a compra e registrar a entrada no caixa. Detalhes: ${detail}`, 'PURCHASE_CASH_STORAGE_FAILED');
             }
           }
         });

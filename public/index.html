@@ -2030,6 +2030,7 @@
         adminMessage.dataset.status = 'success';
         adminMessage.textContent = `Compra ${status === 'aprovado' ? 'aprovada' : 'rejeitada'} com sucesso. Saldo do cliente: R$ ${result.userBalance ?? '—'}.`;
       } catch (error) {
+        console.error('Falha ao atualizar status da compra:', error);
         botoes.forEach((botao) => { botao.disabled = false; });
         mostrar(`Erro: ${error.message}`, '#dc2626');
         adminMessage.dataset.status = 'error';
@@ -2152,6 +2153,7 @@
           await loadAdminCycles();
         }
       } catch (error) {
+        console.error('Falha ao aprovar compra em Ciclos:', error);
         adminCyclesMessage.textContent = `Não foi possível aprovar a compra: ${error.message}`;
         adminCyclesBody.querySelectorAll('.adm-btn-aprovar').forEach((button) => { button.disabled = Boolean(button.title); });
       } finally {

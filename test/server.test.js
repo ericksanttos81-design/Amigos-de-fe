@@ -712,6 +712,7 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
   const supabaseSettingsRows = new Map();
   const cashRows = [];
   let cashUnavailable = false;
+  let approvalFunctionMissing = false;
   const legacySalt = randomBytes(16);
   const legacyHash = scryptSync('senha-legada-segura', legacySalt, 64);
   const localUsersFile = path.join(directory, 'first-users.json');
@@ -741,6 +742,12 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
         .reduce((sum, row) => sum + row.amount_cents, 0))), { status: 200 });
     }
     if (table === 'amigos_aprovar_compra_sem_credito') {
+      if (approvalFunctionMissing) return new Response(JSON.stringify({
+        code: 'PGRST202',
+        message: 'Função de aprovação não encontrada',
+        details: 'Assinatura não encontrada no schema',
+        hint: 'Atualize o schema'
+      }), { status: 404 });
       if (cashUnavailable) return new Response('Tabela indisponível', { status: 503 });
       const body = JSON.parse(options.body);
       const stored = supabaseRows.get(body.p_email);
@@ -847,6 +854,13 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
     headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
     body: JSON.stringify({ status: 'aprovado' })
   });
+  approvalFunctionMissing = true;
+  const missingFunction = await approve();
+  assert.equal(missingFunction.status, 503);
+  const missingFunctionError = await missingFunction.json();
+  assert.match(missingFunctionError.error, /PGRST202.*Função de aprovação não encontrada.*Assinatura não encontrada no schema.*Atualize o schema/);
+  assert.equal(supabaseRows.get('legacy-pix@example.com').user_data.state.positionPurchases[0].status, 'pendente');
+  approvalFunctionMissing = false;
   cashUnavailable = true;
   assert.equal((await approve()).status, 503);
   assert.equal(supabaseRows.get('legacy-pix@example.com').user_data.state.positionPurchases[0].status, 'pendente');
