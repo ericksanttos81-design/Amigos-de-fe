@@ -200,6 +200,7 @@ function getCycleReentries(state) {
         (entry.sourceType === 'reentry' && entry.sourcePositionIndex !== 0) ||
         ![5, 10].includes(entry.unitValue) || !Number.isSafeInteger(entry.approvedAt) ||
         entry.approvedAt < 1 || typeof entry.cycleApproved !== 'boolean' ||
+        (entry.stage3Approved !== undefined && typeof entry.stage3Approved !== 'boolean') ||
         (entry.quantity !== undefined && (!Number.isSafeInteger(entry.quantity) || entry.quantity < 1))) {
       throw new Error('Registro de recompra inválido.');
     }
@@ -257,6 +258,8 @@ function buildQueues(users, cycleQueueList = null) {
         email, name, unitValue: entry.unitValue, quantity: entry.quantity === undefined ? 1 : entry.quantity,
         purchaseId: entry.id, entryType: 'reentry', repurchased,
         cycleApprovals: entry.cycleApproved ? [0] : [],
+        sourceType: entry.sourceType, sourceId: entry.sourceId,
+        sourcePositionIndex: entry.sourcePositionIndex, stage3Approved: entry.stage3Approved === true,
         balanceCredited: false, approvedAt: entry.approvedAt, order: approved.length
       });
     }
@@ -267,7 +270,7 @@ function buildQueues(users, cycleQueueList = null) {
     const queueSlots = item.entryType === 'reentry' ? 1 : item.quantity;
     for (let index = 0; index < queueSlots; index += 1) {
       const list = queues[item.unitValue];
-      const departed = item.entryType === 'purchase' && item.cycleDepartures.includes(index);
+      const departed = item.entryType === 'purchase' ? item.cycleDepartures.includes(index) : item.stage3Approved;
       const entry = {
         position: departed ? null : list.length + 1,
         name: item.name,
@@ -280,6 +283,12 @@ function buildQueues(users, cycleQueueList = null) {
         cycleApproved: item.balanceCredited || item.cycleApprovals.includes(index),
         repurchaseApproved: item.repurchased.has(JSON.stringify([item.entryType, item.purchaseId, index]))
       };
+      if (item.entryType === 'reentry') {
+        entry.sourceType = item.sourceType;
+        entry.sourceId = item.sourceId;
+        entry.sourcePositionIndex = item.sourcePositionIndex;
+        entry.stage3Approved = item.stage3Approved;
+      }
       if (!departed) list.push(entry);
       if (cycleQueueList) cycleQueueList[item.unitValue].push(entry);
     }
@@ -892,6 +901,16 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
+  async function approveCycleStage3(email, entryId, approvedAt, previousBalance, credit) {
+    return request('rpc/amigos_aprovar_etapa3_ciclo', 'POST', '', {
+      p_email: email,
+      p_entry_id: entryId,
+      p_approved_at: approvedAt,
+      p_previous_balance: previousBalance,
+      p_expected_credit: credit
+    });
+  }
+
   async function registerWithdrawal(email, previousBalance, pixKey, withdrawal) {
     return request('rpc/amigos_solicitar_saque_simulado', 'POST', '', {
       p_email: email,
@@ -901,7 +920,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
-  return { load, save, loadPaymentPlans, savePaymentPlans, loadCash, saveCash, approvePurchase, approveCyclePosition, approveCycleRepurchase, approveCycleReentry, registerWithdrawal };
+  return { load, save, loadPaymentPlans, savePaymentPlans, loadCash, saveCash, approvePurchase, approveCyclePosition, approveCycleRepurchase, approveCycleReentry, approveCycleStage3, registerWithdrawal };
 }
 
 function createRecoveryEmailSender(env = process.env) {
@@ -1033,6 +1052,7 @@ function createServer(options = {}) {
     ? configuredAdminBootstrapPassword
     : '';
   const authenticatedSessions = new Map();
+  const queueEventClients = new Set();
   const registeringCpfs = new Set();
   const recoveryRequests = new Map();
   let adminRegistrationInProgress = false;
@@ -1935,6 +1955,120 @@ function createServer(options = {}) {
           return { balance: state.balance, duplicate: false };
         });
         sendJson(response, 200, result);
+        return;
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/admin/cycle-stage3/approve') {
+        if (!email || !users.users[email]) {
+          throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
+        }
+        if (!isAuthorizedAdministrator(users.users[email], email)) {
+          throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
+        }
+        const body = await readBody(request);
+        const ownerEmail = normalizeEmailAddress(body.email);
+        if (!ownerEmail || typeof body.entryId !== 'string' || !body.entryId ||
+            !Number.isSafeInteger(body.approvedAt) || body.approvedAt < 1) {
+          throw new HttpError(400, 'Identificação da posição inválida.', 'INVALID_CYCLE_POSITION');
+        }
+        const result = await withStoreWrite(async () => {
+          const owner = users.users[ownerEmail];
+          const state = owner && owner.state;
+          if (!state) throw new HttpError(404, 'Usuário não encontrado.', 'CYCLE_USER_NOT_FOUND');
+          const reentries = getCycleReentries(state);
+          const entry = reentries.find((item) => item.id === body.entryId);
+          if (!entry || entry.approvedAt !== body.approvedAt) {
+            throw new HttpError(409, 'A posição da fila foi alterada. Atualize o painel.', 'CYCLE_POSITION_CHANGED');
+          }
+          if (entry.stage3Approved) return { balance: state.balance, duplicate: true };
+          const source = entry.sourceType === 'purchase'
+            ? (Array.isArray(state.positionPurchases) && state.positionPurchases.find((item) => item.id === entry.sourceId))
+            : reentries.find((item) => item.id === entry.sourceId);
+          const quantity = source && (entry.sourceType === 'reentry' && source.quantity === undefined ? 1 : source.quantity);
+          const sourceSlots = entry.sourceType === 'purchase' ? quantity : 1;
+          if (!source || (entry.sourceType === 'purchase' && source.status !== 'aprovado') ||
+              source.unitValue !== entry.unitValue || !Number.isSafeInteger(quantity) || quantity < 1 ||
+              entry.sourcePositionIndex >= sourceSlots) {
+            throw new HttpError(409, 'A posição de origem da recompra está inválida.', 'CYCLE_POSITION_CHANGED');
+          }
+          const balanceCents = balanceInCents(state.balance);
+          const creditCents = entry.unitValue * quantity * 2 * 100;
+          const newCents = balanceCents + creditCents;
+          if (!Number.isSafeInteger(creditCents) || !Number.isSafeInteger(newCents)) {
+            throw new HttpError(400, 'Saldo resultante inválido.', 'INVALID_CYCLE_BALANCE');
+          }
+          if (supabaseStore) {
+            let saved;
+            try {
+              saved = await supabaseStore.approveCycleStage3(ownerEmail, entry.id, entry.approvedAt, state.balance, creditCents / 100);
+            } catch (error) {
+              console.error('Falha ao aprovar etapa 3 no Supabase:', error);
+              throw new HttpError(503, 'Não foi possível aprovar a etapa 3. Verifique o armazenamento e tente novamente.', 'CYCLE_STAGE3_STORAGE_FAILED');
+            }
+            if (!saved || typeof saved.duplicate !== 'boolean' || typeof saved.balance !== 'number') {
+              throw new Error('Resposta inválida do armazenamento da etapa 3.');
+            }
+            const persisted = getCycleReentries({ cycleReentries: saved.reentries });
+            const actual = persisted.find((item) => item.id === entry.id);
+            if (!actual || actual.stage3Approved !== true || actual.unitValue !== entry.unitValue ||
+                actual.quantity !== entry.quantity || actual.approvedAt !== entry.approvedAt ||
+                actual.sourceType !== entry.sourceType || actual.sourceId !== entry.sourceId ||
+                actual.sourcePositionIndex !== entry.sourcePositionIndex ||
+                (!saved.duplicate && saved.balance !== newCents / 100)) {
+              throw new Error('Resposta inválida do armazenamento da etapa 3.');
+            }
+            balanceInCents(saved.balance);
+            state.balance = saved.balance;
+            state.cycleReentries = persisted;
+            try {
+              await saveUsers(users, usersFilePath);
+            } catch (error) {
+              console.error('A etapa 3 foi salva no Supabase, mas a cópia local não pôde ser atualizada:', error);
+            }
+            return { balance: saved.balance, duplicate: saved.duplicate };
+          }
+          const previousBalance = state.balance;
+          const previous = state.cycleReentries;
+          state.balance = newCents / 100;
+          state.cycleReentries = reentries.map((item) => item.id === entry.id ? { ...item, stage3Approved: true } : item);
+          try {
+            await writeUsers(users);
+          } catch (error) {
+            state.balance = previousBalance;
+            state.cycleReentries = previous;
+            console.error('Falha ao aprovar etapa 3 no armazenamento local:', error);
+            throw new HttpError(503, 'Não foi possível aprovar a etapa 3. Tente novamente.', 'CYCLE_STAGE3_STORAGE_FAILED');
+          }
+          return { balance: state.balance, duplicate: false };
+        });
+        for (const client of queueEventClients) {
+          if (!readSession(client.request, authenticatedSessions)) {
+            client.response.end();
+            continue;
+          }
+          client.response.write('data: fila-atualizada\n\n');
+        }
+        sendJson(response, 200, result);
+        return;
+      }
+
+      if (request.method === 'GET' && url.pathname === '/api/queues/events') {
+        if (!email || !users.users[email]) {
+          throw new HttpError(401, 'Entre na sua conta para continuar.', 'AUTHENTICATION_REQUIRED');
+        }
+        response.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          'X-Accel-Buffering': 'no'
+        });
+        const client = { request, response };
+        queueEventClients.add(client);
+        response.on('close', () => queueEventClients.delete(client));
+        response.on('error', (error) => {
+          queueEventClients.delete(client);
+          console.error('Falha ao atualizar a fila em tempo real:', error);
+        });
+        response.write(': conectado\n\n');
         return;
       }
 

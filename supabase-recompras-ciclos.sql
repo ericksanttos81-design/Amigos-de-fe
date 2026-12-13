@@ -133,6 +133,79 @@ begin
 end;
 $$;
 
+create or replace function public.amigos_aprovar_etapa3_ciclo(
+  p_email text,
+  p_entry_id text,
+  p_approved_at bigint,
+  p_previous_balance numeric,
+  p_expected_credit numeric
+)
+returns jsonb
+language plpgsql
+security invoker
+set search_path = ''
+as $$
+declare
+  current_data jsonb;
+  entries jsonb;
+  entry jsonb;
+  source jsonb;
+  entry_index bigint;
+  current_balance numeric;
+  unit_value integer;
+  quantity integer;
+  source_slots integer;
+begin
+  select user_data into current_data from public.amigos_usuarios where email = p_email for update;
+  if current_data is null then raise exception 'Usuário não encontrado'; end if;
+  entries := coalesce(current_data->'state'->'cycleReentries', '[]'::jsonb);
+  if jsonb_typeof(entries) <> 'array' then raise exception 'Histórico de recompras inválido'; end if;
+  select item, ordinality - 1 into entry, entry_index
+  from jsonb_array_elements(entries) with ordinality as records(item, ordinality)
+  where item->>'id' = p_entry_id;
+  if entry is null or (entry->>'approvedAt')::bigint is distinct from p_approved_at
+    or (entry ? 'stage3Approved' and jsonb_typeof(entry->'stage3Approved') is distinct from 'boolean') then
+    raise exception 'Posição da fila alterada ou inválida';
+  end if;
+  current_balance := (current_data->'state'->>'balance')::numeric;
+  if current_balance is null or current_balance < 0 or current_balance * 100 <> trunc(current_balance * 100) then
+    raise exception 'Saldo inválido';
+  end if;
+  if entry->'stage3Approved' = 'true'::jsonb then
+    return jsonb_build_object('balance', current_balance, 'reentries', entries, 'duplicate', true);
+  end if;
+  if entry->>'sourceType' = 'purchase' then
+    select item into source from jsonb_array_elements(current_data->'state'->'positionPurchases') as item
+    where item->>'id' = entry->>'sourceId' and item->>'status' = 'aprovado';
+    quantity := (source->>'quantity')::integer;
+    source_slots := quantity;
+  elsif entry->>'sourceType' = 'reentry' then
+    select item into source from jsonb_array_elements(entries) as item where item->>'id' = entry->>'sourceId';
+    quantity := case when source ? 'quantity' then (source->>'quantity')::integer else 1 end;
+    source_slots := 1;
+  else
+    raise exception 'Tipo da posição de origem inválido';
+  end if;
+  unit_value := (source->>'unitValue')::integer;
+  if source is null or unit_value is null or unit_value not in (5, 10)
+    or (entry->>'unitValue')::integer is distinct from unit_value or quantity is null or quantity < 1
+    or (entry->>'sourcePositionIndex')::integer is null or (entry->>'sourcePositionIndex')::integer < 0
+    or (entry->>'sourcePositionIndex')::integer >= source_slots
+    or p_expected_credit is distinct from unit_value::numeric * quantity * 2 then
+    raise exception 'Posição de origem ou valor da etapa 3 inválido';
+  end if;
+  if current_balance is distinct from p_previous_balance then
+    raise exception 'Saldo da conta foi alterado; atualize o armazenamento da aplicação';
+  end if;
+  current_balance := current_balance + unit_value::numeric * quantity * 2;
+  entries := jsonb_set(entries, array[entry_index::text, 'stage3Approved'], 'true'::jsonb, true);
+  current_data := jsonb_set(current_data, '{state,balance}', to_jsonb(current_balance));
+  current_data := jsonb_set(current_data, '{state,cycleReentries}', entries, true);
+  update public.amigos_usuarios set user_data = current_data where email = p_email;
+  return jsonb_build_object('balance', current_balance, 'reentries', entries, 'duplicate', false);
+end;
+$$;
+
 create or replace function public.amigos_preservar_recompras_ciclo()
 returns trigger
 language plpgsql
@@ -151,9 +224,11 @@ begin
   for previous_entry in select item from jsonb_array_elements(previous_entries) as item loop
     select item into next_entry from jsonb_array_elements(next_entries) as item
     where item->>'id' = previous_entry->>'id';
-    if next_entry is null or (next_entry - 'cycleApproved') is distinct from (previous_entry - 'cycleApproved')
+    if next_entry is null or (next_entry - 'cycleApproved' - 'stage3Approved') is distinct from (previous_entry - 'cycleApproved' - 'stage3Approved')
       or (previous_entry->'cycleApproved' = 'true'::jsonb and next_entry->'cycleApproved' is distinct from 'true'::jsonb)
-      or jsonb_typeof(next_entry->'cycleApproved') is distinct from 'boolean' then
+      or jsonb_typeof(next_entry->'cycleApproved') is distinct from 'boolean'
+      or (next_entry ? 'stage3Approved' and jsonb_typeof(next_entry->'stage3Approved') is distinct from 'boolean')
+      or (previous_entry->'stage3Approved' = 'true'::jsonb and next_entry->'stage3Approved' is distinct from 'true'::jsonb) then
       raise exception 'Não é permitido sobrescrever recompras de ciclos';
     end if;
   end loop;
@@ -183,6 +258,10 @@ grant execute on function public.amigos_aprovar_recompra_ciclo_quantidade(text, 
 revoke all on function public.amigos_aprovar_vaga_recompra_total(text, text, bigint, numeric)
   from public, anon, authenticated;
 grant execute on function public.amigos_aprovar_vaga_recompra_total(text, text, bigint, numeric)
+  to service_role;
+revoke all on function public.amigos_aprovar_etapa3_ciclo(text, text, bigint, numeric, numeric)
+  from public, anon, authenticated;
+grant execute on function public.amigos_aprovar_etapa3_ciclo(text, text, bigint, numeric, numeric)
   to service_role;
 revoke all on function public.amigos_preservar_recompras_ciclo()
   from public, anon, authenticated;

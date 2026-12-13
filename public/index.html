@@ -554,6 +554,7 @@
     .admin-cycles .admin-table { min-width: 860px; }
     .admin-cycles .cycle-item + .cycle-item { margin-top: 8px; }
     .admin-cycles .cycle-queue-item { white-space: nowrap; }
+    .admin-cycles .cycle-stage3-item { min-height: 44px; }
     .admin-cycles .cycle-approved { padding: 6px 10px; background: #e4f6e9; color: #176b3a; font-size: 12px; font-weight: 700; opacity: 1; }
     .admin-cycles .cycle-note { color: var(--muted); font-size: .82rem; }
 
@@ -1244,6 +1245,7 @@
     const queueOptionButtons = [...queueDialog.querySelectorAll('[data-queue-value]')];
     let queueRequestVersion = 0;
     let queueRequestInProgress = false;
+    let queueEvents = null;
     let onlyMyQueueEntries = false;
     let loadedQueue = null;
     const positionQuantityScreen = document.querySelector('#position-quantity-screen');
@@ -2063,6 +2065,12 @@
             !Number.isSafeInteger(entry.purchasePositionIndex) || !Number.isSafeInteger(entry.approvedAt)) {
           throw new Error('Os dados de aprovação da posição estão inválidos. Atualize o servidor.');
         }
+        if (entry.entryType === 'reentry' &&
+            (!['purchase', 'reentry'].includes(entry.sourceType) || typeof entry.sourceId !== 'string' || !entry.sourceId ||
+             !Number.isSafeInteger(entry.sourcePositionIndex) || entry.sourcePositionIndex < 0 ||
+             typeof entry.stage3Approved !== 'boolean')) {
+          throw new Error('O vínculo da recompra está inválido. Atualize o servidor.');
+        }
         const email = String(entry.email || '').trim().toLowerCase();
         if (entry.position !== null && (!Number.isSafeInteger(entry.position) || entry.position < 1)) {
           throw new Error('A posição da fila está inválida.');
@@ -2072,7 +2080,9 @@
           amount, position: entry.position, purchasedPositions: entry.purchasedPositions,
           purchaseId: entry.purchaseId, positionIndex: entry.purchasePositionIndex,
           cycleApproved: entry.cycleApproved || entry.entryType === 'reentry', approvedAt: entry.approvedAt,
-          entryType: entry.entryType, repurchaseApproved: entry.repurchaseApproved
+          entryType: entry.entryType, repurchaseApproved: entry.repurchaseApproved,
+          sourceType: entry.sourceType, sourceId: entry.sourceId, sourcePositionIndex: entry.sourcePositionIndex,
+          stage3Approved: entry.stage3Approved
         });
         if (entry.position !== null) {
           const rank = { position: entry.position, approvedAt: Number(entry.approvedAt) || 0 };
@@ -2148,7 +2158,34 @@
           item.append(button);
           repurchaseCell.append(item);
         });
-        addCell();
+        const nextQueueCell = addCell();
+        const reentries = new Map(entries.filter((entry) => entry.entryType === 'reentry').map((entry) =>
+          [JSON.stringify([entry.sourceType, entry.sourceId, entry.sourcePositionIndex]), entry]
+        ));
+        entries.forEach(({ amount, purchasedPositions, purchaseId, positionIndex, entryType, repurchaseApproved }) => {
+          const item = document.createElement('div');
+          item.className = 'cycle-item cycle-queue-item cycle-stage3-item';
+          const next = reentries.get(JSON.stringify([entryType, purchaseId, positionIndex]));
+          if (repurchaseApproved !== Boolean(next)) {
+            throw new Error('O vínculo da recompra não corresponde à posição de origem.');
+          }
+          if (next) {
+            const total = amount * purchasedPositions;
+            item.append(`Fila ${next.position === null ? 'concluída' : next.position} (R$ ${total}) — ${purchasedPositions} ${purchasedPositions === 1 ? 'posição' : 'posições'} • R$ ${total * 2} `);
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = next.stage3Approved ? 'cycle-approved' : 'adm-btn-aprovar';
+            button.textContent = next.stage3Approved ? 'Aprovado' : 'Aprovar';
+            button.disabled = next.stage3Approved || adminCyclesSaving;
+            if (!next.stage3Approved) {
+              button.addEventListener('click', () => approveCyclePurchase(next.purchaseId, {
+                email: user.email, entryId: next.purchaseId, approvedAt: next.approvedAt
+              }, 'stage3'));
+            }
+            item.append(button);
+          }
+          nextQueueCell.append(item);
+        });
         const pendingCell = addCell();
         const pending = (Array.isArray(user.purchases) ? user.purchases : [])
           .filter((purchase) => !['aprovado', 'rejeitado'].includes(purchase.status));
@@ -2200,7 +2237,8 @@
       adminCyclesBody.querySelectorAll('button').forEach((button) => { button.disabled = true; });
       adminCyclesMessage.textContent = 'Salvando aprovação...';
       try {
-        const url = action === 'repurchase' ? '/api/admin/cycle-repurchases/approve'
+        const url = action === 'stage3' ? '/api/admin/cycle-stage3/approve'
+          : action === 'repurchase' ? '/api/admin/cycle-repurchases/approve'
           : action === 'reentry' ? '/api/admin/cycle-reentries/approve'
             : cyclePosition ? '/api/admin/cycle-positions/approve' : `/api/admin/purchases/${encodeURIComponent(purchaseId)}/status`;
         await request(url, {
@@ -3042,12 +3080,26 @@
         });
         queueSelectionStatus.textContent = `Fila de R$ ${amount} selecionada.`;
         loadQueue(amount);
+        if (!queueEvents) {
+          queueEvents = new EventSource('/api/queues/events');
+          const refreshSelectedQueue = () => {
+            const selected = queueOptionButtons.find((option) => option.getAttribute('aria-pressed') === 'true');
+            if (queueDialog.open && selected) loadQueue(Number(selected.dataset.queueValue), { silent: true });
+          };
+          queueEvents.addEventListener('open', refreshSelectedQueue);
+          queueEvents.addEventListener('message', refreshSelectedQueue);
+          queueEvents.addEventListener('error', () => console.error('Conexão de atualização da fila interrompida; tentando reconectar.'));
+        }
         window.dispatchEvent(new CustomEvent('amigos-queue-selection', {
           detail: { amount }
         }));
       });
     });
     function showQueueSelection() {
+      if (queueEvents) {
+        queueEvents.close();
+        queueEvents = null;
+      }
       queueRequestVersion += 1;
       queueRequestInProgress = false;
       onlyMyQueueEntries = false;
