@@ -53,6 +53,7 @@ test('Ciclos mantém a compra concluída e mostra a recompra com botões indepen
   body.wrapper = new Element();
   const empty = new Element();
   const clicks = [];
+  const blockClicks = [];
   const document = {
     createElement: () => new Element(),
     createDocumentFragment: () => new Element(),
@@ -60,7 +61,8 @@ test('Ciclos mantém a compra concluída e mostra a recompra com botões indepen
   };
   const render = vm.runInNewContext(`(${html.slice(start, end).trim()})`, {
     document, adminCyclesBody: body, adminCyclesSaving: false,
-    approveCyclePurchase: (...args) => clicks.push(args)
+    approveCyclePurchase: (...args) => clicks.push(args),
+    toggleCycleBlock: (block) => blockClicks.push(block)
   });
   const entry = (email, position, entryType, purchaseId, repurchaseApproved = false) => ({
     email, position, entryType, purchaseId, repurchaseApproved, purchasedPositions: 3,
@@ -145,6 +147,215 @@ test('Ciclos mantém a compra concluída e mostra a recompra com botões indepen
   assert.match(amounts[0].children[0], /^Fila 2 \(R\$ 5\) — 1 posição • R\$ 10/);
   assert.match(amounts[2].children[0], /^Fila 4 \(R\$ 10\) — 2 posições • R\$ 20/);
   assert.match(amounts[4].children[0], /^Fila 2 \(R\$ 10\) — 1 posição • R\$ 20/);
+  const firstBlockButton = body.children[0].children[5].children[0].children[0];
+  assert.equal(firstBlockButton.textContent, 'Bloquear');
+  firstBlockButton.listeners.click();
+  assert.deepEqual(JSON.parse(JSON.stringify(blockClicks[0])), {
+    email: 'alice@example.com', active: true, sourceType: 'purchase',
+    sourceId: 'one-five', positionIndex: 0, approvedAt: 1
+  });
+  overview.users[0].manualCycleBlock = {
+    active: true, id: 'block-1', sourceType: 'purchase', sourceId: 'one-five',
+    positionIndex: 0, approvedAt: 1
+  };
+  render(overview);
+  const blockButtons = body.children[0].children[5].children.map((item) => item.children[0]);
+  assert.equal(blockButtons[0].textContent, 'Desbloquear');
+  assert.equal(blockButtons[1].disabled, true);
+  blockButtons[0].listeners.click();
+  assert.deepEqual(JSON.parse(JSON.stringify(blockClicks[1])), {
+    email: 'alice@example.com', active: false, blockId: 'block-1'
+  });
+  overview.cycleQueueList = { 5: [], 10: [] };
+  render(overview);
+  assert.equal(body.children[0].children[5].children[0].children[0].textContent, 'Desbloquear');
+});
+
+test('bloqueio manual usa Pix e quantidade da posição, persiste e só o ADM desbloqueia', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-manual-block-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  const users = makeUsers();
+  users[userEmail].state.positionPurchases = [
+    { id: 'six', unitValue: 5, quantity: 6, status: 'aprovado', approvedAt: 1, balanceCredited: false },
+    { id: 'two', unitValue: 10, quantity: 2, status: 'aprovado', approvedAt: 2, balanceCredited: false }
+  ];
+  await fs.writeFile(usersFilePath, JSON.stringify({ users }));
+  let server = createServer({ usersFilePath, supabaseEnabled: false });
+  const start = () => new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const close = () => new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  await start();
+  context.after(async () => {
+    if (server.listening) await close();
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const url = () => `http://127.0.0.1:${server.address().port}`;
+  let adminCookie = await login(url(), adminEmail);
+  let userCookie = await login(url(), userEmail);
+  const get = (cookie, route) => fetch(`${url()}${route}`, { headers: { Cookie: cookie } });
+  const post = (cookie, route, body) => fetch(`${url()}${route}`, {
+    method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+  });
+  const lock = { email: userEmail, active: true, sourceType: 'purchase', sourceId: 'six', positionIndex: 2, approvedAt: 1 };
+  assert.equal((await post(userCookie, '/api/admin/cycle-block', lock)).status, 403);
+  assert.equal((await post(adminCookie, '/api/admin/cycle-block', lock)).status, 409);
+  let overview = await (await get(adminCookie, '/api/admin/overview')).json();
+  assert.equal(overview.extraPaymentPlans.find((plan) => plan.unitValue === 30).qrCodeConfigured, false);
+  const plans = Object.fromEntries([...overview.paymentPlans, ...overview.extraPaymentPlans].map((plan) =>
+    [plan.unitValue, { qrCodeSrc: '', copyPasteCode: '' }]));
+  plans[30] = { qrCodeSrc: 'https://example.com/qr30.png', copyPasteCode: 'pix-30' };
+  assert.equal((await post(adminCookie, '/api/admin/payment-plans', { paymentPlans: plans })).status, 200);
+  const abort = new AbortController();
+  const events = await fetch(`${url()}/api/account/events`, { headers: { Cookie: userCookie }, signal: abort.signal });
+  const reader = events.body.getReader();
+  assert.match(new TextDecoder().decode((await reader.read()).value), /conectado/);
+  const responses = await Promise.all([
+    post(adminCookie, '/api/admin/cycle-block', lock),
+    post(adminCookie, '/api/admin/cycle-block', { ...lock, sourceId: 'two', positionIndex: 0, approvedAt: 2 })
+  ]);
+  assert.deepEqual(responses.map((response) => response.status).sort(), [200, 409]);
+  const block = (await responses[0].json()).block;
+  assert.equal(block.amount, 30);
+  assert.equal(block.quantity, 6);
+  assert.match(new TextDecoder().decode((await reader.read()).value), /bloqueio-atualizado/);
+  abort.abort();
+  assert.equal((await get(userCookie, '/api/queues')).status, 423);
+  assert.equal((await get(userCookie, '/api/payment-plans/5')).status, 423);
+  assert.equal((await (await get(userCookie, '/api/payment-plans/30')).json()).paymentPlan.copyPasteCode, 'pix-30');
+  assert.equal((await post(userCookie, '/api/positions', { amount: 1, positionValue: 5 })).status, 409);
+  assert.equal((await post(adminCookie, '/api/admin/payment-plans', {
+    paymentPlans: { ...plans, 30: { qrCodeSrc: '', copyPasteCode: '' } }
+  })).status, 409);
+  let state = await (await get(userCookie, '/api/state')).json();
+  assert.equal(state.depositLock.kind, 'manual');
+  assert.equal(state.depositLock.amount, 30);
+  const submitted = await post(userCookie, '/api/positions', { amount: 6, positionValue: 5, confirmationId: 'manual-1' });
+  assert.equal(submitted.status, 201);
+  const purchase = (await submitted.json()).positionPurchases.find((entry) => entry.confirmationId === 'manual-1');
+  assert.equal(purchase.quantity, 6);
+  assert.equal((await post(adminCookie, `/api/admin/purchases/${purchase.id}/status`, { status: 'aprovado' })).status, 200);
+  state = await (await get(userCookie, '/api/state')).json();
+  assert.equal(state.depositLock.kind, 'manual');
+  await close();
+  server = createServer({ usersFilePath, supabaseEnabled: false });
+  await start();
+  adminCookie = await login(url(), adminEmail);
+  userCookie = await login(url(), userEmail);
+  state = await (await get(userCookie, '/api/state')).json();
+  assert.equal(state.manualCycleBlock.id, block.id);
+  overview = await (await get(adminCookie, '/api/admin/overview')).json();
+  const queueLength = overview.queueList[5].length;
+  assert.equal((await post(adminCookie, '/api/admin/cycle-block', { email: userEmail, active: false, blockId: 'wrong' })).status, 409);
+  assert.equal((await post(adminCookie, '/api/admin/cycle-block', { email: userEmail, active: false, blockId: block.id })).status, 200);
+  assert.equal((await get(userCookie, '/api/queues')).status, 200);
+  overview = await (await get(adminCookie, '/api/admin/overview')).json();
+  assert.equal(overview.queueList[5].length, queueLength);
+});
+
+test('desbloqueio manual preserva bloqueio automático anterior', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-independent-locks-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  const users = makeUsers();
+  users[userEmail].state.needsNextCycle = true;
+  users[userEmail].state.positionPurchases = [
+    { id: 'initial', unitValue: 5, quantity: 2, status: 'aprovado', approvedAt: 1 }
+  ];
+  await fs.writeFile(usersFilePath, JSON.stringify({
+    users, paymentPlans: { 10: { qrCodeSrc: 'https://example.com/qr10.png', copyPasteCode: 'pix-10' } }
+  }));
+  const server = createServer({ usersFilePath, supabaseEnabled: false });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const adminCookie = await login(url, adminEmail);
+  const userCookie = await login(url, userEmail);
+  const post = (body) => fetch(`${url}/api/admin/cycle-block`, {
+    method: 'POST', headers: { Cookie: adminCookie, 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+  });
+  const lock = await post({ email: userEmail, active: true, sourceType: 'purchase',
+    sourceId: 'initial', positionIndex: 0, approvedAt: 1 });
+  assert.equal(lock.status, 200);
+  const block = (await lock.json()).block;
+  assert.equal((await post({ email: userEmail, active: false, blockId: block.id })).status, 200);
+  const response = await fetch(`${url}/api/queues`, { headers: { Cookie: userCookie } });
+  assert.equal(response.status, 423);
+  const state = await (await fetch(`${url}/api/state`, { headers: { Cookie: userCookie } })).json();
+  assert.equal(state.needsNextCycle, true);
+  assert.equal(state.depositLock.active, true);
+  assert.equal(state.depositLock.kind, undefined);
+  assert.equal(state.depositLock.amount, 10);
+});
+
+test('bloqueio Supabase recupera respostas perdidas sem sobrescrever outro bloqueio', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-block-supabase-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  const users = makeUsers();
+  users[userEmail].state.positionPurchases = [
+    { id: 'initial', unitValue: 5, quantity: 3, status: 'aprovado', approvedAt: 1 }
+  ];
+  const rows = new Map(Object.entries(users).map(([email, user]) => [email, {
+    email, name: user.name, cpf: null, pix_key: null, user_data: user
+  }]));
+  let functionMissing = true;
+  let loseLockResponse = true;
+  let loseUnlockResponse = true;
+  const fetchImpl = async (input, options) => {
+    const table = new URL(input).pathname.split('/').pop();
+    if (table === 'amigos_usuarios' && options.method === 'GET') return new Response(JSON.stringify([...rows.values()]));
+    if (['amigos_pix_config', 'amigos_configuracoes'].includes(table) && options.method === 'GET') {
+      return new Response(JSON.stringify([{ setting_value: {
+        15: { qrCodeSrc: 'https://example.com/qr15.png', copyPasteCode: 'pix-15' }
+      } }]));
+    }
+    if (table === 'amigos_atualizar_bloqueio_ciclo') {
+      if (functionMissing) return new Response(JSON.stringify({ code: 'PGRST202' }), { status: 404 });
+      const { p_email: email, p_block: requested } = JSON.parse(options.body);
+      const state = rows.get(email).user_data.state;
+      if (requested.active) {
+        if (!state.manualCycleBlock || !state.manualCycleBlock.active) state.manualCycleBlock = requested;
+        if (loseLockResponse) {
+          loseLockResponse = false;
+          throw new Error('Resposta do bloqueio perdida');
+        }
+      } else {
+        assert.equal(requested.id, state.manualCycleBlock.id);
+        state.manualCycleBlock.active = false;
+        if (loseUnlockResponse) {
+          loseUnlockResponse = false;
+          throw new Error('Resposta do desbloqueio perdida');
+        }
+      }
+      return new Response(JSON.stringify({ block: state.manualCycleBlock }));
+    }
+    throw new Error(`Chamada Supabase inesperada: ${table} ${options.method}`);
+  };
+  const server = createServer({ usersFilePath, supabaseUrl: 'https://test.supabase.co', supabaseSecretKey: 'test-secret', fetchImpl });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const adminCookie = await login(url, adminEmail);
+  const post = (body) => fetch(`${url}/api/admin/cycle-block`, {
+    method: 'POST', headers: { Cookie: adminCookie, 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+  });
+  const request = { email: userEmail, active: true, sourceType: 'purchase', sourceId: 'initial', positionIndex: 1, approvedAt: 1 };
+  assert.equal((await post(request)).status, 503);
+  assert.equal(rows.get(userEmail).user_data.state.manualCycleBlock, undefined);
+  functionMissing = false;
+  assert.equal((await post(request)).status, 503);
+  const persisted = rows.get(userEmail).user_data.state.manualCycleBlock;
+  assert.equal(persisted.active, true);
+  const retry = await post(request);
+  assert.equal(retry.status, 200);
+  assert.equal((await retry.json()).block.id, persisted.id);
+  const unlock = { email: userEmail, active: false, blockId: persisted.id };
+  assert.equal((await post(unlock)).status, 503);
+  assert.equal((await post(unlock)).status, 200);
+  assert.equal(rows.get(userEmail).user_data.state.manualCycleBlock.active, false);
 });
 
 test('aprova cada posição individualmente, sem crédito na compra nem duplicação após reinício', async (context) => {

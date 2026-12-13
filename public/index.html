@@ -1013,6 +1013,7 @@
         <button class="buy-option" type="button" data-position-value="5">Posições de R$ 5</button>
         <button class="buy-option" type="button" data-position-value="10">Posição de R$ 10</button>
       </div>
+      <button id="position-payment-logout" class="buy-dialog-close" type="button" hidden>Sair da conta</button>
       <section id="position-quantity-screen" class="position-quantity-screen" aria-labelledby="position-quantity-title" hidden>
         <div class="position-quantity-header">
           <button id="position-quantity-back" class="buy-dialog-close" type="button">Voltar</button>
@@ -1268,6 +1269,7 @@
     const positionPaymentNotice = document.querySelector('#position-payment-notice');
     const positionPaymentBackButton = document.querySelector('#position-payment-back');
     const positionPaymentCloseButton = document.querySelector('#position-payment-close');
+    const positionPaymentLogoutButton = document.querySelector('#position-payment-logout');
     const positionConfirmButton = document.querySelector('#position-payment-confirm');
     const positionConfirmationStatus = document.querySelector('#position-confirmation-status');
     const positionPaymentPendingScreen = document.querySelector('#position-payment-pending-screen');
@@ -1288,6 +1290,12 @@
     let positionPurchaseCooldownUntil = 0;
     let dailyPositionCount = 0;
     let depositLockActive = false;
+    let manualCycleLockActive = false;
+    let manualCycleBlockId = '';
+    let manualPixReady = false;
+    let paymentStateVerified = false;
+    let accountEvents = null;
+    let manualFlowOpening = false;
     let depositRequirement = { unitValue: 5, quantity: 1, amount: 5 };
     let currentAccountIsAdmin = false;
     const dailyPositionLimit = 15;
@@ -1469,12 +1477,17 @@
       }
 
       adminPanel.hidden = true;
-      menuContainer.hidden = false;
-      quickActions.hidden = false;
-      headerBalance.hidden = false;
+      menuContainer.hidden = true;
+      quickActions.hidden = true;
+      headerBalance.hidden = true;
       document.querySelector('#queue-my-positions').textContent = '';
       document.querySelector('#queue-list').textContent = '';
       await refresh();
+      startAccountEvents();
+      if (manualCycleLockActive) await openManualDepositFlow();
+      menuContainer.hidden = false;
+      quickActions.hidden = false;
+      headerBalance.hidden = false;
     }
 
     function selectAdminTab(tabName) {
@@ -1751,10 +1764,11 @@
       }
     }
 
-    function renderAdminPixSettings(plans) {
-      adminPixPlans.replaceChildren();
+    function renderAdminPixSettings(plans, { appendMissingOnly = false } = {}) {
+      if (!appendMissingOnly) adminPixPlans.replaceChildren();
       plans.forEach((plan) => {
         const amount = String(plan.unitValue);
+        if (appendMissingOnly && document.getElementById(`admin-pix-url-${amount}`)) return;
         const qrCodeSrc = typeof plan.qrCodeSrc === 'string' ? plan.qrCodeSrc : '';
         const isDataUrl = qrCodeSrc.startsWith('data:image/');
         const card = document.createElement('article');
@@ -1940,7 +1954,8 @@
       renderAdminTable(document.querySelector('#admin-referrals-body'), document.querySelector('#admin-referrals-empty'), referrals);
 
       renderAdminPaymentPlanSummary(overview.paymentPlans);
-      if (renderPix) renderAdminPixSettings(overview.paymentPlans);
+      if (renderPix) renderAdminPixSettings([...overview.paymentPlans, ...(overview.extraPaymentPlans || [])]);
+      else renderAdminPixSettings(overview.extraPaymentPlans || [], { appendMissingOnly: true });
     }
 
     async function loadAdminOverview({ silent = false } = {}) {
@@ -1970,8 +1985,8 @@
       submitButton.disabled = true;
       try {
         const paymentPlans = {};
-        [5, 10, 15, 20, 25].forEach((amount) => {
-          const value = String(amount);
+        adminPixPlans.querySelectorAll('[data-pix-copy-code]').forEach((field) => {
+          const value = field.dataset.pixCopyCode;
           const imageData = document.getElementById(`admin-pix-data-${value}`).value;
           const imageUrl = document.getElementById(`admin-pix-url-${value}`).value.trim();
           const copyPasteCode = adminPixForm.querySelector(`[data-pix-copy-code="${value}"]`).value.trim();
@@ -1985,7 +2000,7 @@
           body: JSON.stringify({ paymentPlans })
         });
         renderAdminPaymentPlanSummary(result.paymentPlans);
-        renderAdminPixSettings(result.paymentPlans);
+        renderAdminPixSettings([...result.paymentPlans, ...(result.extraPaymentPlans || [])]);
         adminPixMessage.dataset.status = 'success';
         adminPixMessage.textContent = 'Configuração de Pix salva com sucesso.';
       } catch (error) {
@@ -2205,7 +2220,45 @@
           item.append(description, button);
           pendingCell.append(item);
         });
-        addCell();
+        const blockCell = addCell();
+        const block = user.manualCycleBlock;
+        const activeBlock = block && block.active === true ? block : null;
+        let blockSourceVisible = false;
+        entries.forEach(({ amount, position, purchaseId, positionIndex, approvedAt, entryType }) => {
+          const item = document.createElement('div');
+          item.className = 'cycle-item cycle-queue-item';
+          const isSource = Boolean(activeBlock && activeBlock.sourceType === entryType &&
+            activeBlock.sourceId === purchaseId && activeBlock.positionIndex === positionIndex &&
+            activeBlock.approvedAt === approvedAt);
+          if (isSource) blockSourceVisible = true;
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'adm-btn-aprovar';
+          button.textContent = isSource ? 'Desbloquear' : 'Bloquear';
+          button.disabled = adminCyclesSaving || Boolean(activeBlock && !isSource);
+          if (activeBlock && !isSource) button.title = 'Desbloqueie a posição selecionada antes de bloquear outra.';
+          button.setAttribute('aria-label', `${button.textContent} usuário para a fila ${position === null ? 'concluída' : position} de R$ ${amount}`);
+          button.addEventListener('click', () => toggleCycleBlock({
+            email: user.email,
+            ...(isSource ? { active: false, blockId: activeBlock.id } : {
+              active: true, sourceType: entryType, sourceId: purchaseId, positionIndex, approvedAt
+            })
+          }));
+          item.append(button);
+          blockCell.append(item);
+        });
+        if (activeBlock && !blockSourceVisible) {
+          const item = document.createElement('div');
+          item.className = 'cycle-item cycle-queue-item';
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'adm-btn-aprovar';
+          button.textContent = 'Desbloquear';
+          button.disabled = adminCyclesSaving;
+          button.addEventListener('click', () => toggleCycleBlock({ email: user.email, active: false, blockId: activeBlock.id }));
+          item.append(button);
+          blockCell.append(item);
+        }
         addCell();
         rows.append(row);
       });
@@ -2230,6 +2283,33 @@
       } finally {
         adminCyclesLoading = false;
         if (version !== adminCyclesVersion && !adminCyclesSaving) loadAdminCycles();
+      }
+    }
+
+    async function toggleCycleBlock(block) {
+      if (adminCyclesSaving) return;
+      adminCyclesSaving = true;
+      adminCyclesVersion += 1;
+      adminCyclesBody.querySelectorAll('button').forEach((button) => { button.disabled = true; });
+      adminCyclesMessage.textContent = 'Atualizando bloqueio...';
+      try {
+        await request('/api/admin/cycle-block', { method: 'POST', body: JSON.stringify(block) });
+        await loadAdminOverview({ silent: true });
+        adminCyclesSaving = false;
+        if (!adminCyclesLoading) await loadAdminCycles();
+      } catch (error) {
+        console.error('Falha ao atualizar bloqueio:', error);
+        adminCyclesMessage.textContent = `Não foi possível atualizar o bloqueio: ${error.message}`;
+        adminCyclesSaving = false;
+        if (!adminCyclesLoading) {
+          try {
+            const overview = await request('/api/admin/overview');
+            renderAdminCycles(overview);
+          } catch (refreshError) {
+            console.error('Falha ao atualizar a tabela de ciclos:', refreshError);
+            adminCyclesMessage.textContent += ` Não foi possível atualizar a tabela: ${refreshError.message}`;
+          }
+        }
       }
     }
 
@@ -2380,6 +2460,8 @@
       currentBalance = String(state.balance);
       dailyPositionCount = Number(state.dailyPositionCount) || 0;
       depositLockActive = Boolean(state.depositLock && state.depositLock.active);
+      manualCycleLockActive = depositLockActive && state.depositLock.kind === 'manual';
+      manualCycleBlockId = manualCycleLockActive && state.manualCycleBlock ? state.manualCycleBlock.id : '';
       if (depositLockActive) {
         depositRequirement = {
           unitValue: Number(state.depositLock.unitValue) || 5,
@@ -2436,7 +2518,7 @@
       positionPaymentCountdownScreen.hidden = true;
       positionPaymentScreen.hidden = false;
       if (!positionConfirmationInProgress) {
-        positionConfirmButton.disabled = false;
+        positionConfirmButton.disabled = manualCycleLockActive && !manualPixReady;
         positionConfirmButton.textContent = 'Confirmar';
         positionConfirmationStatus.textContent = '';
         positionConfirmationStatus.dataset.status = '';
@@ -2502,7 +2584,7 @@
 
     async function openPixPaymentScreen(quantity) {
       clearPaymentWaitTimers();
-      const positionValue = selectedPositionValue;
+      let positionValue = selectedPositionValue;
       let stateLoadError = null;
       try {
         await refresh();
@@ -2510,11 +2592,23 @@
         stateLoadError = error;
       }
       if (!buyDialog.open || selectedPositionValue !== positionValue) return;
+      if (manualFlowOpening && !manualCycleLockActive) return;
+      if (manualCycleLockActive && !manualFlowOpening) {
+        await openManualDepositFlow();
+        return;
+      }
+      if (manualCycleLockActive) {
+        positionValue = depositRequirement.unitValue;
+        selectedPositionValue = positionValue;
+        quantity = depositRequirement.quantity;
+      }
       const totalAmount = positionValue * quantity;
       currentPixPlanId = `${positionValue}-${quantity}`;
       currentPositionQuantity = quantity;
       currentPositionConfirmationId = createPositionConfirmationId();
-      positionConfirmButton.disabled = false;
+      manualPixReady = false;
+      paymentStateVerified = !stateLoadError;
+      positionConfirmButton.disabled = manualCycleLockActive;
       positionConfirmButton.textContent = 'Confirmar';
       positionConfirmationStatus.textContent = '';
       positionConfirmationStatus.dataset.status = '';
@@ -2573,7 +2667,7 @@
       if (paymentWaitFlowActive) {
         positionPaymentCountdown.focus();
       } else {
-        positionPaymentBackButton.focus();
+        (manualCycleLockActive ? positionPaymentLogoutButton : positionPaymentBackButton).focus();
       }
     }
 
@@ -2601,6 +2695,7 @@
         if (planId === currentPixPlanId && !positionPaymentScreen.hidden) {
           positionPaymentNotice.hidden = false;
           positionPaymentNotice.textContent = `Não foi possível carregar a configuração Pix: ${error.message}`;
+          if (manualCycleLockActive) positionConfirmButton.disabled = true;
         }
       }
     }
@@ -2621,6 +2716,10 @@
       pixCopyPaste.value = copyPasteCode;
       pixCopyButton.disabled = !copyPasteCode;
       const isConfigured = Boolean(qrCodeSrc && copyPasteCode);
+      if (manualCycleLockActive) {
+        manualPixReady = isConfigured && paymentStateVerified;
+        if (!paymentWaitFlowActive && !positionConfirmationInProgress) positionConfirmButton.disabled = !manualPixReady;
+      }
       positionPaymentNotice.hidden = isConfigured;
       if (!isConfigured) {
         positionPaymentNotice.textContent = 'Configuração Pix incompleta para este plano. QR Code e Pix Copia e Cola serão exibidos quando estiverem disponíveis.';
@@ -2650,6 +2749,10 @@
       pixCopyButton.disabled = true;
       pixCopyStatus.textContent = '';
       positionConfirmButton.disabled = false;
+      positionPaymentBackButton.hidden = false;
+      positionPaymentCloseButton.hidden = false;
+      positionPaymentLogoutButton.hidden = true;
+      manualPixReady = false;
       positionConfirmButton.textContent = 'Confirmar';
       positionConfirmationStatus.textContent = '';
       positionConfirmationStatus.dataset.status = '';
@@ -2690,7 +2793,9 @@
       if (
         !Number.isInteger(quantity) ||
         quantity < 1 ||
-        quantity > (positionValue === 5 ? 3 : 1) ||
+        (!manualCycleLockActive && quantity > (positionValue === 5 ? 3 : 1)) ||
+        (manualCycleLockActive && (!manualPixReady || quantity !== depositRequirement.quantity ||
+          positionValue !== depositRequirement.unitValue)) ||
         ![5, 10].includes(positionValue) ||
         !currentPositionConfirmationId
       ) {
@@ -2761,7 +2866,7 @@
           cooldownRecovery = true;
         } else {
           positionPaymentScreen.hidden = false;
-          positionConfirmButton.disabled = false;
+          positionConfirmButton.disabled = manualCycleLockActive && !manualPixReady;
           positionConfirmButton.textContent = 'Confirmar';
           positionConfirmationStatus.dataset.status = 'error';
           positionConfirmationStatus.textContent = `Não foi possível confirmar a simulação: ${error.message}`;
@@ -2780,7 +2885,7 @@
           } else {
             positionPurchaseCooldownStartedAt = 0;
             positionPurchaseCooldownUntil = 0;
-            positionConfirmButton.disabled = false;
+            positionConfirmButton.disabled = manualCycleLockActive && !manualPixReady;
             positionConfirmButton.textContent = 'Confirmar';
             positionConfirmationStatus.textContent = '';
             positionConfirmationStatus.dataset.status = '';
@@ -3038,9 +3143,62 @@
       positionQuantityError.textContent = `Acesso bloqueado: deposite R$ ${depositRequirement.amount.toFixed(2).replace('.', ',')} e aguarde a confirmação do ADM.`;
     }
 
+    async function openManualDepositFlow() {
+      if (manualFlowOpening || !manualCycleLockActive) return;
+      manualFlowOpening = true;
+      try {
+        setMenuOpen(false);
+        document.querySelectorAll('dialog[open]').forEach((dialog) => {
+          if (dialog !== buyDialog) dialog.close();
+        });
+        if (!buyDialog.open) buyDialog.showModal();
+        selectedPositionValue = depositRequirement.unitValue;
+        positionPaymentBackButton.hidden = true;
+        positionPaymentCloseButton.hidden = true;
+        positionPaymentLogoutButton.hidden = false;
+        await openPixPaymentScreen(depositRequirement.quantity);
+        if (!manualCycleLockActive && buyDialog.open) buyDialog.close();
+      } finally {
+        manualFlowOpening = false;
+      }
+    }
+
+    async function syncAccountLock() {
+      if (currentAccountIsAdmin || !authScreen.hidden) return;
+      const previousManualId = manualCycleBlockId;
+      const wasLocked = depositLockActive;
+      try {
+        await refresh();
+        if (!authScreen.hidden || currentAccountIsAdmin) return;
+        if (manualCycleLockActive) {
+          if (!buyDialog.open || previousManualId !== manualCycleBlockId ||
+              (!manualPixReady && !paymentWaitFlowActive && !positionConfirmationInProgress)) await openManualDepositFlow();
+        } else if (previousManualId) {
+          if (buyDialog.open) buyDialog.close();
+          if (depositLockActive) openDepositFlow();
+        } else if (wasLocked && !depositLockActive && buyDialog.open) {
+          positionQuantityError.textContent = 'Depósito confirmado pelo ADM. Sua conta foi desbloqueada.';
+          window.setTimeout(() => {
+            if (!depositLockActive && buyDialog.open) buyDialog.close();
+          }, 1800);
+        }
+      } catch (error) {
+        console.error('Não foi possível verificar o bloqueio da conta:', error);
+      }
+    }
+
+    function startAccountEvents() {
+      if (accountEvents) accountEvents.close();
+      accountEvents = new EventSource('/api/account/events');
+      accountEvents.addEventListener('open', syncAccountLock);
+      accountEvents.addEventListener('message', syncAccountLock);
+      accountEvents.addEventListener('error', () => console.error('Conexão de bloqueio interrompida; tentando reconectar.'));
+    }
+
     function dispatchMenuAction(action) {
       if (depositLockActive && !currentAccountIsAdmin) {
-        openDepositFlow();
+        if (manualCycleLockActive) openManualDepositFlow();
+        else openDepositFlow();
         return;
       }
       window.dispatchEvent(new CustomEvent('amigos-menu-action', {
@@ -3139,17 +3297,7 @@
       const selected = queueOptionButtons.find((button) => button.getAttribute('aria-pressed') === 'true');
       if (selected) loadQueue(Number(selected.dataset.queueValue), { silent: true });
     }, 10000);
-    setInterval(() => {
-      if (!depositLockActive || currentAccountIsAdmin || authScreen.hidden === false) return;
-      refresh().then(() => {
-        if (!depositLockActive && buyDialog.open) {
-          positionQuantityError.textContent = 'Depósito confirmado pelo ADM. Sua conta foi desbloqueada.';
-          window.setTimeout(() => {
-            if (buyDialog.open) buyDialog.close();
-          }, 1800);
-        }
-      }).catch(() => {});
-    }, 10000);
+    setInterval(syncAccountLock, 10000);
     buyDialog.querySelectorAll('[data-position-value]').forEach((button) => {
       button.addEventListener('click', () => {
         const positionValue = Number(button.dataset.positionValue);
@@ -3181,6 +3329,7 @@
       openPixPaymentScreen(quantity);
     });
     positionPaymentBackButton.addEventListener('click', () => {
+      if (manualCycleLockActive) return;
       const positionValue = selectedPositionValue;
       if (positionValue === 5) {
         returnToPositionQuantity();
@@ -3189,13 +3338,18 @@
         buyDialog.querySelector(`[data-position-value="${positionValue}"]`).focus();
       }
     });
-    positionPaymentCloseButton.addEventListener('click', () => buyDialog.close());
+    positionPaymentCloseButton.addEventListener('click', () => {
+      if (!manualCycleLockActive) buyDialog.close();
+    });
+    positionPaymentLogoutButton.addEventListener('click', () => logoutButton.click());
     positionConfirmButton.addEventListener('click', confirmPositionPurchase);
     pixCopyButton.addEventListener('click', copyPixCode);
-    window.addEventListener('amigos-pix-payment-data', applyPixPaymentData);
+    window.addEventListener('amigos-pix-payment-data', (event) => {
+      if (!manualCycleLockActive) applyPixPaymentData(event);
+    });
     buyDialog.addEventListener('close', returnToPositionOptions);
     buyDialog.addEventListener('cancel', (event) => {
-      if (positionConfirmationInProgress) event.preventDefault();
+      if (positionConfirmationInProgress || manualCycleLockActive) event.preventDefault();
     });
     document.addEventListener('click', (event) => {
       if (!menuContainer.contains(event.target)) setMenuOpen(false);
@@ -3209,7 +3363,8 @@
       if (!action) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      openDepositFlow();
+      if (manualCycleLockActive) openManualDepositFlow();
+      else openDepositFlow();
     }, true);
     document.addEventListener('keydown', (event) => {
       if (event.key === 'Escape' && !menuDropdown.hidden) {
@@ -3231,7 +3386,14 @@
         quickActions.hidden = true;
         withdrawalScreen.hidden = true;
         withdrawalEmail = '';
+        if (accountEvents) {
+          accountEvents.close();
+          accountEvents = null;
+        }
         depositLockActive = false;
+        manualCycleLockActive = false;
+        manualCycleBlockId = '';
+        if (buyDialog.open) buyDialog.close();
         currentAccountIsAdmin = false;
         setMenuOpen(false);
         headerBalance.hidden = true;

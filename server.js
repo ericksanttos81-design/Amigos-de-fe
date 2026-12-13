@@ -56,7 +56,11 @@ function validatePaymentPlans(value) {
     throw new HttpError(400, 'Informe as configurações de Pix de todos os planos.', 'INVALID_PAYMENT_PLANS');
   }
   const paymentPlans = {};
-  for (const amount of PAYMENT_PLAN_AMOUNTS) {
+  const amounts = new Set([...PAYMENT_PLAN_AMOUNTS, ...Object.keys(value).map(Number)]);
+  for (const amount of amounts) {
+    if (!Number.isSafeInteger(amount) || amount < 1 || amount > 9999999 || !Object.hasOwn(value, String(amount))) {
+      throw new HttpError(400, 'O valor da configuração Pix é inválido.', 'INVALID_PAYMENT_PLAN');
+    }
     const plan = value[String(amount)];
     if (!plan || typeof plan !== 'object' || Array.isArray(plan)) {
       throw new HttpError(400, `A configuração de Pix para R$ ${amount} está inválida.`, 'INVALID_PAYMENT_PLAN');
@@ -81,7 +85,9 @@ function normalizeStoredPaymentPlans(value) {
     ? value.paymentPlans || value.payment_plans || value
     : {};
   const paymentPlans = createDefaultPaymentPlans();
-  for (const amount of PAYMENT_PLAN_AMOUNTS) {
+  const extraAmounts = Object.keys(storedPlans).map(Number)
+    .filter((amount) => Number.isSafeInteger(amount) && amount >= 1 && amount <= 9999999);
+  for (const amount of new Set([...PAYMENT_PLAN_AMOUNTS, ...extraAmounts])) {
     const plan = storedPlans[String(amount)];
     if (!plan || typeof plan !== 'object' || Array.isArray(plan)) continue;
     const qrCodeSrc = typeof plan.qrCodeSrc === 'string' ? plan.qrCodeSrc.trim() : '';
@@ -95,9 +101,25 @@ function normalizeStoredPaymentPlans(value) {
 }
 
 function hasConfiguredPaymentPlans(paymentPlans) {
-  return PAYMENT_PLAN_AMOUNTS.some((amount) =>
-    paymentPlans[amount].qrCodeSrc || paymentPlans[amount].copyPasteCode
+  return Object.values(paymentPlans).some((plan) =>
+    plan.qrCodeSrc || plan.copyPasteCode
   );
+}
+
+function getExtraPaymentPlans(users, cycleQueueList) {
+  const amounts = new Set(Object.keys(users.paymentPlans).map(Number));
+  for (const unitValue of [5, 10]) {
+    for (const entry of cycleQueueList[unitValue]) {
+      const amount = unitValue * entry.purchasedPositions;
+      if (Number.isSafeInteger(amount) && amount >= 1 && amount <= 9999999) amounts.add(amount);
+    }
+  }
+  return [...amounts].filter((amount) => !PAYMENT_PLAN_AMOUNTS.includes(amount)).sort((a, b) => a - b).map((amount) => ({
+    unitValue: amount,
+    ...(users.paymentPlans[amount] || { qrCodeSrc: '', copyPasteCode: '' }),
+    qrCodeConfigured: Boolean(users.paymentPlans[amount] && users.paymentPlans[amount].qrCodeSrc),
+    copyPasteConfigured: Boolean(users.paymentPlans[amount] && users.paymentPlans[amount].copyPasteCode)
+  }));
 }
 
 function createInitialState() {
@@ -126,6 +148,23 @@ function getDepositRequirement(state) {
 }
 
 function getDepositLock(state) {
+  const manual = state && state.manualCycleBlock;
+  if (manual !== undefined && manual !== null) {
+    if (typeof manual !== 'object' || Array.isArray(manual) || typeof manual.active !== 'boolean') {
+      throw new Error('Bloqueio administrativo inválido.');
+    }
+    if (manual.active) {
+      if (![5, 10].includes(manual.unitValue) || !Number.isSafeInteger(manual.quantity) || manual.quantity < 1 ||
+          !Number.isSafeInteger(manual.amount) || manual.amount !== manual.unitValue * manual.quantity ||
+          manual.amount > 9999999 || typeof manual.id !== 'string' || !manual.id ||
+          !['purchase', 'reentry'].includes(manual.sourceType) || typeof manual.sourceId !== 'string' || !manual.sourceId ||
+          !Number.isSafeInteger(manual.positionIndex) || manual.positionIndex < 0 ||
+          !Number.isSafeInteger(manual.approvedAt) || manual.approvedAt < 0) {
+        throw new Error('Bloqueio administrativo inválido.');
+      }
+      return { active: true, unitValue: manual.unitValue, quantity: manual.quantity, amount: manual.amount, kind: 'manual' };
+    }
+  }
   if (!state || state.needsNextCycle !== true) return { active: false, unitValue: null, quantity: 0, amount: 0 };
   return { active: true, ...getDepositRequirement(state) };
 }
@@ -410,6 +449,7 @@ function getAdminUserOverview(email, user) {
     positionSummary: getPositionPurchaseSummary(state),
     needsNextCycle: Boolean(state.needsNextCycle),
     depositLock: getDepositLock(state),
+    manualCycleBlock: state.manualCycleBlock || null,
     queues: user.queues && typeof user.queues === 'object' ? user.queues : { 5: [], 10: [] },
     withdrawals: Array.isArray(user.withdrawals) ? user.withdrawals : [],
     recommitments: Array.isArray(user.recommitments) ? user.recommitments : [],
@@ -420,7 +460,9 @@ function getAdminUserOverview(email, user) {
 }
 
 function startPosition(state, date = new Date(), amount = 1, unitValue = 5, confirmationId = '') {
-  if (!Number.isInteger(amount) || amount < 1 || amount > 3) {
+  const depositLock = getDepositLock(state);
+  const manualLock = depositLock.active && depositLock.kind === 'manual';
+  if (!Number.isSafeInteger(amount) || amount < 1 || (!manualLock && amount > 3)) {
     throw new HttpError(400, 'Escolha entre 1 e 3 posições por compra.', 'INVALID_POSITION_AMOUNT');
   }
   if (![5, 10].includes(unitValue)) {
@@ -428,14 +470,14 @@ function startPosition(state, date = new Date(), amount = 1, unitValue = 5, conf
   }
   const dailyPositionCount = getDailyPositionCount(state, date);
   const remainingPositions = 15 - dailyPositionCount;
-  if (!state.needsNextCycle && amount > remainingPositions) {
+  if (!state.needsNextCycle && !manualLock && amount > remainingPositions) {
     const message = remainingPositions === 0
       ? 'O limite de posição diária acabou. Tente novamente amanhã.'
       : `O limite diário é de 15 posições. Restam apenas ${remainingPositions} posição(ões) hoje.`;
     throw new HttpError(429, message, 'DAILY_POSITION_LIMIT');
   }
-  if (state.needsNextCycle) {
-    const required = getDepositRequirement(state);
+  if (state.needsNextCycle || manualLock) {
+    const required = manualLock ? depositLock : getDepositRequirement(state);
     if (unitValue !== required.unitValue || amount !== required.quantity) {
       throw new HttpError(
         409,
@@ -911,6 +953,13 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
+  async function setManualCycleBlock(email, block) {
+    return request('rpc/amigos_atualizar_bloqueio_ciclo', 'POST', '', {
+      p_email: email,
+      p_block: block
+    });
+  }
+
   async function registerWithdrawal(email, previousBalance, pixKey, withdrawal) {
     return request('rpc/amigos_solicitar_saque_simulado', 'POST', '', {
       p_email: email,
@@ -920,7 +969,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
-  return { load, save, loadPaymentPlans, savePaymentPlans, loadCash, saveCash, approvePurchase, approveCyclePosition, approveCycleRepurchase, approveCycleReentry, approveCycleStage3, registerWithdrawal };
+  return { load, save, loadPaymentPlans, savePaymentPlans, loadCash, saveCash, approvePurchase, approveCyclePosition, approveCycleRepurchase, approveCycleReentry, approveCycleStage3, setManualCycleBlock, registerWithdrawal };
 }
 
 function createRecoveryEmailSender(env = process.env) {
@@ -1035,9 +1084,9 @@ function createServer(options = {}) {
     return result;
   }
   const persistUsers = (users) => withStoreWrite(() => writeUsers(users));
-  const persistPaymentPlans = (users) => withStoreWrite(() => supabaseStore
+  const writePaymentPlans = (users) => supabaseStore
     ? supabaseStore.savePaymentPlans(users, usersFilePath)
-    : saveUsers(users, usersFilePath));
+    : saveUsers(users, usersFilePath);
   const configuredAdminBootstrapPassword = Object.prototype.hasOwnProperty.call(options, 'adminBootstrapPassword')
     ? options.adminBootstrapPassword
     : process.env.ADMIN_BOOTSTRAP_PASSWORD || '';
@@ -1053,6 +1102,7 @@ function createServer(options = {}) {
     : '';
   const authenticatedSessions = new Map();
   const queueEventClients = new Set();
+  const accountEventClients = new Set();
   const registeringCpfs = new Set();
   const recoveryRequests = new Map();
   let adminRegistrationInProgress = false;
@@ -1532,26 +1582,40 @@ function createServer(options = {}) {
         }
         const body = await readBody(request);
         const paymentPlans = validatePaymentPlans(body.paymentPlans);
-        const previousPaymentPlans = users.paymentPlans;
-        users.paymentPlans = paymentPlans;
-        try {
-          await persistPaymentPlans(users);
-        } catch (error) {
-          users.paymentPlans = previousPaymentPlans;
-          console.error('Falha ao salvar configurações Pix no armazenamento configurado:', error);
-          throw new HttpError(
-            503,
-            'Não foi possível salvar as configurações Pix. Verifique a conexão e se a tabela Supabase está criada com as colunas setting_name, setting_value e updated_at.',
-            'PIX_CONFIG_STORAGE_FAILED'
-          );
-        }
+        await withStoreWrite(async () => {
+          for (const user of Object.values(users.users)) {
+            const lock = getDepositLock(user.state);
+            if (lock.active && lock.kind === 'manual' &&
+                (!paymentPlans[lock.amount] || !paymentPlans[lock.amount].qrCodeSrc || !paymentPlans[lock.amount].copyPasteCode)) {
+              throw new HttpError(409, `Mantenha o Pix de R$ ${lock.amount} configurado enquanto houver usuário bloqueado.`, 'CYCLE_BLOCK_PIX_REQUIRED');
+            }
+          }
+          const previousPaymentPlans = users.paymentPlans;
+          users.paymentPlans = paymentPlans;
+          try {
+            await writePaymentPlans(users);
+          } catch (error) {
+            users.paymentPlans = previousPaymentPlans;
+            console.error('Falha ao salvar configurações Pix no armazenamento configurado:', error);
+            throw new HttpError(
+              503,
+              'Não foi possível salvar as configurações Pix. Verifique a conexão e se a tabela Supabase está criada com as colunas setting_name, setting_value e updated_at.',
+              'PIX_CONFIG_STORAGE_FAILED'
+            );
+          }
+        });
         sendJson(response, 200, {
           paymentPlans: PAYMENT_PLAN_AMOUNTS.map((amount) => ({
             unitValue: amount,
             ...paymentPlans[amount],
             qrCodeConfigured: Boolean(paymentPlans[amount].qrCodeSrc),
             copyPasteConfigured: Boolean(paymentPlans[amount].copyPasteCode)
-          }))
+          })),
+          extraPaymentPlans: getExtraPaymentPlans(users, (() => {
+            const cycleQueueList = { 5: [], 10: [] };
+            buildQueues(users, cycleQueueList);
+            return cycleQueueList;
+          })())
         });
         return;
       }
@@ -2072,6 +2136,139 @@ function createServer(options = {}) {
         return;
       }
 
+      if (request.method === 'POST' && url.pathname === '/api/admin/cycle-block') {
+        if (!email || !users.users[email]) {
+          throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
+        }
+        if (!isAuthorizedAdministrator(users.users[email], email)) {
+          throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
+        }
+        const body = await readBody(request);
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          throw new HttpError(400, 'Identificação do bloqueio inválida.', 'INVALID_CYCLE_BLOCK');
+        }
+        const ownerEmail = normalizeEmailAddress(body.email);
+        if (!ownerEmail || typeof body.active !== 'boolean') {
+          throw new HttpError(400, 'Identificação do bloqueio inválida.', 'INVALID_CYCLE_BLOCK');
+        }
+        const result = await withStoreWrite(async () => {
+          const owner = users.users[ownerEmail];
+          if (!owner || !owner.state) throw new HttpError(404, 'Usuário não encontrado.', 'CYCLE_USER_NOT_FOUND');
+          if (isAuthorizedAdministrator(owner, ownerEmail)) {
+            throw new HttpError(403, 'A conta de ADM não pode ser bloqueada.', 'ADMIN_BLOCK_FORBIDDEN');
+          }
+          getDepositLock(owner.state);
+          const previous = owner.state.manualCycleBlock;
+          let block;
+          if (body.active) {
+            if (!['purchase', 'reentry'].includes(body.sourceType) ||
+                typeof body.sourceId !== 'string' || !body.sourceId ||
+                !Number.isSafeInteger(body.positionIndex) || body.positionIndex < 0 ||
+                !Number.isSafeInteger(body.approvedAt) || body.approvedAt < 0) {
+              throw new HttpError(400, 'Identificação da posição inválida.', 'INVALID_CYCLE_POSITION');
+            }
+            if (previous && previous.active) {
+              if (previous.sourceType === body.sourceType && previous.sourceId === body.sourceId &&
+                  previous.positionIndex === body.positionIndex && previous.approvedAt === body.approvedAt) {
+                return previous;
+              }
+              throw new HttpError(409, 'O usuário já está bloqueado por outra posição.', 'CYCLE_BLOCK_ACTIVE');
+            }
+            const cycleQueueList = { 5: [], 10: [] };
+            buildQueues(users, cycleQueueList);
+            const source = [5, 10].flatMap((amount) => cycleQueueList[amount].map((item) => ({ ...item, unitValue: amount })))
+              .find((item) => item.email === ownerEmail && item.entryType === body.sourceType &&
+                item.purchaseId === body.sourceId && item.purchasePositionIndex === body.positionIndex &&
+                item.approvedAt === body.approvedAt);
+            if (!source) throw new HttpError(409, 'A posição da fila foi alterada. Atualize o painel.', 'CYCLE_POSITION_CHANGED');
+            const amount = source.unitValue * source.purchasedPositions;
+            if (!Number.isSafeInteger(amount) || amount < 1 || amount > 9999999) {
+              throw new HttpError(400, 'Valor da posição indisponível para pagamento.', 'INVALID_PAYMENT_PLAN');
+            }
+            const plan = users.paymentPlans[amount];
+            if (!plan || !plan.qrCodeSrc || !plan.copyPasteCode) {
+              throw new HttpError(409, `Configure o QR Code e o Pix Copia e Cola de R$ ${amount} antes de bloquear.`, 'CYCLE_BLOCK_PIX_NOT_CONFIGURED');
+            }
+            block = { active: true, id: randomUUID(), sourceType: body.sourceType, sourceId: body.sourceId,
+              positionIndex: body.positionIndex, approvedAt: body.approvedAt, unitValue: source.unitValue,
+              quantity: source.purchasedPositions, amount };
+          } else {
+            if (typeof body.blockId !== 'string' || !body.blockId) {
+              throw new HttpError(400, 'Identificação do bloqueio inválida.', 'INVALID_CYCLE_BLOCK');
+            }
+            if (!previous || previous.id !== body.blockId) {
+              throw new HttpError(409, 'O bloqueio foi alterado. Atualize o painel.', 'CYCLE_BLOCK_CHANGED');
+            }
+            if (!previous.active) return previous;
+            block = { ...previous, active: false };
+          }
+          if (supabaseStore) {
+            let saved;
+            try {
+              saved = await supabaseStore.setManualCycleBlock(ownerEmail, block);
+            } catch (error) {
+              console.error('Falha ao atualizar bloqueio no Supabase:', error);
+              throw new HttpError(503, 'Não foi possível atualizar o bloqueio. Verifique o armazenamento e tente novamente.', 'CYCLE_BLOCK_STORAGE_FAILED');
+            }
+            if (!saved || !saved.block || saved.block.active !== block.active ||
+                (block.active ? saved.block.sourceType !== block.sourceType || saved.block.sourceId !== block.sourceId ||
+                  saved.block.positionIndex !== block.positionIndex || saved.block.approvedAt !== block.approvedAt ||
+                  saved.block.unitValue !== block.unitValue || saved.block.quantity !== block.quantity ||
+                  saved.block.amount !== block.amount : saved.block.id !== block.id)) {
+              throw new Error('Resposta inválida do armazenamento de bloqueio.');
+            }
+            getDepositLock({ manualCycleBlock: saved.block });
+            owner.state.manualCycleBlock = saved.block;
+            try {
+              await saveUsers(users, usersFilePath);
+            } catch (error) {
+              console.error('O bloqueio foi salvo no Supabase, mas a cópia local não pôde ser atualizada:', error);
+            }
+            return saved.block;
+          }
+          owner.state.manualCycleBlock = block;
+          try {
+            await writeUsers(users);
+          } catch (error) {
+            if (previous === undefined) delete owner.state.manualCycleBlock;
+            else owner.state.manualCycleBlock = previous;
+            console.error('Falha ao atualizar bloqueio no armazenamento local:', error);
+            throw new HttpError(503, 'Não foi possível atualizar o bloqueio. Tente novamente.', 'CYCLE_BLOCK_STORAGE_FAILED');
+          }
+          return block;
+        });
+        for (const client of accountEventClients) {
+          const clientEmail = readSession(client.request, authenticatedSessions);
+          if (!clientEmail) {
+            client.response.end();
+          } else if (clientEmail === ownerEmail) {
+            client.response.write('data: bloqueio-atualizado\n\n');
+          }
+        }
+        sendJson(response, 200, { block: result, depositLock: getDepositLock(users.users[ownerEmail].state) });
+        return;
+      }
+
+      if (request.method === 'GET' && url.pathname === '/api/account/events') {
+        if (!email || !users.users[email]) {
+          throw new HttpError(401, 'Entre na sua conta para continuar.', 'AUTHENTICATION_REQUIRED');
+        }
+        response.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          'X-Accel-Buffering': 'no'
+        });
+        const client = { request, response };
+        accountEventClients.add(client);
+        response.on('close', () => accountEventClients.delete(client));
+        response.on('error', (error) => {
+          accountEventClients.delete(client);
+          console.error('Falha ao atualizar bloqueio em tempo real:', error);
+        });
+        response.write(': conectado\n\n');
+        return;
+      }
+
       if (request.method === 'GET' && url.pathname === '/api/admin/overview') {
         if (!email || !users.users[email]) {
           throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
@@ -2093,6 +2290,7 @@ function createServer(options = {}) {
         sendJson(response, 200, {
           queueList,
           cycleQueueList,
+          extraPaymentPlans: getExtraPaymentPlans(users, cycleQueueList),
           users: Object.entries(users.users).map(([userEmail, user]) =>
             getAdminUserOverview(userEmail, user)
           ),
@@ -2122,7 +2320,7 @@ function createServer(options = {}) {
       const state = user.state || (user.state = createInitialState());
       const depositLock = getDepositLock(state);
       const isDepositFlow =
-        (request.method === 'GET' && (url.pathname === '/api/state' || /^\/api\/payment-plans\/(5|10|15|20|25)$/.test(url.pathname))) ||
+        (request.method === 'GET' && (url.pathname === '/api/state' || /^\/api\/payment-plans\/[1-9]\d*$/.test(url.pathname))) ||
         (request.method === 'POST' && url.pathname === '/api/positions');
       if (depositLock.active && !isDepositFlow) {
         throw new HttpError(
@@ -2226,9 +2424,15 @@ function createServer(options = {}) {
         return;
       }
 
-      const paymentPlanMatch = url.pathname.match(/^\/api\/payment-plans\/(5|10|15|20|25)$/);
+      const paymentPlanMatch = url.pathname.match(/^\/api\/payment-plans\/([1-9]\d*)$/);
       if (request.method === 'GET' && paymentPlanMatch) {
         const amount = Number(paymentPlanMatch[1]);
+        if (depositLock.active && depositLock.kind === 'manual' && amount !== depositLock.amount) {
+          throw new HttpError(423, 'Apenas o Pix correspondente ao bloqueio está disponível.', 'ACCOUNT_DEPOSIT_LOCKED', { depositLock });
+        }
+        if (!Number.isSafeInteger(amount) || !Object.hasOwn(users.paymentPlans, amount)) {
+          throw new HttpError(404, 'Configuração Pix não encontrada para este valor.', 'PAYMENT_PLAN_NOT_FOUND');
+        }
         sendJson(response, 200, {
           paymentPlan: {
             amount,
@@ -2348,8 +2552,10 @@ function createServer(options = {}) {
             ? user.state.dailyPositionPurchases
             : [];
           const activeCooldown = getPositionPurchaseCooldown(user.state);
+          const manualCycleBlock = user.state.manualCycleBlock;
           user.state = createInitialState();
           user.state.dailyPositionPurchases = dailyPositionPurchases;
+          if (manualCycleBlock !== undefined) user.state.manualCycleBlock = manualCycleBlock;
           if (activeCooldown) {
             user.state.positionPurchaseCooldownStartedAt = activeCooldown.startedAt;
             user.state.positionPurchaseCooldownUntil = activeCooldown.until;
