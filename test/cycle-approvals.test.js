@@ -36,7 +36,7 @@ async function login(url, email) {
   return response.headers.get('set-cookie').split(';', 1)[0];
 }
 
-test('Ciclos oculta vagas de recompra sem alterar a ordem ou os botões das compras iniciais', async () => {
+test('Ciclos mantém a compra concluída e mostra a recompra com botões independentes', async () => {
   const html = await fs.readFile(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
   const start = html.indexOf('    function renderAdminCycles(overview) {');
   const end = html.indexOf('    async function loadAdminCycles()', start);
@@ -72,6 +72,7 @@ test('Ciclos oculta vagas de recompra sem alterar a ordem ou os botões das comp
     queueList: { 5: [entry('bruno@example.com', 1, 'reentry', 'older'),
       original, entry('bruno@example.com', 4, 'purchase', 'bruno')], 10: [] }
   };
+  overview.cycleQueueList = { 5: [...overview.queueList[5]], 10: [] };
   render(overview);
   assert.match(body.children[0].children[0].textContent, /^Bruno/);
   const alice = body.children[1];
@@ -85,13 +86,30 @@ test('Ciclos oculta vagas de recompra sem alterar a ordem ou os botões das comp
     email: 'alice@example.com', sourceType: 'purchase', sourceId: 'initial', positionIndex: 0, approvedAt: 2
   }, 'repurchase']]);
   original.repurchaseApproved = true;
-  overview.queueList[5].push(entry('alice@example.com', 5, 'reentry', 'new'));
+  original.position = null;
+  original.cycleApproved = true;
+  const reentry = entry('alice@example.com', 4, 'reentry', 'new');
+  overview.cycleQueueList[5].push(reentry);
+  overview.queueList[5].push(reentry);
   render(overview);
   const updated = body.children[1];
-  assert.equal(updated.children[1].children.length, 1);
-  assert.equal(updated.children[2].children.length, 1);
+  assert.equal(updated.children[1].children.length, 2);
+  assert.match(updated.children[1].children[0].children[0], /^Fila concluída/);
+  assert.equal(updated.children[1].children[0].children[1].textContent, 'Aprovado');
+  assert.equal(updated.children[1].children[0].children[1].disabled, true);
+  assert.match(updated.children[1].children[1].children[0], /^Fila 4 /);
+  assert.equal(updated.children[1].children[1].children[1].textContent, 'Aprovado');
+  assert.equal(updated.children[1].children[1].children[1].disabled, true);
+  assert.equal(updated.children[2].children.length, 2);
   assert.equal(updated.children[2].children[0].children[0].textContent, 'Aprovado');
   assert.equal(updated.children[2].children[0].children[0].disabled, true);
+  const nextButton = updated.children[2].children[1].children[0];
+  assert.equal(nextButton.textContent, 'Aprovar');
+  assert.equal(nextButton.disabled, false);
+  nextButton.listeners.click();
+  assert.deepEqual(JSON.parse(JSON.stringify(clicks[1])), ['new', {
+    email: 'alice@example.com', sourceType: 'reentry', sourceId: 'new', positionIndex: 0, approvedAt: 4
+  }, 'repurchase']);
 });
 
 test('aprova cada posição individualmente, sem crédito na compra nem duplicação após reinício', async (context) => {
@@ -154,7 +172,70 @@ test('aprova cada posição individualmente, sem crédito na compra nem duplica�
   state = await (await fetch(`${url()}/api/state`, { headers: { Cookie: userCookie } })).json();
   assert.equal(state.balance, 92.5);
   const after = await (await fetch(`${url()}/api/admin/overview`, { headers: { Cookie: adminCookie } })).json();
-  assert.deepEqual(after.queueList[5].map((entry) => entry.cycleApproved), [true, true, true, true, true, false, true]);
+  assert.deepEqual(after.queueList[5].map((entry) => [entry.purchaseId, entry.purchasePositionIndex, entry.position]), [
+    ['legacy', 0, 1], ['two', 1, 2]
+  ]);
+  assert.equal(after.cycleQueueList[5].length, 7);
+});
+
+test('aprovação mantém linha no ADM, retira da fila pública e permite recompra após reiniciar', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-queue-departure-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  const users = makeUsers();
+  users[userEmail].state.positionPurchases = [
+    { id: 'five', unitValue: 5, quantity: 3, status: 'aprovado', approvedAt: 1, balanceCredited: false }
+  ];
+  const otherState = createInitialState();
+  otherState.positionPurchases = [
+    { id: 'old', unitValue: 5, quantity: 1, status: 'aprovado', approvedAt: 2, balanceCredited: false, cycleApprovals: [0] }
+  ];
+  users['outro@example.com'] = { name: 'Outro', email: 'outro@example.com', passwordHash: users[userEmail].passwordHash, state: otherState };
+  await fs.writeFile(usersFilePath, JSON.stringify({ users }));
+  let server = createServer({ usersFilePath, supabaseEnabled: false });
+  const start = () => new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const close = () => new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  await start();
+  context.after(async () => {
+    if (server.listening) await close();
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const url = () => `http://127.0.0.1:${server.address().port}`;
+  let adminCookie = await login(url(), adminEmail);
+  let userCookie = await login(url(), userEmail);
+  const post = (route, body) => fetch(`${url()}${route}`, {
+    method: 'POST', headers: { Cookie: adminCookie, 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+  });
+  const overview = () => fetch(`${url()}/api/admin/overview`, { headers: { Cookie: adminCookie } }).then((response) => response.json());
+  const queues = () => fetch(`${url()}/api/queues`, { headers: { Cookie: userCookie } }).then((response) => response.json());
+  const approval = { email: userEmail, purchaseId: 'five', positionIndex: 0, approvedAt: 1 };
+  assert.equal((await (await post('/api/admin/cycle-positions/approve', approval)).json()).balance, 27.5);
+  let current = await overview();
+  assert.deepEqual(current.queueList[5].map((item) => [item.position, item.purchaseId, item.purchasePositionIndex]), [
+    [1, 'five', 1], [2, 'five', 2], [3, 'old', 0]
+  ]);
+  assert.deepEqual((await queues())[5].map((item) => [item.position, item.name]), [[1, 'Pessoa'], [2, 'Pessoa'], [3, 'Outro']]);
+  assert.equal(current.queueList[5][2].cycleApproved, true);
+  assert.equal(current.cycleQueueList[5][0].position, null);
+  assert.equal(current.cycleQueueList[5][0].cycleApproved, true);
+  assert.equal(current.cycleQueueList[5][0].repurchaseApproved, false);
+  await close();
+  server = createServer({ usersFilePath, supabaseEnabled: false });
+  await start();
+  adminCookie = await login(url(), adminEmail);
+  userCookie = await login(url(), userEmail);
+  assert.equal((await (await post('/api/admin/cycle-positions/approve', approval)).json()).duplicate, true);
+  const repurchase = { email: userEmail, sourceType: 'purchase', sourceId: 'five', positionIndex: 0, approvedAt: 1 };
+  assert.equal((await post('/api/admin/cycle-repurchases/approve', repurchase)).status, 200);
+  current = await overview();
+  assert.equal(current.cycleQueueList[5][0].repurchaseApproved, true);
+  assert.equal(current.cycleQueueList[5].at(-1).entryType, 'reentry');
+  assert.equal(current.cycleQueueList[5].at(-1).position, 4);
+  assert.equal(current.cycleQueueList[5].at(-1).repurchaseApproved, false);
+  assert.equal(current.cycleQueueList[5].at(-1).purchasedPositions, 3);
+  const publicQueue = (await queues())[5];
+  assert.equal(publicQueue.at(-1).position, 4);
+  assert.equal(publicQueue.at(-1).purchasedPositions, 3);
+  assert.equal((await (await fetch(`${url()}/api/state`, { headers: { Cookie: userCookie } })).json()).balance, 27.5);
 });
 
 test('recupera aprovação salva no Supabase após perda de resposta sem duplicar crédito', async (context) => {
@@ -171,23 +252,24 @@ test('recupera aprovação salva no Supabase após perda de resposta sem duplica
   let functionMissing = true;
   const fetchImpl = async (input, options) => {
     const table = new URL(input).pathname.split('/').pop();
-    if (table === 'amigos_aprovar_posicao_ciclo_total') {
+    if (table === 'amigos_aprovar_posicao_ciclo_sair_fila') {
       if (functionMissing) return new Response(JSON.stringify({ code: 'PGRST202' }), { status: 404 });
       const body = JSON.parse(options.body);
       const state = rows.get(body.p_email).user_data.state;
       const purchase = state.positionPurchases.find((item) => item.id === body.p_purchase_id);
       const approvals = purchase.cycleApprovals || [];
       if (approvals.includes(body.p_position_index)) {
-        return new Response(JSON.stringify({ balance: state.balance, cycleApprovals: approvals, duplicate: true }));
+        return new Response(JSON.stringify({ balance: state.balance, cycleApprovals: approvals, cycleDepartures: purchase.cycleDepartures || [], duplicate: true }));
       }
       assert.equal(state.balance, body.p_previous_balance);
       state.balance += purchase.unitValue * purchase.quantity;
       purchase.cycleApprovals = [...approvals, body.p_position_index];
+      purchase.cycleDepartures = [...(purchase.cycleDepartures || []), body.p_position_index];
       if (loseResponse) {
         loseResponse = false;
         throw new Error('Resposta perdida após gravação');
       }
-      return new Response(JSON.stringify({ balance: state.balance, cycleApprovals: purchase.cycleApprovals, duplicate: false }));
+      return new Response(JSON.stringify({ balance: state.balance, cycleApprovals: purchase.cycleApprovals, cycleDepartures: purchase.cycleDepartures, duplicate: false }));
     }
     if (table === 'amigos_usuarios' && options.method === 'GET') return new Response(JSON.stringify([...rows.values()]));
     if (['amigos_pix_config', 'amigos_configuracoes'].includes(table) && options.method === 'GET') return new Response('[]');
@@ -214,6 +296,7 @@ test('recupera aprovação salva no Supabase após perda de resposta sem duplica
   assert.deepEqual(await retry.json(), { balance: 27.5, duplicate: true });
   assert.equal(rows.get(userEmail).user_data.state.balance, 27.5);
   assert.deepEqual(rows.get(userEmail).user_data.state.positionPurchases[0].cycleApprovals, [0]);
+  assert.deepEqual(rows.get(userEmail).user_data.state.positionPurchases[0].cycleDepartures, [0]);
 });
 
 test('recompra adiciona uma vaga no fim da fila sem alterar saldo ou compra', async (context) => {
@@ -312,8 +395,8 @@ test('recompra adiciona uma vaga no fim da fila sem alterar saldo ou compra', as
   state = await (await fetch(`${url()}/api/state`, { headers: { Cookie: userCookie } })).json();
   assert.equal(state.balance, 42.5);
   after = await overview();
-  assert.equal(after.queueList[5].length, 9);
-  assert.equal(after.queueList[5][5].cycleApproved, true);
+  assert.equal(after.queueList[5].length, 8);
+  assert.equal(after.queueList[5].find((item) => item.purchaseId === reentry.purchaseId).cycleApproved, true);
   assert.equal((await post(adminCookie, '/api/admin/purchases/single/status', { status: 'aprovado' })).status, 200);
   after = await overview();
   const single = after.queueList[5].find((item) => item.purchaseId === 'single');

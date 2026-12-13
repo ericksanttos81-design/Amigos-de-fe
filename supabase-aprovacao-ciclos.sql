@@ -67,6 +67,46 @@ begin
 end;
 $$;
 
+create or replace function public.amigos_aprovar_posicao_ciclo_sair_fila(
+  p_email text,
+  p_purchase_id text,
+  p_position_index integer,
+  p_approved_at bigint,
+  p_previous_balance numeric
+)
+returns jsonb
+language plpgsql
+security invoker
+set search_path = ''
+as $$
+declare
+  result jsonb;
+  current_data jsonb;
+  purchase jsonb;
+  purchase_index bigint;
+  departures jsonb;
+begin
+  result := public.amigos_aprovar_posicao_ciclo_total(
+    p_email, p_purchase_id, p_position_index, p_approved_at, p_previous_balance
+  );
+  select user_data into current_data from public.amigos_usuarios where email = p_email for update;
+  select item, ordinality - 1 into purchase, purchase_index
+  from jsonb_array_elements(current_data->'state'->'positionPurchases') with ordinality as purchases(item, ordinality)
+  where item->>'id' = p_purchase_id;
+  departures := coalesce(purchase->'cycleDepartures', '[]'::jsonb);
+  if jsonb_typeof(departures) <> 'array' or not (result->'cycleApprovals' @> departures) then
+    raise exception 'Histórico de saídas da fila inválido';
+  end if;
+  if (result->>'duplicate')::boolean is false then
+    departures := departures || jsonb_build_array(p_position_index);
+    current_data := jsonb_set(current_data,
+      array['state', 'positionPurchases', purchase_index::text, 'cycleDepartures'], departures, true);
+    update public.amigos_usuarios set user_data = current_data where email = p_email;
+  end if;
+  return result || jsonb_build_object('cycleDepartures', departures);
+end;
+$$;
+
 create or replace function public.amigos_preservar_aprovacoes_ciclo()
 returns trigger
 language plpgsql
@@ -77,20 +117,26 @@ declare
   previous_purchase jsonb;
   next_purchase jsonb;
   previous_approvals jsonb;
+  previous_departures jsonb;
 begin
   for previous_purchase in
     select item from jsonb_array_elements(coalesce(old.user_data->'state'->'positionPurchases', '[]'::jsonb)) as item
   loop
     previous_approvals := coalesce(previous_purchase->'cycleApprovals', '[]'::jsonb);
-    if jsonb_typeof(previous_approvals) <> 'array' then
+    previous_departures := coalesce(previous_purchase->'cycleDepartures', '[]'::jsonb);
+    if jsonb_typeof(previous_approvals) <> 'array' or jsonb_typeof(previous_departures) <> 'array'
+      or not (previous_approvals @> previous_departures) then
       raise exception 'Histórico de aprovações inválido';
     end if;
-    if jsonb_array_length(previous_approvals) > 0 then
+    if jsonb_array_length(previous_approvals) > 0 or jsonb_array_length(previous_departures) > 0 then
       select item into next_purchase
       from jsonb_array_elements(coalesce(new.user_data->'state'->'positionPurchases', '[]'::jsonb)) as item
       where item->>'id' = previous_purchase->>'id';
       if next_purchase is null or jsonb_typeof(next_purchase->'cycleApprovals') is distinct from 'array'
-        or not (next_purchase->'cycleApprovals' @> previous_approvals) then
+        or not (next_purchase->'cycleApprovals' @> previous_approvals)
+        or (jsonb_array_length(previous_departures) > 0 and
+          (jsonb_typeof(next_purchase->'cycleDepartures') is distinct from 'array'
+            or not (next_purchase->'cycleDepartures' @> previous_departures))) then
         raise exception 'Não é permitido sobrescrever aprovações de ciclos';
       end if;
     end if;
@@ -117,6 +163,10 @@ $$;
 revoke all on function public.amigos_aprovar_posicao_ciclo_total(text, text, integer, bigint, numeric)
   from public, anon, authenticated;
 grant execute on function public.amigos_aprovar_posicao_ciclo_total(text, text, integer, bigint, numeric)
+  to service_role;
+revoke all on function public.amigos_aprovar_posicao_ciclo_sair_fila(text, text, integer, bigint, numeric)
+  from public, anon, authenticated;
+grant execute on function public.amigos_aprovar_posicao_ciclo_sair_fila(text, text, integer, bigint, numeric)
   to service_role;
 revoke all on function public.amigos_preservar_aprovacoes_ciclo()
   from public, anon, authenticated;

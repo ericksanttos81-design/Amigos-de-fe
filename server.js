@@ -211,7 +211,7 @@ function getCycleReentries(state) {
   return entries;
 }
 
-function buildQueues(users) {
+function buildQueues(users, cycleQueueList = null) {
   const approved = [];
   for (const [storedEmail, user] of Object.entries(users.users)) {
     const email = normalizeEmailAddress(user.email || storedEmail);
@@ -231,6 +231,12 @@ function buildQueues(users) {
             !Number.isInteger(index) || index < 0 || index >= purchase.quantity))) {
         throw new Error('Aprovações de posições da compra inválidas.');
       }
+      if (purchase.cycleDepartures !== undefined &&
+          (!Array.isArray(purchase.cycleDepartures) || purchase.cycleDepartures.some((index) =>
+            !Number.isInteger(index) || index < 0 || index >= purchase.quantity ||
+            !(purchase.cycleApprovals || []).includes(index)))) {
+        throw new Error('Saídas de posições da fila inválidas.');
+      }
       approved.push({
         email,
         name,
@@ -240,6 +246,7 @@ function buildQueues(users) {
         entryType: 'purchase',
         repurchased,
         cycleApprovals: purchase.cycleApprovals || [],
+        cycleDepartures: purchase.cycleDepartures || [],
         balanceCredited: purchase.balanceCredited !== false,
         approvedAt: Number(purchase.approvedAt) || 0,
         order: approved.length
@@ -260,8 +267,9 @@ function buildQueues(users) {
     const queueSlots = item.entryType === 'reentry' ? 1 : item.quantity;
     for (let index = 0; index < queueSlots; index += 1) {
       const list = queues[item.unitValue];
-      list.push({
-        position: list.length + 1,
+      const departed = item.entryType === 'purchase' && item.cycleDepartures.includes(index);
+      const entry = {
+        position: departed ? null : list.length + 1,
         name: item.name,
         email: item.email,
         purchasedPositions: item.quantity,
@@ -271,7 +279,9 @@ function buildQueues(users) {
         entryType: item.entryType,
         cycleApproved: item.balanceCredited || item.cycleApprovals.includes(index),
         repurchaseApproved: item.repurchased.has(JSON.stringify([item.entryType, item.purchaseId, index]))
-      });
+      };
+      if (!departed) list.push(entry);
+      if (cycleQueueList) cycleQueueList[item.unitValue].push(entry);
     }
   }
   return queues;
@@ -852,7 +862,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
   }
 
   async function approveCyclePosition(email, purchaseId, positionIndex, approvedAt, previousBalance) {
-    return request('rpc/amigos_aprovar_posicao_ciclo_total', 'POST', '', {
+    return request('rpc/amigos_aprovar_posicao_ciclo_sair_fila', 'POST', '', {
       p_email: email,
       p_purchase_id: purchaseId,
       p_position_index: positionIndex,
@@ -1702,6 +1712,11 @@ function createServer(options = {}) {
           if (purchase.balanceCredited !== false || approvals.includes(body.positionIndex)) {
             return { balance: state.balance, duplicate: true };
           }
+          const departures = purchase.cycleDepartures === undefined ? [] : purchase.cycleDepartures;
+          if (!Array.isArray(departures) || departures.some((index) =>
+            !Number.isInteger(index) || index < 0 || index >= purchase.quantity || !approvals.includes(index))) {
+            throw new HttpError(409, 'Histórico de saídas da fila inválido.', 'INVALID_CYCLE_DEPARTURES');
+          }
           const balanceCents = balanceInCents(state.balance);
           const creditCents = purchase.unitValue * purchase.quantity * 100;
           if (!Number.isSafeInteger(creditCents) || !Number.isSafeInteger(balanceCents + creditCents)) {
@@ -1719,7 +1734,11 @@ function createServer(options = {}) {
             }
             if (!saved || typeof saved.balance !== 'number' || typeof saved.duplicate !== 'boolean' ||
                 !Array.isArray(saved.cycleApprovals) || !saved.cycleApprovals.includes(body.positionIndex) ||
-                saved.cycleApprovals.some((index) => !Number.isInteger(index) || index < 0 || index >= purchase.quantity)) {
+                saved.cycleApprovals.some((index) => !Number.isInteger(index) || index < 0 || index >= purchase.quantity) ||
+                !Array.isArray(saved.cycleDepartures) ||
+                saved.cycleDepartures.some((index) => !Number.isInteger(index) || index < 0 || index >= purchase.quantity ||
+                  !saved.cycleApprovals.includes(index)) ||
+                (!saved.duplicate && !saved.cycleDepartures.includes(body.positionIndex))) {
               throw new Error('Resposta inválida do armazenamento de ciclos.');
             }
             balanceInCents(saved.balance);
@@ -1728,6 +1747,7 @@ function createServer(options = {}) {
             }
             state.balance = saved.balance;
             purchase.cycleApprovals = saved.cycleApprovals;
+            purchase.cycleDepartures = saved.cycleDepartures;
             try {
               await saveUsers(users, usersFilePath);
             } catch (error) {
@@ -1736,15 +1756,19 @@ function createServer(options = {}) {
             return { balance: saved.balance, duplicate: saved.duplicate };
           }
           const previousApprovals = purchase.cycleApprovals;
+          const previousDepartures = purchase.cycleDepartures;
           const previousBalance = state.balance;
           state.balance = (balanceCents + creditCents) / 100;
           purchase.cycleApprovals = [...approvals, body.positionIndex];
+          purchase.cycleDepartures = [...departures, body.positionIndex];
           try {
             await writeUsers(users);
           } catch (error) {
             state.balance = previousBalance;
             if (previousApprovals === undefined) delete purchase.cycleApprovals;
             else purchase.cycleApprovals = previousApprovals;
+            if (previousDepartures === undefined) delete purchase.cycleDepartures;
+            else purchase.cycleDepartures = previousDepartures;
             console.error('Falha ao aprovar posição do ciclo no armazenamento local:', error);
             throw new HttpError(503, 'Não foi possível aprovar a posição do ciclo. Tente novamente.', 'CYCLE_APPROVAL_STORAGE_FAILED');
           }
@@ -1789,9 +1813,10 @@ function createServer(options = {}) {
           const existing = reentries.find((item) => item.sourceType === body.sourceType &&
             item.sourceId === body.sourceId && item.sourcePositionIndex === body.positionIndex);
           if (existing) return { entry: existing, duplicate: true };
-          const queues = buildQueues(users);
+          const cycleQueueList = { 5: [], 10: [] };
+          buildQueues(users, cycleQueueList);
           const latest = [5, 10].reduce((maximum, amount) =>
-            queues[amount].reduce((value, item) => Math.max(value, item.approvedAt), maximum), 0);
+            cycleQueueList[amount].reduce((value, item) => Math.max(value, item.approvedAt), maximum), 0);
           if (!Number.isSafeInteger(latest + 1)) throw new Error('Ordem da fila inválida.');
           const entry = {
             id: randomUUID(), sourceType: body.sourceType, sourceId: body.sourceId,
@@ -1929,8 +1954,11 @@ function createServer(options = {}) {
           if (!Array.isArray(user.referrals)) user.referrals = [];
         }
         if (referralCodesAdded) await persistUsers(users);
+        const cycleQueueList = { 5: [], 10: [] };
+        const queueList = buildQueues(users, cycleQueueList);
         sendJson(response, 200, {
-          queueList: buildQueues(users),
+          queueList,
+          cycleQueueList,
           users: Object.entries(users.users).map(([userEmail, user]) =>
             getAdminUserOverview(userEmail, user)
           ),
