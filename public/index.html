@@ -2053,9 +2053,12 @@
       }
       const queuesByEmail = new Map();
       [5, 10].forEach((amount) => overview.queueList[amount].forEach((entry) => {
+        if (!Number.isInteger(entry.purchasedPositions) || entry.purchasedPositions < 1) {
+          throw new Error('A quantidade de posições da fila está inválida.');
+        }
         const email = String(entry.email || '').trim().toLowerCase();
         if (!queuesByEmail.has(email)) queuesByEmail.set(email, []);
-        queuesByEmail.get(email).push({ amount, position: entry.position });
+        queuesByEmail.get(email).push({ amount, position: entry.position, purchasedPositions: entry.purchasedPositions });
       }));
       const rows = document.createDocumentFragment();
       const cycleUsers = overview.users.filter((user) =>
@@ -2075,10 +2078,10 @@
         if (!entries.length) {
           queueCell.append('Sem posição na fila');
         } else {
-          entries.forEach(({ amount, position }) => {
+          entries.forEach(({ amount, position, purchasedPositions }) => {
             const item = document.createElement('div');
             item.className = 'cycle-item';
-            item.append(`Fila ${position} (R$ ${amount}) `);
+            item.append(`Fila ${position} (R$ ${amount}) — ${purchasedPositions} ${purchasedPositions === 1 ? 'posição' : 'posições'} • R$ ${amount * purchasedPositions} `);
             const approved = document.createElement('button');
             approved.type = 'button';
             approved.className = 'cycle-approved';
