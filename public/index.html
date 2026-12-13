@@ -2070,10 +2070,6 @@
         const identity = addCell();
         identity.textContent = `${user.name || 'Sem nome'} (${user.email})`;
         const queueCell = addCell();
-        const queueNote = document.createElement('div');
-        queueNote.className = 'cycle-note';
-        queueNote.textContent = 'Fila atual; etapa não identificada:';
-        queueCell.append(queueNote);
         const entries = queuesByEmail.get(String(user.email || '').trim().toLowerCase()) || [];
         if (!entries.length) {
           queueCell.append('Sem posição na fila');
@@ -2089,12 +2085,11 @@
             queueCell.append(item);
           });
         }
-        addCell().textContent = 'Não registrada';
-        addCell().textContent = 'Não registrada';
+        addCell();
+        addCell();
         const pendingCell = addCell();
         const pending = (Array.isArray(user.purchases) ? user.purchases : [])
           .filter((purchase) => !['aprovado', 'rejeitado'].includes(purchase.status));
-        if (!pending.length) pendingCell.textContent = 'Nenhuma';
         pending.forEach((purchase) => {
           const item = document.createElement('div');
           item.className = 'cycle-item';
