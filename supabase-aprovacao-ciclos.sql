@@ -1,5 +1,5 @@
 -- Execute no Supabase antes de atualizar o servidor.
-create or replace function public.amigos_aprovar_posicao_ciclo(
+create or replace function public.amigos_aprovar_posicao_ciclo_total(
   p_email text,
   p_purchase_id text,
   p_position_index integer,
@@ -57,7 +57,7 @@ begin
     raise exception 'Saldo da conta foi alterado; atualize o armazenamento da aplicação';
   end if;
 
-  current_balance := current_balance + unit_value;
+  current_balance := current_balance + unit_value::numeric * quantity;
   approvals := approvals || jsonb_build_array(p_position_index);
   current_data := jsonb_set(current_data, '{state,balance}', to_jsonb(current_balance));
   current_data := jsonb_set(current_data,
@@ -114,9 +114,9 @@ begin
 end;
 $$;
 
-revoke all on function public.amigos_aprovar_posicao_ciclo(text, text, integer, bigint, numeric)
+revoke all on function public.amigos_aprovar_posicao_ciclo_total(text, text, integer, bigint, numeric)
   from public, anon, authenticated;
-grant execute on function public.amigos_aprovar_posicao_ciclo(text, text, integer, bigint, numeric)
+grant execute on function public.amigos_aprovar_posicao_ciclo_total(text, text, integer, bigint, numeric)
   to service_role;
 revoke all on function public.amigos_preservar_aprovacoes_ciclo()
   from public, anon, authenticated;

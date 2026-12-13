@@ -811,7 +811,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
   }
 
   async function approveCyclePosition(email, purchaseId, positionIndex, approvedAt, previousBalance) {
-    return request('rpc/amigos_aprovar_posicao_ciclo', 'POST', '', {
+    return request('rpc/amigos_aprovar_posicao_ciclo_total', 'POST', '', {
       p_email: email,
       p_purchase_id: purchaseId,
       p_position_index: positionIndex,
@@ -1638,7 +1638,8 @@ function createServer(options = {}) {
             return { balance: state.balance, duplicate: true };
           }
           const balanceCents = balanceInCents(state.balance);
-          if (!Number.isSafeInteger(balanceCents + purchase.unitValue * 100)) {
+          const creditCents = purchase.unitValue * purchase.quantity * 100;
+          if (!Number.isSafeInteger(creditCents) || !Number.isSafeInteger(balanceCents + creditCents)) {
             throw new HttpError(400, 'Saldo resultante inválido.', 'INVALID_CYCLE_BALANCE');
           }
           if (supabaseStore) {
@@ -1657,7 +1658,7 @@ function createServer(options = {}) {
               throw new Error('Resposta inválida do armazenamento de ciclos.');
             }
             balanceInCents(saved.balance);
-            if (!saved.duplicate && saved.balance !== (balanceCents + purchase.unitValue * 100) / 100) {
+            if (!saved.duplicate && saved.balance !== (balanceCents + creditCents) / 100) {
               throw new Error('Saldo retornado pelo armazenamento de ciclos é inválido.');
             }
             state.balance = saved.balance;
@@ -1671,7 +1672,7 @@ function createServer(options = {}) {
           }
           const previousApprovals = purchase.cycleApprovals;
           const previousBalance = state.balance;
-          state.balance = (balanceCents + purchase.unitValue * 100) / 100;
+          state.balance = (balanceCents + creditCents) / 100;
           purchase.cycleApprovals = [...approvals, body.positionIndex];
           try {
             await writeUsers(users);
