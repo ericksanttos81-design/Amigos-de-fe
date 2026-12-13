@@ -548,6 +548,13 @@
     .admin-message[data-status="success"] { color: #176b3a; }
     .admin-message { min-height: 22px; margin: 12px 0; color: #a12c2c; line-height: 1.45; }
     .admin-message:empty { min-height: 0; margin: 0; }
+    .admin-cycles { margin-top: 20px; }
+    .admin-cycles[hidden] { display: none; }
+    .admin-cycles .admin-table-wrap { scroll-behavior: smooth; -webkit-overflow-scrolling: touch; }
+    .admin-cycles .admin-table { min-width: 860px; }
+    .admin-cycles .cycle-item + .cycle-item { margin-top: 8px; }
+    .admin-cycles .cycle-approved { color: #176b3a; font-weight: 700; }
+    .admin-cycles .cycle-note { color: var(--muted); font-size: .82rem; }
 
     .cash-dialog { width: 100vw; max-width: none; height: 100vh; height: 100dvh; max-height: none; margin: 0; padding: 24px; border: 0; background: #edf4ff; color: var(--ink); }
     .cash-dialog::backdrop { background: rgb(5 20 48 / 62%); }
@@ -868,6 +875,21 @@
           </table>
         </div>
         <p id="admin-processed-empty" class="admin-empty" hidden>Nenhuma compra processada ainda.</p>
+        <div class="admin-tabs" style="margin-top: 20px">
+          <button id="admin-cycles-tab" class="admin-tab" type="button" aria-expanded="false" aria-controls="admin-cycles">Ciclos</button>
+        </div>
+        <section id="admin-cycles" class="admin-cycles" aria-labelledby="admin-cycles-title" hidden>
+          <h3 id="admin-cycles-title" class="admin-subtitle">Ciclos</h3>
+          <p class="admin-section-description">A fila atual e as compras são exibidas conforme os registros existentes. O sistema ainda não identifica a etapa da fila nem vincula recompras ou novas filas a um ciclo.</p>
+          <p id="admin-cycles-message" class="admin-message" role="status" aria-live="polite"></p>
+          <div class="admin-table-wrap">
+            <table class="admin-table">
+              <thead><tr><th>Usuário</th><th>Etapa 1 — Fila inicial</th><th>Etapa 2 — Recompra</th><th>Etapa 3 — Nova fila</th><th>Compras pendentes</th></tr></thead>
+              <tbody id="admin-cycles-body"></tbody>
+            </table>
+          </div>
+          <p id="admin-cycles-empty" class="admin-empty" hidden>Nenhum usuário cadastrado.</p>
+        </section>
       </section>
       <section id="admin-section-pix" class="admin-section" role="tabpanel" data-admin-section="pix" aria-labelledby="admin-title" hidden>
         <h2>Configuração de Pix</h2>
@@ -2014,6 +2036,140 @@
         adminMessage.textContent = error.message;
       }
     }
+
+    const adminCyclesTab = document.querySelector('#admin-cycles-tab');
+    const adminCycles = document.querySelector('#admin-cycles');
+    const adminCyclesBody = document.querySelector('#admin-cycles-body');
+    const adminCyclesMessage = document.querySelector('#admin-cycles-message');
+    let adminCyclesLoading = false;
+    let adminCyclesSaving = false;
+    let adminCyclesVersion = 0;
+
+    function renderAdminCycles(overview) {
+      if (!Array.isArray(overview.users) || !overview.queueList ||
+          ![5, 10].every((amount) => Array.isArray(overview.queueList[amount]))) {
+        throw new Error('Os dados das filas ou dos usuários estão em formato inválido.');
+      }
+      const queuesByEmail = new Map();
+      [5, 10].forEach((amount) => overview.queueList[amount].forEach((entry) => {
+        const email = String(entry.email || '').trim().toLowerCase();
+        if (!queuesByEmail.has(email)) queuesByEmail.set(email, []);
+        queuesByEmail.get(email).push({ amount, position: entry.position });
+      }));
+      const rows = document.createDocumentFragment();
+      overview.users.forEach((user) => {
+        const row = document.createElement('tr');
+        const addCell = () => {
+          const cell = document.createElement('td');
+          row.append(cell);
+          return cell;
+        };
+        const identity = addCell();
+        identity.textContent = `${user.name || 'Sem nome'} (${user.email})`;
+        const queueCell = addCell();
+        const queueNote = document.createElement('div');
+        queueNote.className = 'cycle-note';
+        queueNote.textContent = 'Fila atual; etapa não identificada:';
+        queueCell.append(queueNote);
+        const entries = queuesByEmail.get(String(user.email || '').trim().toLowerCase()) || [];
+        if (!entries.length) {
+          queueCell.append('Sem posição na fila');
+        } else {
+          entries.forEach(({ amount, position }) => {
+            const item = document.createElement('div');
+            item.className = 'cycle-item';
+            item.append(`Fila ${position} (R$ ${amount}) — `);
+            const approved = document.createElement('span');
+            approved.className = 'cycle-approved';
+            approved.textContent = 'Aprovado';
+            item.append(approved);
+            queueCell.append(item);
+          });
+        }
+        addCell().textContent = 'Não registrada';
+        addCell().textContent = 'Não registrada';
+        const pendingCell = addCell();
+        const pending = (Array.isArray(user.purchases) ? user.purchases : [])
+          .filter((purchase) => !['aprovado', 'rejeitado'].includes(purchase.status));
+        if (!pending.length) pendingCell.textContent = 'Nenhuma';
+        pending.forEach((purchase) => {
+          const item = document.createElement('div');
+          item.className = 'cycle-item';
+          const description = document.createElement('div');
+          description.textContent = `${purchase.quantity} × R$ ${purchase.unitValue} — etapa não identificada`;
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'adm-btn-aprovar';
+          button.textContent = 'Aprovar';
+          button.disabled = !purchase.id || adminCyclesSaving;
+          if (!purchase.id) button.title = 'Compra sem identificador.';
+          button.addEventListener('click', () => approveCyclePurchase(purchase.id));
+          item.append(description, button);
+          pendingCell.append(item);
+        });
+        rows.append(row);
+      });
+      adminCyclesBody.replaceChildren(rows);
+      adminCyclesBody.closest('.admin-table-wrap').hidden = overview.users.length === 0;
+      document.querySelector('#admin-cycles-empty').hidden = overview.users.length > 0;
+    }
+
+    async function loadAdminCycles() {
+      if (adminCyclesLoading || adminCyclesSaving || adminCycles.hidden || adminPanel.hidden) return;
+      adminCyclesLoading = true;
+      const version = ++adminCyclesVersion;
+      try {
+        const overview = await request('/api/admin/overview');
+        if (version !== adminCyclesVersion || adminCycles.hidden || adminPanel.hidden) return;
+        renderAdminCycles(overview);
+        adminCyclesMessage.textContent = '';
+      } catch (error) {
+        if (version === adminCyclesVersion && !adminCycles.hidden && !adminPanel.hidden) {
+          adminCyclesMessage.textContent = `Não foi possível atualizar os ciclos: ${error.message}`;
+        }
+      } finally {
+        adminCyclesLoading = false;
+        if (version !== adminCyclesVersion && !adminCyclesSaving) loadAdminCycles();
+      }
+    }
+
+    async function approveCyclePurchase(purchaseId) {
+      if (adminCyclesSaving) return;
+      adminCyclesSaving = true;
+      adminCyclesVersion += 1;
+      adminCyclesBody.querySelectorAll('button').forEach((button) => { button.disabled = true; });
+      adminCyclesMessage.textContent = 'Salvando aprovação...';
+      try {
+        await request(`/api/admin/purchases/${encodeURIComponent(purchaseId)}/status`, {
+          method: 'POST',
+          body: JSON.stringify({ status: 'aprovado' })
+        });
+        await loadAdminOverview({ silent: true });
+        adminCyclesSaving = false;
+        if (adminCyclesLoading) {
+          adminCyclesMessage.textContent = 'Aprovado. Aguardando atualização da fila...';
+        } else {
+          await loadAdminCycles();
+        }
+      } catch (error) {
+        adminCyclesMessage.textContent = `Não foi possível aprovar a compra: ${error.message}`;
+        adminCyclesBody.querySelectorAll('button').forEach((button) => { button.disabled = Boolean(button.title); });
+      } finally {
+        adminCyclesSaving = false;
+      }
+    }
+
+    adminCyclesTab.addEventListener('click', () => {
+      adminCycles.hidden = !adminCycles.hidden;
+      adminCyclesTab.setAttribute('aria-expanded', String(!adminCycles.hidden));
+      adminCyclesVersion += 1;
+      if (!adminCycles.hidden) loadAdminCycles();
+    });
+    setInterval(() => {
+      if (!document.hidden && document.querySelector('[data-admin-section="purchases"]:not([hidden])')) {
+        loadAdminCycles();
+      }
+    }, 10000);
 
     function renderQueueSummary(queues, amount) {
       const summary = document.querySelector('#queue-my-positions');
