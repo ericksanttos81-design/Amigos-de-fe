@@ -151,6 +151,12 @@ test('aprova compras em ordem FIFO, sem duplicar posições, e mantém as filas 
   addUser('b@example.com', 'B', 2, 5);
   addUser('c@example.com', 'C', 3, 5);
   addUser('d@example.com', 'D', 1, 10);
+  addUser('legacy@example.com', 'Legacy', 1, 10);
+  users['b@example.com'].state.balance = 40;
+  users['c@example.com'].state.balance = 70;
+  users['legacy@example.com'].state.balance = 10;
+  users['legacy@example.com'].state.positionPurchases[0].status = 'aprovado';
+  users['legacy@example.com'].state.positionPurchases[0].approvedAt = 1;
   await fs.writeFile(usersFile, JSON.stringify({ users }));
 
   let server = createServer({ usersFilePath: usersFile });
@@ -220,9 +226,12 @@ test('aprova compras em ordem FIFO, sem duplicar posições, e mantém as filas 
   assert.deepEqual(queues[5].map((entry) => entry.name), ['B', 'B', 'C', 'C', 'C', 'A']);
   assert.deepEqual(queues[5].map((entry) => entry.purchasedPositions), [2, 2, 3, 3, 3, 1]);
   assert.deepEqual(queues[5].filter((entry) => entry.isMine).map((entry) => entry.position), [1, 2]);
-  assert.deepEqual(queues[10].map((entry) => entry.name), ['D']);
-  assert.deepEqual(queues[10].map((entry) => entry.purchasedPositions), [1]);
+  assert.deepEqual(queues[10].map((entry) => entry.name), ['Legacy', 'D']);
+  assert.deepEqual(queues[10].map((entry) => entry.purchasedPositions), [1, 1]);
   assert.equal((await setStatus(adminCookie, 'C', 'rejeitado')).status, 200);
+  let savedUsers = JSON.parse(await fs.readFile(usersFile, 'utf8'));
+  assert.equal(savedUsers.users['b@example.com'].state.balance, 40);
+  assert.equal(savedUsers.users['c@example.com'].state.balance, 70);
   assert.equal((await setStatus(adminCookie, 'C', 'aprovado')).status, 200);
   cash = await readCash(adminCookie);
   assert.equal(cash.totalEntriesCents, '4125');
@@ -235,6 +244,13 @@ test('aprova compras em ordem FIFO, sem duplicar posições, e mantém as filas 
   const newCookie = await login('b@example.com');
   assert.deepEqual(await getQueues(newCookie), queues);
   const newAdminCookie = await login('ericksanttos81@gmail.com');
+  assert.equal((await setStatus(newAdminCookie, 'C', 'rejeitado')).status, 200);
+  savedUsers = JSON.parse(await fs.readFile(usersFile, 'utf8'));
+  assert.equal(savedUsers.users['c@example.com'].state.balance, 70);
+  assert.equal(savedUsers.users['c@example.com'].state.positionPurchases[0].balanceCredited, false);
+  assert.equal((await setStatus(newAdminCookie, 'Legacy', 'rejeitado')).status, 200);
+  savedUsers = JSON.parse(await fs.readFile(usersFile, 'utf8'));
+  assert.equal(savedUsers.users['legacy@example.com'].state.balance, 0);
   cash = await readCash(newAdminCookie);
   assert.equal(cash.totalEntriesCents, '4125');
   assert.equal((await setStatus(newAdminCookie, 'D', 'aprovado')).status, 200);
@@ -724,16 +740,18 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
       return new Response(JSON.stringify(String(cashRows.filter((row) => row.type === 'entrada')
         .reduce((sum, row) => sum + row.amount_cents, 0))), { status: 200 });
     }
-    if (table === 'amigos_aprovar_compra_caixa') {
+    if (table === 'amigos_aprovar_compra_sem_credito') {
       if (cashUnavailable) return new Response('Tabela indisponível', { status: 503 });
       const body = JSON.parse(options.body);
       const stored = supabaseRows.get(body.p_email);
       const purchase = stored.user_data.state.positionPurchases.find((item) => item.id === body.p_purchase_id);
       assert.equal(purchase.status, body.p_previous_status);
       assert.equal(stored.user_data.state.balance, body.p_previous_balance);
+      assert.equal(body.p_new_balance, body.p_previous_balance);
       stored.user_data.state.balance = body.p_new_balance;
       purchase.status = 'aprovado';
       purchase.approvedAt = body.p_approved_at;
+      purchase.balanceCredited = false;
       if (!cashRows.some((row) => row.purchase_id === body.p_purchase_id)) cashRows.push(body.p_entry);
       return new Response(null, { status: 204 });
     }
@@ -832,9 +850,12 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
   cashUnavailable = true;
   assert.equal((await approve()).status, 503);
   assert.equal(supabaseRows.get('legacy-pix@example.com').user_data.state.positionPurchases[0].status, 'pendente');
+  assert.equal(supabaseRows.get('legacy-pix@example.com').user_data.state.positionPurchases[0].balanceCredited, undefined);
   cashUnavailable = false;
   assert.equal((await approve()).status, 200);
   assert.equal((await approve()).status, 200);
+  assert.equal(supabaseRows.get('legacy-pix@example.com').user_data.state.balance, 0);
+  assert.equal(supabaseRows.get('legacy-pix@example.com').user_data.state.positionPurchases[0].balanceCredited, false);
   assert.equal(cashRows.filter((row) => row.purchase_id === 'cash-purchase').length, 1);
   assert.equal(cashRows.find((row) => row.purchase_id === 'cash-purchase').amount_cents, 3000);
 
@@ -927,6 +948,13 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
   });
   assert.equal(adminLogin.status, 200);
   const restartedAdminCookie = adminLogin.headers.get('set-cookie').split(';', 1)[0];
+  const reversePurchase = await fetch(`${restartedUrl}/api/admin/purchases/cash-purchase/status`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: restartedAdminCookie },
+    body: JSON.stringify({ status: 'rejeitado' })
+  });
+  assert.equal(reversePurchase.status, 200);
+  assert.equal((await reversePurchase.json()).userBalance, 0);
   const cashResponse = await fetch(`${restartedUrl}/api/admin/cash`, {
     headers: { Cookie: restartedAdminCookie }
   });

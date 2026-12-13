@@ -788,7 +788,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
   }
 
   async function approvePurchase(email, purchaseId, previousStatus, previousBalance, balance, approvedAt, entry) {
-    await request('rpc/amigos_aprovar_compra_caixa', 'POST', '', {
+    await request('rpc/amigos_aprovar_compra_sem_credito', 'POST', '', {
       p_email: email,
       p_purchase_id: purchaseId,
       p_previous_status: previousStatus,
@@ -1479,6 +1479,7 @@ function createServer(options = {}) {
           const purchaseTotal = found.unitValue * found.quantity;
           const previousBalance = owner.state.balance;
           const previousApprovedAt = found.approvedAt;
+          const previousBalanceCredited = found.balanceCredited;
           const previousNeedsNextCycle = owner.state.needsNextCycle;
           const currentBalance = Number(previousBalance) || 0;
           if (previousStatus !== newStatus) {
@@ -1499,7 +1500,7 @@ function createServer(options = {}) {
                   }
                 }
               }
-              owner.state.balance = currentBalance + purchaseTotal;
+              found.balanceCredited = false;
               found.approvedAt = Math.max(Date.now(), latestApproval + 1);
               if (owner.state.needsNextCycle === true) {
                 const required = getDepositRequirement({
@@ -1521,7 +1522,7 @@ function createServer(options = {}) {
                 purchase_id: purchaseId
               };
             } else if (previousStatus === 'aprovado') {
-              owner.state.balance = currentBalance - purchaseTotal;
+              if (found.balanceCredited !== false) owner.state.balance = currentBalance - purchaseTotal;
               delete found.approvedAt;
               if (previousNeedsNextCycle === false) owner.state.needsNextCycle = false;
             }
@@ -1553,6 +1554,8 @@ function createServer(options = {}) {
               found.status = previousStatus;
               if (previousApprovedAt === undefined) delete found.approvedAt;
               else found.approvedAt = previousApprovedAt;
+              if (previousBalanceCredited === undefined) delete found.balanceCredited;
+              else found.balanceCredited = previousBalanceCredited;
               if (previousCashEntries === undefined) delete users.cashPurchaseEntries;
               else users.cashPurchaseEntries = previousCashEntries;
               if (!cashEntry) throw error;
