@@ -886,7 +886,7 @@
           <p id="admin-cycles-message" class="admin-message" role="status" aria-live="polite"></p>
           <div class="admin-table-wrap">
             <table class="admin-table">
-              <thead><tr><th>Usuário</th><th>Etapa 1 — Fila inicial</th><th>Etapa 2 — Recompra</th><th>Etapa 3 — Nova fila</th><th>Compras pendentes</th></tr></thead>
+              <thead><tr><th>Usuário</th><th>Etapa 1 — Fila inicial</th><th>Etapa 2 — Recompra</th><th>Etapa 3 — Nova fila</th><th>Bloqueio</th><th>Excluir</th></tr></thead>
               <tbody id="admin-cycles-body"></tbody>
             </table>
           </div>
@@ -2187,6 +2187,7 @@
           nextQueueCell.append(item);
         });
         const pendingCell = addCell();
+        pendingCell.hidden = true;
         const pending = (Array.isArray(user.purchases) ? user.purchases : [])
           .filter((purchase) => !['aprovado', 'rejeitado'].includes(purchase.status));
         pending.forEach((purchase) => {
@@ -2204,6 +2205,8 @@
           item.append(description, button);
           pendingCell.append(item);
         });
+        addCell();
+        addCell();
         rows.append(row);
       });
       adminCyclesBody.replaceChildren(rows);
