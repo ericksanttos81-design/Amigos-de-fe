@@ -1,5 +1,5 @@
 -- Execute no Supabase antes de atualizar o servidor.
-create or replace function public.amigos_aprovar_recompra_ciclo(
+create or replace function public.amigos_aprovar_recompra_ciclo_quantidade(
   p_email text,
   p_source_type text,
   p_source_id text,
@@ -21,6 +21,7 @@ declare
   new_entry jsonb;
   unit_value integer;
   quantity integer;
+  queue_slots integer;
   latest bigint;
   event_time bigint;
 begin
@@ -33,15 +34,17 @@ begin
     select item into source from jsonb_array_elements(current_data->'state'->'positionPurchases') as item
     where item->>'id' = p_source_id and item->>'status' = 'aprovado';
     quantity := (source->>'quantity')::integer;
+    queue_slots := quantity;
   elsif p_source_type = 'reentry' then
     select item into source from jsonb_array_elements(entries) as item where item->>'id' = p_source_id;
-    quantity := 1;
+    quantity := case when source ? 'quantity' then (source->>'quantity')::integer else 1 end;
+    queue_slots := 1;
   else
     raise exception 'Tipo da posição inválido';
   end if;
   unit_value := (source->>'unitValue')::integer;
-  if source is null or unit_value is null or unit_value not in (5, 10) or quantity is null
-    or p_source_position_index is null or p_source_position_index < 0 or p_source_position_index >= quantity
+  if source is null or unit_value is null or unit_value not in (5, 10) or quantity is null or quantity < 1
+    or p_source_position_index is null or p_source_position_index < 0 or p_source_position_index >= queue_slots
     or coalesce((source->>'approvedAt')::bigint, 0) is distinct from p_source_approved_at
     or p_entry_id is null or p_approved_at is null or p_approved_at < 1 then
     raise exception 'Posição da fila alterada ou inválida';
@@ -67,7 +70,7 @@ begin
   if event_time > 9007199254740991 then raise exception 'Ordem da fila inválida'; end if;
   new_entry := jsonb_build_object(
     'id', p_entry_id::text, 'sourceType', p_source_type, 'sourceId', p_source_id,
-    'sourcePositionIndex', p_source_position_index, 'unitValue', unit_value,
+    'sourcePositionIndex', p_source_position_index, 'unitValue', unit_value, 'quantity', quantity,
     'approvedAt', event_time, 'cycleApproved', false
   );
   entries := entries || jsonb_build_array(new_entry);
@@ -77,7 +80,7 @@ begin
 end;
 $$;
 
-create or replace function public.amigos_aprovar_vaga_recompra(
+create or replace function public.amigos_aprovar_vaga_recompra_total(
   p_email text,
   p_entry_id text,
   p_approved_at bigint,
@@ -95,6 +98,7 @@ declare
   entry_index bigint;
   current_balance numeric;
   unit_value integer;
+  quantity integer;
 begin
   select user_data into current_data from public.amigos_usuarios where email = p_email for update;
   if current_data is null then raise exception 'Usuário não encontrado'; end if;
@@ -108,8 +112,9 @@ begin
     raise exception 'Posição da fila alterada ou inválida';
   end if;
   unit_value := (entry->>'unitValue')::integer;
+  quantity := case when entry ? 'quantity' then (entry->>'quantity')::integer else 1 end;
   current_balance := (current_data->'state'->>'balance')::numeric;
-  if unit_value is null or unit_value not in (5, 10) or current_balance is null
+  if unit_value is null or unit_value not in (5, 10) or quantity is null or quantity < 1 or current_balance is null
     or current_balance < 0 or current_balance * 100 <> trunc(current_balance * 100) then
     raise exception 'Saldo ou valor da posição inválido';
   end if;
@@ -119,7 +124,7 @@ begin
   if current_balance is distinct from p_previous_balance then
     raise exception 'Saldo da conta foi alterado; atualize o armazenamento da aplicação';
   end if;
-  current_balance := current_balance + unit_value;
+  current_balance := current_balance + unit_value::numeric * quantity;
   entries := jsonb_set(entries, array[entry_index::text, 'cycleApproved'], 'true'::jsonb);
   current_data := jsonb_set(current_data, '{state,balance}', to_jsonb(current_balance));
   current_data := jsonb_set(current_data, '{state,cycleReentries}', entries, true);
@@ -171,13 +176,13 @@ begin
 end;
 $$;
 
-revoke all on function public.amigos_aprovar_recompra_ciclo(text, text, text, integer, bigint, uuid, bigint)
+revoke all on function public.amigos_aprovar_recompra_ciclo_quantidade(text, text, text, integer, bigint, uuid, bigint)
   from public, anon, authenticated;
-grant execute on function public.amigos_aprovar_recompra_ciclo(text, text, text, integer, bigint, uuid, bigint)
+grant execute on function public.amigos_aprovar_recompra_ciclo_quantidade(text, text, text, integer, bigint, uuid, bigint)
   to service_role;
-revoke all on function public.amigos_aprovar_vaga_recompra(text, text, bigint, numeric)
+revoke all on function public.amigos_aprovar_vaga_recompra_total(text, text, bigint, numeric)
   from public, anon, authenticated;
-grant execute on function public.amigos_aprovar_vaga_recompra(text, text, bigint, numeric)
+grant execute on function public.amigos_aprovar_vaga_recompra_total(text, text, bigint, numeric)
   to service_role;
 revoke all on function public.amigos_preservar_recompras_ciclo()
   from public, anon, authenticated;

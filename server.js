@@ -199,7 +199,8 @@ function getCycleReentries(state) {
         !Number.isSafeInteger(entry.sourcePositionIndex) || entry.sourcePositionIndex < 0 ||
         (entry.sourceType === 'reentry' && entry.sourcePositionIndex !== 0) ||
         ![5, 10].includes(entry.unitValue) || !Number.isSafeInteger(entry.approvedAt) ||
-        entry.approvedAt < 1 || typeof entry.cycleApproved !== 'boolean') {
+        entry.approvedAt < 1 || typeof entry.cycleApproved !== 'boolean' ||
+        (entry.quantity !== undefined && (!Number.isSafeInteger(entry.quantity) || entry.quantity < 1))) {
       throw new Error('Registro de recompra inválido.');
     }
     const source = JSON.stringify([entry.sourceType, entry.sourceId, entry.sourcePositionIndex]);
@@ -246,7 +247,7 @@ function buildQueues(users) {
     }
     for (const entry of reentries) {
       approved.push({
-        email, name, unitValue: entry.unitValue, quantity: 1,
+        email, name, unitValue: entry.unitValue, quantity: entry.quantity === undefined ? 1 : entry.quantity,
         purchaseId: entry.id, entryType: 'reentry', repurchased,
         cycleApprovals: entry.cycleApproved ? [0] : [],
         balanceCredited: false, approvedAt: entry.approvedAt, order: approved.length
@@ -256,7 +257,8 @@ function buildQueues(users) {
   approved.sort((a, b) => a.approvedAt - b.approvedAt || a.order - b.order);
   const queues = { 5: [], 10: [] };
   for (const item of approved) {
-    for (let index = 0; index < item.quantity; index += 1) {
+    const queueSlots = item.entryType === 'reentry' ? 1 : item.quantity;
+    for (let index = 0; index < queueSlots; index += 1) {
       const list = queues[item.unitValue];
       list.push({
         position: list.length + 1,
@@ -860,7 +862,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
   }
 
   async function approveCycleRepurchase(email, sourceType, sourceId, sourcePositionIndex, sourceApprovedAt, entry) {
-    return request('rpc/amigos_aprovar_recompra_ciclo', 'POST', '', {
+    return request('rpc/amigos_aprovar_recompra_ciclo_quantidade', 'POST', '', {
       p_email: email,
       p_source_type: sourceType,
       p_source_id: sourceId,
@@ -872,7 +874,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
   }
 
   async function approveCycleReentry(email, entryId, approvedAt, previousBalance) {
-    return request('rpc/amigos_aprovar_vaga_recompra', 'POST', '', {
+    return request('rpc/amigos_aprovar_vaga_recompra_total', 'POST', '', {
       p_email: email,
       p_entry_id: entryId,
       p_approved_at: approvedAt,
@@ -1775,11 +1777,13 @@ function createServer(options = {}) {
           const source = body.sourceType === 'purchase'
             ? (Array.isArray(state.positionPurchases) && state.positionPurchases.find((item) => item.id === body.sourceId))
             : reentries.find((item) => item.id === body.sourceId);
-          const quantity = body.sourceType === 'purchase' ? source && source.quantity : 1;
+          const quantity = body.sourceType === 'purchase' ? source && source.quantity
+            : source && (source.quantity === undefined ? 1 : source.quantity);
+          const queueSlots = body.sourceType === 'purchase' ? quantity : 1;
           if (!source || (body.sourceType === 'purchase' && source.status !== 'aprovado') ||
               (Number(source.approvedAt) || 0) !== body.approvedAt ||
-              ![5, 10].includes(source.unitValue) || !Number.isSafeInteger(quantity) ||
-              body.positionIndex >= quantity) {
+              ![5, 10].includes(source.unitValue) || !Number.isSafeInteger(quantity) || quantity < 1 ||
+              body.positionIndex >= queueSlots) {
             throw new HttpError(409, 'A posição da fila foi alterada. Atualize o painel.', 'CYCLE_POSITION_CHANGED');
           }
           const existing = reentries.find((item) => item.sourceType === body.sourceType &&
@@ -1791,7 +1795,7 @@ function createServer(options = {}) {
           if (!Number.isSafeInteger(latest + 1)) throw new Error('Ordem da fila inválida.');
           const entry = {
             id: randomUUID(), sourceType: body.sourceType, sourceId: body.sourceId,
-            sourcePositionIndex: body.positionIndex, unitValue: source.unitValue,
+            sourcePositionIndex: body.positionIndex, unitValue: source.unitValue, quantity,
             approvedAt: Math.max(Date.now(), latest + 1), cycleApproved: false
           };
           if (supabaseStore) {
@@ -1806,7 +1810,8 @@ function createServer(options = {}) {
             const persisted = getCycleReentries({ cycleReentries: saved.reentries });
             const actual = persisted.find((item) => item.sourceType === body.sourceType &&
               item.sourceId === body.sourceId && item.sourcePositionIndex === body.positionIndex);
-            if (!actual || actual.unitValue !== source.unitValue || !saved.entry || saved.entry.id !== actual.id) {
+            if (!actual || actual.unitValue !== source.unitValue || !saved.entry || saved.entry.id !== actual.id ||
+                (!saved.duplicate && actual.quantity !== quantity)) {
               throw new Error('Resposta inválida do armazenamento de recompras.');
             }
             state.cycleReentries = persisted;
@@ -1857,8 +1862,12 @@ function createServer(options = {}) {
           }
           if (entry.cycleApproved) return { balance: state.balance, duplicate: true };
           const balanceCents = balanceInCents(state.balance);
-          const newCents = balanceCents + entry.unitValue * 100;
-          if (!Number.isSafeInteger(newCents)) throw new HttpError(400, 'Saldo resultante inválido.', 'INVALID_CYCLE_BALANCE');
+          const quantity = entry.quantity === undefined ? 1 : entry.quantity;
+          const creditCents = entry.unitValue * quantity * 100;
+          const newCents = balanceCents + creditCents;
+          if (!Number.isSafeInteger(creditCents) || !Number.isSafeInteger(newCents)) {
+            throw new HttpError(400, 'Saldo resultante inválido.', 'INVALID_CYCLE_BALANCE');
+          }
           if (supabaseStore) {
             let saved;
             try {
@@ -1872,7 +1881,7 @@ function createServer(options = {}) {
             }
             const persisted = getCycleReentries({ cycleReentries: saved.reentries });
             const actual = persisted.find((item) => item.id === entry.id);
-            if (!actual || !actual.cycleApproved || actual.unitValue !== entry.unitValue ||
+            if (!actual || !actual.cycleApproved || actual.unitValue !== entry.unitValue || actual.quantity !== entry.quantity ||
                 (!saved.duplicate && saved.balance !== newCents / 100)) {
               throw new Error('Resposta inválida do armazenamento de ciclos.');
             }

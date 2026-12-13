@@ -200,14 +200,14 @@ test('recompra adiciona uma vaga no fim da fila sem alterar saldo ou compra', as
   assert.equal(after.queueList[5][1].name, 'Outro');
   assert.equal(after.queueList[5][3].repurchaseApproved, true);
   assert.equal(after.queueList[5][5].entryType, 'reentry');
-  assert.equal(after.queueList[5][5].purchasedPositions, 1);
+  assert.equal(after.queueList[5][5].purchasedPositions, 3);
   assert.equal(after.queueList[5][5].cycleApproved, false);
   assert.equal(after.queueList[5][5].repurchaseApproved, false);
   assert.equal(after.users.find((user) => user.email === userEmail).positionSummary.total, before.users.find((user) => user.email === userEmail).positionSummary.total);
   const publicQueues = await (await fetch(`${url()}/api/queues`, { headers: { Cookie: userCookie } })).json();
   assert.equal(publicQueues[5].length, 6);
   assert.equal(publicQueues[5][5].position, 6);
-  assert.equal(publicQueues[5][5].purchasedPositions, 1);
+  assert.equal(publicQueues[5][5].purchasedPositions, 3);
   let state = await (await fetch(`${url()}/api/state`, { headers: { Cookie: userCookie } })).json();
   assert.equal(state.balance, 12.5);
 
@@ -217,7 +217,7 @@ test('recompra adiciona uma vaga no fim da fila sem alterar saldo ou compra', as
   after = await overview();
   assert.equal(after.queueList[10].length, 3);
   assert.equal(after.queueList[10][2].entryType, 'reentry');
-  assert.equal(after.queueList[10][2].purchasedPositions, 1);
+  assert.equal(after.queueList[10][2].purchasedPositions, 2);
   assert.equal((await (await fetch(`${url()}/api/state`, { headers: { Cookie: userCookie } })).json()).balance, 12.5);
 
   const reentry = after.queueList[5][5];
@@ -226,12 +226,13 @@ test('recompra adiciona uma vaga no fim da fila sem alterar saldo ou compra', as
   after = await overview();
   assert.equal(after.queueList[5].length, 7);
   assert.equal(after.queueList[5][5].repurchaseApproved, true);
+  assert.equal(after.queueList[5][6].purchasedPositions, 3);
   const approveReentry = { email: userEmail, entryId: reentry.purchaseId, approvedAt: reentry.approvedAt };
   const reentryRoute = '/api/admin/cycle-reentries/approve';
-  assert.equal((await (await post(adminCookie, reentryRoute, approveReentry)).json()).balance, 17.5);
+  assert.equal((await (await post(adminCookie, reentryRoute, approveReentry)).json()).balance, 27.5);
   assert.equal((await (await post(adminCookie, reentryRoute, approveReentry)).json()).duplicate, true);
   const approveOriginal = { email: userEmail, purchaseId: source.purchaseId, positionIndex: 1, approvedAt: source.approvedAt };
-  assert.equal((await (await post(adminCookie, '/api/admin/cycle-positions/approve', approveOriginal)).json()).balance, 32.5);
+  assert.equal((await (await post(adminCookie, '/api/admin/cycle-positions/approve', approveOriginal)).json()).balance, 42.5);
   const originalNow = Date.now;
   try {
     Date.now = () => 1;
@@ -250,10 +251,18 @@ test('recompra adiciona uma vaga no fim da fila sem alterar saldo ou compra', as
   assert.equal((await (await post(adminCookie, route, request)).json()).duplicate, true);
   assert.equal((await (await post(adminCookie, reentryRoute, approveReentry)).json()).duplicate, true);
   state = await (await fetch(`${url()}/api/state`, { headers: { Cookie: userCookie } })).json();
-  assert.equal(state.balance, 32.5);
+  assert.equal(state.balance, 42.5);
   after = await overview();
   assert.equal(after.queueList[5].length, 9);
   assert.equal(after.queueList[5][5].cycleApproved, true);
+  assert.equal((await post(adminCookie, '/api/admin/purchases/single/status', { status: 'aprovado' })).status, 200);
+  after = await overview();
+  const single = after.queueList[5].find((item) => item.purchaseId === 'single');
+  const singleRequest = { email: userEmail, sourceType: 'purchase', sourceId: 'single', positionIndex: 0, approvedAt: single.approvedAt };
+  assert.equal((await post(adminCookie, route, singleRequest)).status, 200);
+  after = await overview();
+  assert.equal(after.queueList[5].at(-1).purchasedPositions, 1);
+  assert.equal((await (await fetch(`${url()}/api/state`, { headers: { Cookie: userCookie } })).json()).balance, 42.5);
 });
 
 test('recupera recompra e aprovação de vaga após respostas perdidas do Supabase', async (context) => {
@@ -268,9 +277,12 @@ test('recupera recompra e aprovação de vaga após respostas perdidas do Supaba
   }]));
   let loseRepurchase = true;
   let loseApproval = true;
+  let repurchaseFunctionInstalled = false;
+  let approvalFunctionInstalled = false;
   const fetchImpl = async (input, options) => {
     const table = new URL(input).pathname.split('/').pop();
-    if (table === 'amigos_aprovar_recompra_ciclo') {
+    if (table === 'amigos_aprovar_recompra_ciclo_quantidade') {
+      if (!repurchaseFunctionInstalled) return new Response(JSON.stringify({ code: 'PGRST202' }), { status: 404 });
       const body = JSON.parse(options.body);
       const state = rows.get(body.p_email).user_data.state;
       const reentries = state.cycleReentries || [];
@@ -280,7 +292,7 @@ test('recupera recompra e aprovação de vaga após respostas perdidas do Supaba
       const entry = {
         id: body.p_entry_id, sourceType: body.p_source_type, sourceId: body.p_source_id,
         sourcePositionIndex: body.p_source_position_index, approvedAt: body.p_approved_at,
-        unitValue: 5, cycleApproved: false
+        unitValue: 5, quantity: 3, cycleApproved: false
       };
       state.cycleReentries = [...reentries, entry];
       if (loseRepurchase) {
@@ -289,7 +301,8 @@ test('recupera recompra e aprovação de vaga após respostas perdidas do Supaba
       }
       return new Response(JSON.stringify({ entry, reentries: state.cycleReentries, duplicate: false }));
     }
-    if (table === 'amigos_aprovar_vaga_recompra') {
+    if (table === 'amigos_aprovar_vaga_recompra_total') {
+      if (!approvalFunctionInstalled) return new Response(JSON.stringify({ code: 'PGRST202' }), { status: 404 });
       const body = JSON.parse(options.body);
       const state = rows.get(body.p_email).user_data.state;
       const entry = state.cycleReentries.find((item) => item.id === body.p_entry_id);
@@ -297,7 +310,7 @@ test('recupera recompra e aprovação de vaga após respostas perdidas do Supaba
         return new Response(JSON.stringify({ balance: state.balance, reentries: state.cycleReentries, duplicate: true }));
       }
       assert.equal(state.balance, body.p_previous_balance);
-      state.balance += entry.unitValue;
+      state.balance += entry.unitValue * entry.quantity;
       entry.cycleApproved = true;
       if (loseApproval) {
         loseApproval = false;
@@ -324,13 +337,62 @@ test('recupera recompra e aprovação de vaga após respostas perdidas do Supaba
   const route = '/api/admin/cycle-repurchases/approve';
   assert.equal((await post(route, request)).status, 503);
   assert.equal(rows.get(userEmail).user_data.state.balance, 12.5);
+  assert.equal(rows.get(userEmail).user_data.state.cycleReentries, undefined);
+  repurchaseFunctionInstalled = true;
+  assert.equal((await post(route, request)).status, 503);
   const retried = await (await post(route, request)).json();
   assert.equal(retried.duplicate, true);
+  assert.equal(retried.entry.quantity, 3);
   assert.equal(rows.get(userEmail).user_data.state.cycleReentries.length, 1);
   const approval = { email: userEmail, entryId: retried.entry.id, approvedAt: retried.entry.approvedAt };
   const approvalRoute = '/api/admin/cycle-reentries/approve';
   assert.equal((await post(approvalRoute, approval)).status, 503);
+  assert.equal(rows.get(userEmail).user_data.state.balance, 12.5);
+  approvalFunctionInstalled = true;
+  assert.equal((await post(approvalRoute, approval)).status, 503);
   const approved = await (await post(approvalRoute, approval)).json();
-  assert.deepEqual(approved, { balance: 17.5, duplicate: true });
-  assert.equal(rows.get(userEmail).user_data.state.balance, 17.5);
+  assert.deepEqual(approved, { balance: 27.5, duplicate: true });
+  assert.equal(rows.get(userEmail).user_data.state.balance, 27.5);
+});
+
+test('mantém vagas de recompra antigas sem quantidade como uma posição', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-legacy-reentry-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  const users = makeUsers();
+  const state = users[userEmail].state;
+  state.positionPurchases[0] = {
+    id: 'five', unitValue: 5, quantity: 3, status: 'aprovado', approvedAt: 123, balanceCredited: false
+  };
+  state.cycleReentries = [{
+    id: 'legacy-reentry', sourceType: 'purchase', sourceId: 'five', sourcePositionIndex: 0,
+    unitValue: 5, approvedAt: 124, cycleApproved: false
+  }];
+  await fs.writeFile(usersFilePath, JSON.stringify({ users }));
+  const server = createServer({ usersFilePath, supabaseEnabled: false });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const adminCookie = await login(url, adminEmail);
+  const post = (route, body) => fetch(`${url}${route}`, {
+    method: 'POST', headers: { Cookie: adminCookie, 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+  });
+  const overview = () => fetch(`${url}/api/admin/overview`, { headers: { Cookie: adminCookie } }).then((response) => response.json());
+  const before = await overview();
+  const oldEntry = before.queueList[5].find((item) => item.purchaseId === 'legacy-reentry');
+  assert.equal(oldEntry.purchasedPositions, 1);
+  const repurchase = await post('/api/admin/cycle-repurchases/approve', {
+    email: userEmail, sourceType: 'reentry', sourceId: 'legacy-reentry', positionIndex: 0, approvedAt: 124
+  });
+  assert.equal(repurchase.status, 200);
+  assert.equal((await repurchase.json()).entry.quantity, 1);
+  assert.equal((await overview()).queueList[5].at(-1).purchasedPositions, 1);
+  const approval = await post('/api/admin/cycle-reentries/approve', {
+    email: userEmail, entryId: 'legacy-reentry', approvedAt: 124
+  });
+  assert.equal((await approval.json()).balance, 17.5);
+  const stored = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
+  assert.equal(stored.users[userEmail].state.cycleReentries[0].quantity, undefined);
 });
