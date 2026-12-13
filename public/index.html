@@ -843,7 +843,7 @@
         <p class="admin-section-description">Dados das contas persistidas na plataforma, visíveis somente para ADM.</p>
         <div class="admin-table-wrap">
           <table class="admin-table">
-            <thead><tr><th>Nome</th><th>E-mail</th><th>Telefone</th><th>Chave Pix</th><th>Perfil</th></tr></thead>
+            <thead><tr><th>Nome</th><th>E-mail</th><th>Telefone</th><th>Chave Pix</th><th>Perfil</th><th>Acesso</th></tr></thead>
             <tbody id="admin-users-body"></tbody>
           </table>
         </div>
@@ -1262,6 +1262,9 @@
     let positionPurchaseCooldownStartedAt = 0;
     let positionPurchaseCooldownUntil = 0;
     let dailyPositionCount = 0;
+    let depositLockActive = false;
+    let depositRequirement = { unitValue: 5, quantity: 1, amount: 5 };
+    let currentAccountIsAdmin = false;
     const dailyPositionLimit = 15;
 
     document.querySelectorAll('[data-password-toggle]').forEach((button) => {
@@ -1428,6 +1431,7 @@
       accountActions.hidden = false;
       accountName.textContent = user.name;
       authMessage.textContent = '';
+      currentAccountIsAdmin = user.role === 'admin';
       setMenuOpen(false);
       if (user.role === 'admin') {
         menuContainer.hidden = true;
@@ -1876,7 +1880,10 @@
         user.email,
         user.phone || 'Não informado',
         user.pixKey ? `${user.pixKey.type}: ${user.pixKey.value}` : 'Não cadastrada',
-        user.role === 'admin' ? 'ADM' : 'Usuário'
+        user.role === 'admin' ? 'ADM' : 'Usuário',
+        user.depositLock && user.depositLock.active
+          ? `Bloqueado — depósito R$ ${user.depositLock.amount} (${user.depositLock.quantity} × R$ ${user.depositLock.unitValue})`
+          : 'Liberado'
       ]));
       renderAdminTable(document.querySelector('#admin-purchases-body'), document.querySelector('#admin-purchases-empty'), purchases);
       renderAdminTable(document.querySelector('#admin-processed-body'), document.querySelector('#admin-processed-empty'), processedPurchases);
@@ -2111,6 +2118,14 @@
       const state = await request('/api/state');
       currentBalance = String(state.balance);
       dailyPositionCount = Number(state.dailyPositionCount) || 0;
+      depositLockActive = Boolean(state.depositLock && state.depositLock.active);
+      if (depositLockActive) {
+        depositRequirement = {
+          unitValue: Number(state.depositLock.unitValue) || 5,
+          quantity: Number(state.depositLock.quantity) || 1,
+          amount: Number(state.depositLock.amount) || 5
+        };
+      }
       const cooldownStartedAt = Number(state.positionPurchaseCooldownStartedAt);
       const cooldownUntil = Number(state.positionPurchaseCooldownUntil);
       if (
@@ -2430,7 +2445,7 @@
       positionPaymentBackButton.disabled = true;
       positionPaymentCloseButton.disabled = true;
       positionConfirmationStatus.dataset.status = '';
-      positionConfirmationStatus.textContent = 'Registrando as posições na simulação...';
+      positionConfirmationStatus.textContent = depositLockActive ? 'Registrando sua solicitação de depósito...' : 'Registrando sua solicitação de compra...';
       const cooldownStartedAt = Date.now() + positionPurchasePendingMs;
       const cooldownUntil = cooldownStartedAt + positionPurchaseCooldownMs;
       startPaymentWaitFlow(cooldownStartedAt, cooldownUntil, true);
@@ -2531,17 +2546,17 @@
         button.setAttribute('aria-pressed', String(button.dataset.quantityChoice === quantityValue));
       });
 
-      if (remainingPositions === 0) {
+      if (remainingPositions === 0 && !depositLockActive) {
         positionQuantityError.textContent = 'O limite de posição diária acabou. Tente novamente amanhã.';
       } else if (quantityValue && !validQuantity) {
         positionQuantityError.textContent = 'Informe um número inteiro de 1 a 3.';
-      } else if (validQuantity && quantity > remainingPositions) {
+      } else if (validQuantity && quantity > remainingPositions && !depositLockActive) {
         positionQuantityError.textContent = `Você só pode comprar mais ${remainingPositions} posição(ões) hoje. O limite diário é de 15 posições.`;
       } else {
         positionQuantityError.textContent = '';
       }
 
-      positionPurchaseButton.disabled = !validQuantity || quantity > remainingPositions;
+      positionPurchaseButton.disabled = !validQuantity || (quantity > remainingPositions && !depositLockActive);
     }
 
     async function openPositionSummary() {
@@ -2753,7 +2768,20 @@
     menuButton.addEventListener('click', () => {
       setMenuOpen(menuDropdown.hidden);
     });
+    function openDepositFlow() {
+      setMenuOpen(false);
+      if (!buyDialog.open) buyDialog.showModal();
+      showPositionQuantity(depositRequirement.unitValue);
+      positionQuantityInput.value = String(depositRequirement.quantity);
+      updatePositionQuantity();
+      positionQuantityError.textContent = `Acesso bloqueado: deposite R$ ${depositRequirement.amount.toFixed(2).replace('.', ',')} e aguarde a confirmação do ADM.`;
+    }
+
     function dispatchMenuAction(action) {
+      if (depositLockActive && !currentAccountIsAdmin) {
+        openDepositFlow();
+        return;
+      }
       window.dispatchEvent(new CustomEvent('amigos-menu-action', {
         detail: { action }
       }));
@@ -2836,6 +2864,17 @@
       const selected = queueOptionButtons.find((button) => button.getAttribute('aria-pressed') === 'true');
       if (selected) loadQueue(Number(selected.dataset.queueValue), { silent: true });
     }, 10000);
+    setInterval(() => {
+      if (!depositLockActive || currentAccountIsAdmin || authScreen.hidden === false) return;
+      refresh().then(() => {
+        if (!depositLockActive && buyDialog.open) {
+          positionQuantityError.textContent = 'Depósito confirmado pelo ADM. Sua conta foi desbloqueada.';
+          window.setTimeout(() => {
+            if (buyDialog.open) buyDialog.close();
+          }, 1800);
+        }
+      }).catch(() => {});
+    }, 10000);
     buyDialog.querySelectorAll('[data-position-value]').forEach((button) => {
       button.addEventListener('click', () => {
         const positionValue = Number(button.dataset.positionValue);
@@ -2886,6 +2925,17 @@
     document.addEventListener('click', (event) => {
       if (!menuContainer.contains(event.target)) setMenuOpen(false);
     });
+    document.addEventListener('click', (event) => {
+      if (!depositLockActive || currentAccountIsAdmin) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target) return;
+      if (target.closest('#buy-dialog, #logout-button')) return;
+      const action = target.closest('button, a, [role="button"], input[type="submit"]');
+      if (!action) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      openDepositFlow();
+    }, true);
     document.addEventListener('keydown', (event) => {
       if (event.key === 'Escape' && !menuDropdown.hidden) {
         setMenuOpen(false);
@@ -2906,6 +2956,8 @@
         quickActions.hidden = true;
         withdrawalScreen.hidden = true;
         withdrawalEmail = '';
+        depositLockActive = false;
+        currentAccountIsAdmin = false;
         setMenuOpen(false);
         headerBalance.hidden = true;
         accountActions.hidden = true;
