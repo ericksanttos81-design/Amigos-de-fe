@@ -2163,7 +2163,7 @@
             name.textContent = user.name || 'Sem nome';
             const stage = document.createElement('span');
             stage.className = 'cycle-identity-stage';
-            stage.textContent = entry.entryType === 'reentry' || entry.repurchaseApproved ? 'Recompra' : 'Primeira compra';
+            stage.textContent = entry.entryType === 'reentry' ? 'Recompra' : entry.cycleApproved ? 'Fila concluída' : 'Primeira compra';
             item.append(name, stage);
             identity.append(item);
           });
