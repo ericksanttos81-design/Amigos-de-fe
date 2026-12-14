@@ -474,6 +474,44 @@ function createReferralCode(users) {
   return referralCode;
 }
 
+function maskReferralPart(value) {
+  const characters = Array.from(value);
+  return characters.slice(0, Math.min(3, Math.floor(characters.length / 2))).join('') + '***';
+}
+
+function maskReferral(user) {
+  const name = typeof user.name === 'string' ? user.name.trim() : '';
+  const email = typeof user.email === 'string' ? user.email.trim() : '';
+  const localPart = email.split('@')[0];
+  return {
+    name: name ? name.split(/\s+/).map(maskReferralPart).join(' ') : '***',
+    email: email.includes('@') ? `${maskReferralPart(localPart)}@***` : null
+  };
+}
+
+function getReferralUsers(users, ownerEmail, owner) {
+  const result = [];
+  const seenEmails = new Set();
+  for (const [email, user] of Object.entries(users.users)) {
+    if (email !== ownerEmail && user.referredBy === ownerEmail) {
+      result.push({ name: user.name, email });
+      seenEmails.add(email);
+    }
+  }
+  for (const referral of Array.isArray(owner.referrals) ? owner.referrals : []) {
+    const entry = typeof referral === 'string'
+      ? (referral.includes('@') ? { email: referral } : { name: referral })
+      : referral;
+    if (!entry || typeof entry !== 'object') continue;
+    const email = normalizeEmailAddress(entry.email);
+    if (email && (email === ownerEmail || seenEmails.has(email))) continue;
+    if (email) seenEmails.add(email);
+    const stored = email && users.users[email];
+    result.push(stored ? { name: stored.name, email } : entry);
+  }
+  return result;
+}
+
 function getAdminUserOverview(email, user) {
   const state = user.state || createInitialState();
   const positionPurchases = Array.isArray(state.positionPurchases)
@@ -765,7 +803,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
   };
   let paymentPlanStorageTable = PAYMENT_PLAN_TABLES[0];
 
-  async function request(table, method, query, body, prefer) {
+  async function request(table, method, query, body, prefer, includeRange = false) {
     const response = await fetchImpl(`${restEndpoint}/${table}${query}`, {
       method,
       headers: {
@@ -793,9 +831,10 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
         responseBody.includes('amigos_usuarios_cpf_unique');
       throw error;
     }
-    if (response.status === 204) return null;
+    if (response.status === 204) return includeRange ? { data: null, range: null } : null;
     const content = await response.text();
-    return content ? JSON.parse(content) : null;
+    const data = content ? JSON.parse(content) : null;
+    return includeRange ? { data, range: response.headers.get('content-range') } : data;
   }
 
   async function save(store, filePath) {
@@ -839,10 +878,23 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
 
   async function load(filePath) {
     let columns = ['email', 'name', 'cpf', 'pix_key', 'user_data'];
-    let rows;
+    let rows = [];
     while (true) {
       try {
-        rows = await request('amigos_usuarios', 'GET', `?select=${columns.join(',')}`);
+        const pageSize = 1000;
+        rows = [];
+        while (true) {
+          const page = await request('amigos_usuarios', 'GET',
+            `?select=${columns.join(',')}&order=email.asc&limit=${pageSize}&offset=${rows.length}`,
+            undefined, 'count=exact', true);
+          if (!Array.isArray(page.data)) throw new Error('Resposta inválida do Supabase amigos_usuarios.');
+          rows.push(...page.data);
+          const countMatch = page.range && /\/(\d+)$/.exec(page.range);
+          if (page.range && !countMatch) throw new Error('Contagem inválida do Supabase amigos_usuarios.');
+          const total = countMatch ? Number(countMatch[1]) : null;
+          if ((total !== null && rows.length >= total) || (total === null && page.data.length < pageSize)) break;
+          if (!page.data.length) throw new Error('Paginação incompleta do Supabase amigos_usuarios.');
+        }
         break;
       } catch (error) {
         const missingColumn = error.missingColumn;
@@ -1496,6 +1548,7 @@ function createServer(options = {}) {
       if (!previousUser && profile.phone) user.phone = profile.phone;
       if (!previousUser && profile.cpf) user.cpf = profile.cpf;
       if (!previousUser && profile.pixKey) user.pixKey = profile.pixKey;
+      if (!previousUser && profile.referredBy) user.referredBy = profile.referredBy;
       user.email = email;
       user.role = 'admin';
       user.adminAccessProvisioned = true;
@@ -1689,6 +1742,7 @@ function createServer(options = {}) {
         const phone = typeof body.phone === 'string' ? body.phone.trim() : '';
         const pixKeyType = typeof body.pixKeyType === 'string' ? body.pixKeyType : '';
         const pixKey = typeof body.pixKey === 'string' ? body.pixKey.trim() : '';
+        const referralCode = typeof body.referralCode === 'string' ? body.referralCode.trim() : '';
 
         if (name.length < 2 || name.length > 80) {
           throw new HttpError(400, 'Informe um nome entre 2 e 80 caracteres.', 'INVALID_NAME');
@@ -1710,6 +1764,12 @@ function createServer(options = {}) {
         }
         if (!isValidPixKey(pixKeyType, pixKey)) {
           throw new HttpError(400, 'Confira o tipo e o formato da chave Pix informada.', 'INVALID_PIX_KEY');
+        }
+        const referralEntry = referralCode && referralCode.length <= 128
+          ? Object.entries(users.users).find(([, user]) => user.referralCode === referralCode)
+          : null;
+        if (body.referralCode !== undefined && (typeof body.referralCode !== 'string' || !referralEntry)) {
+          throw new HttpError(400, 'O link de indicação é inválido ou não está mais disponível.', 'INVALID_REFERRAL');
         }
         if (users.users[email]) {
           throw new HttpError(409, 'Já existe uma conta com este e-mail.', 'EMAIL_IN_USE');
@@ -1735,7 +1795,8 @@ function createServer(options = {}) {
               pixKey: pixKey ? {
                 type: pixKeyType,
                 value: normalizePixKey(pixKeyType, pixKey)
-              } : null
+              } : null,
+              referredBy: referralEntry && referralEntry[0]
             });
             setSession(response, request, authenticatedSessions, email);
             sendJson(response, 201, {
@@ -1747,6 +1808,9 @@ function createServer(options = {}) {
 
           const salt = randomBytes(16);
           const derivedKey = await scryptAsync(password, salt, 64);
+          if (referralEntry && users.users[referralEntry[0]] !== referralEntry[1]) {
+            throw new HttpError(400, 'O link de indicação é inválido ou não está mais disponível.', 'INVALID_REFERRAL');
+          }
           const user = {
             name,
             email,
@@ -1757,6 +1821,7 @@ function createServer(options = {}) {
             passwordHash: `${salt.toString('hex')}:${derivedKey.toString('hex')}`,
             state: createInitialState()
           };
+          if (referralEntry) user.referredBy = referralEntry[0];
           if (phone) user.phone = `+55${normalizeBrazilianPhone(phone)}`;
           if (pixKey) {
             user.pixKey = {
@@ -1855,6 +1920,29 @@ function createServer(options = {}) {
             }
           }
           : { authenticated: false });
+        return;
+      }
+
+      if (request.method === 'GET' && url.pathname === '/api/referrals') {
+        const user = email && users.users[email];
+        if (!user) throw new HttpError(401, 'Entre na sua conta para ver suas indicações.', 'AUTHENTICATION_REQUIRED');
+        if (!user.referralCode) {
+          await withStoreWrite(async () => {
+            if (user.referralCode) return;
+            user.referralCode = createReferralCode(users);
+            try {
+              await writeUsers(users);
+            } catch (error) {
+              delete user.referralCode;
+              throw getUserStoreWriteError(error, 'salvar o código de indicação');
+            }
+          });
+        }
+        response.setHeader('Cache-Control', 'no-store');
+        sendJson(response, 200, {
+          referralLink: `/?ref=${encodeURIComponent(user.referralCode)}`,
+          referrals: getReferralUsers(users, email, user).map(maskReferral)
+        });
         return;
       }
 
@@ -3079,9 +3167,10 @@ function createServer(options = {}) {
           queueList,
           cycleQueueList,
           extraPaymentPlans: getExtraPaymentPlans(users, cycleQueueList),
-          users: Object.entries(users.users).map(([userEmail, user]) =>
-            getAdminUserOverview(userEmail, user)
-          ),
+          users: Object.entries(users.users).map(([userEmail, user]) => ({
+            ...getAdminUserOverview(userEmail, user),
+            referrals: getReferralUsers(users, userEmail, user)
+          })),
           paymentPlans: [
             ...PAYMENT_PLAN_AMOUNTS.map((amount) => ({
               unitValue: amount,

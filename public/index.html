@@ -311,6 +311,10 @@
       color: var(--navy);
     }
     .buy-dialog-close:hover:not(:disabled) { background: #d9e6fb; }
+    .referral-link { display: block; width: 100%; padding: 10px; border: 1px solid #cbd9ef; border-radius: 9px; font: inherit; }
+    .referral-copy { margin-top: 10px; }
+    .referral-list { padding-left: 22px; overflow-wrap: anywhere; }
+    .referral-list li { margin-bottom: 10px; }
     .buy-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
     .buy-dialog-header[hidden], .buy-options[hidden] { display: none; }
     .buy-option { min-height: 58px; border: 1px solid #173fae; background: #1d4ed8; color: #fff; font-size: 1.05rem; }
@@ -992,6 +996,7 @@
       </section>
       <section id="admin-section-referrals" class="admin-section" role="tabpanel" data-admin-section="referrals" aria-labelledby="admin-title" hidden>
         <h2>Links e indicações</h2>
+        <button id="admin-own-referrals" class="buy-dialog-close" type="button">Meu link de indicação</button>
         <p class="admin-section-description">Código e link por usuário e indicações registradas.</p>
         <div class="admin-table-wrap">
           <table class="admin-table">
@@ -1043,6 +1048,21 @@
           <p id="cash-history-empty" class="admin-empty" hidden>Nenhum lançamento registrado.</p>
         </section>
       </div>
+    </dialog>
+
+    <dialog id="referral-dialog" class="buy-dialog" aria-labelledby="referral-title">
+      <div class="buy-dialog-header">
+        <h2 id="referral-title" class="buy-dialog-title">Link de indicação</h2>
+        <form method="dialog"><button class="buy-dialog-close" type="submit">Fechar</button></form>
+      </div>
+      <p class="buy-dialog-description">Compartilhe seu link para convidar amigos.</p>
+      <label for="referral-link">Seu link de indicação</label>
+      <input id="referral-link" class="referral-link" type="text" readonly>
+      <button id="referral-copy" class="referral-copy" type="button" disabled>Copiar</button>
+      <p id="referral-status" class="pix-copy-status" role="status" aria-live="polite"></p>
+      <h3>Seus indicados</h3>
+      <p id="referral-list-status" role="status" aria-live="polite"></p>
+      <ul id="referral-list" class="referral-list"></ul>
     </dialog>
 
     <dialog id="buy-dialog" class="buy-dialog" aria-labelledby="buy-dialog-title">
@@ -1231,6 +1251,13 @@
     const registerTab = document.querySelector('#register-tab');
     const loginForm = document.querySelector('#login-form');
     const registerForm = document.querySelector('#register-form');
+    const referralDialog = document.querySelector('#referral-dialog');
+    const referralLink = document.querySelector('#referral-link');
+    const referralCopy = document.querySelector('#referral-copy');
+    const referralStatus = document.querySelector('#referral-status');
+    const referralList = document.querySelector('#referral-list');
+    const referralListStatus = document.querySelector('#referral-list-status');
+    let referralRequestVersion = 0;
     const adminPanel = document.querySelector('#admin-panel');
     const adminMessage = document.querySelector('#admin-message');
     const adminPixForm = document.querySelector('#admin-pix-form');
@@ -2747,6 +2774,8 @@
           throw new Error('As senhas não coincidem.');
         }
         if (endpoint === '/api/register') {
+          const referralCode = new URL(window.location.href).searchParams.get('ref');
+          if (referralCode !== null) values.referralCode = referralCode;
           values.cpf = values.cpf.replace(/[.\-\s]/g, '');
           values.phone = values.phone.trim();
           if (!isValidBrazilianPhone(values.phone)) {
@@ -2773,6 +2802,11 @@
           method: 'POST',
           body: JSON.stringify(values)
         });
+        if (endpoint === '/api/register') {
+          const url = new URL(window.location.href);
+          url.searchParams.delete('ref');
+          history.replaceState(history.state, '', url);
+        }
         form.reset();
         await showAccount(result.user);
       } catch (error) {
@@ -3532,6 +3566,54 @@
         detail: { action }
       }));
     }
+    async function openReferrals() {
+      if (!referralDialog.open) referralDialog.showModal();
+      const requestVersion = ++referralRequestVersion;
+      referralLink.value = '';
+      referralCopy.disabled = true;
+      referralStatus.textContent = '';
+      referralList.replaceChildren();
+      referralListStatus.textContent = 'Carregando indicações...';
+      try {
+        const data = await request('/api/referrals');
+        if (requestVersion !== referralRequestVersion) return;
+        referralLink.value = new URL(data.referralLink, window.location.origin).href;
+        referralCopy.disabled = false;
+        referralListStatus.textContent = data.referrals.length ? '' : 'Você ainda não tem indicados.';
+        data.referrals.forEach((referral) => {
+          const item = document.createElement('li');
+          item.textContent = referral.email ? `${referral.name} — ${referral.email}` : referral.name;
+          referralList.append(item);
+        });
+      } catch (error) {
+        if (requestVersion !== referralRequestVersion) return;
+        referralListStatus.textContent = `Não foi possível carregar as indicações: ${error.message}`;
+      }
+    }
+
+    referralDialog.addEventListener('close', () => {
+      referralRequestVersion++;
+      referralLink.value = '';
+      referralList.replaceChildren();
+      referralListStatus.textContent = '';
+      referralStatus.textContent = '';
+      referralCopy.disabled = true;
+    });
+    referralCopy.addEventListener('click', async () => {
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          await navigator.clipboard.writeText(referralLink.value);
+        } else {
+          referralLink.focus();
+          referralLink.select();
+          if (!document.execCommand('copy')) throw new Error('A cópia automática não está disponível neste navegador.');
+        }
+        referralStatus.textContent = 'Link copiado!';
+      } catch (error) {
+        referralStatus.textContent = `Não foi possível copiar o link: ${error.message}`;
+      }
+    });
+    document.querySelector('#admin-own-referrals').addEventListener('click', openReferrals);
     window.addEventListener('amigos-menu-action', (event) => {
       if (event.detail.action === 'Comprar posições' && !buyDialog.open) {
         buyDialog.showModal();
@@ -3542,6 +3624,8 @@
         if (!queueDialog.open) queueDialog.showModal();
       } else if (event.detail.action === 'Saques') {
         openWithdrawalScreen();
+      } else if (event.detail.action === 'Link de indicação') {
+        openReferrals();
       }
     });
     menuDropdown.querySelectorAll('[data-menu-action]').forEach((option) => {

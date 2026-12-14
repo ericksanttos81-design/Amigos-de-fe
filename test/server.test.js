@@ -48,6 +48,66 @@ function cpfForTest(seed) {
   return `${base}${firstDigit}${secondDigit}`;
 }
 
+test('registra indicações, mascara os dados e mantém o vínculo após reiniciar', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-referrals-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  const salt = randomBytes(16);
+  const password = 'senha-segura-123';
+  const passwordHash = `${salt.toString('hex')}:${scryptSync(password, salt, 64).toString('hex')}`;
+  await fs.writeFile(usersFilePath, JSON.stringify({
+    users: {
+      'dono@example.com': { name: 'Dono Antigo', email: 'dono@example.com', passwordHash, state: createInitialState() },
+      'outro@example.com': { name: 'Outro', email: 'outro@example.com', passwordHash, state: createInitialState() }
+    }
+  }));
+  let server = createServer({ usersFilePath });
+  const start = () => new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const close = () => new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  await start();
+  context.after(async () => {
+    if (server.listening) await close();
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const baseUrl = () => `http://127.0.0.1:${server.address().port}`;
+  const login = async (email) => {
+    const response = await fetch(`${baseUrl()}/api/login`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password })
+    });
+    assert.equal(response.status, 200);
+    return response.headers.get('set-cookie').split(';', 1)[0];
+  };
+  const referrals = (cookie) => fetch(`${baseUrl()}/api/referrals`, { headers: { Cookie: cookie } });
+  assert.equal((await fetch(`${baseUrl()}/api/referrals`)).status, 401);
+  const ownerCookie = await login('dono@example.com');
+  const initial = await (await referrals(ownerCookie)).json();
+  assert.deepEqual(initial.referrals, []);
+  const code = new URL(initial.referralLink, baseUrl()).searchParams.get('ref');
+  assert.ok(code);
+  const register = (email, cpf, referralCode) => fetch(`${baseUrl()}/api/register`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'Leila Pereira', email, cpf: cpfForTest(cpf), password, referralCode })
+  });
+  const invalid = await register('invalido@example.com', 921, 'NAOEXISTE');
+  assert.equal(invalid.status, 400);
+  assert.equal((await invalid.json()).code, 'INVALID_REFERRAL');
+  assert.equal((await register('invalido@example.com', 921, '')).status, 400);
+  assert.equal((await register('leila@example.com', 922, code)).status, 201);
+  assert.equal((await register('li@example.com', 923, code)).status, 201);
+  const list = await (await referrals(ownerCookie)).json();
+  assert.deepEqual(list.referrals, [
+    { name: 'Le*** Per***', email: 'le***@***' },
+    { name: 'Le*** Per***', email: 'l***@***' }
+  ]);
+  const otherCookie = await login('outro@example.com');
+  assert.deepEqual((await (await referrals(otherCookie)).json()).referrals, []);
+  await close();
+  server = createServer({ usersFilePath });
+  await start();
+  const restartedCookie = await login('dono@example.com');
+  assert.deepEqual(await (await referrals(restartedCookie)).json(), list);
+});
+
 test('serve o logótipo Amigos de Fé como PNG', async (context) => {
   const server = createServer();
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -802,12 +862,20 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
       if (options.method === 'GET') return new Response(JSON.stringify([...cashRows].reverse()), { status: 200 });
     }
     if (options.method === 'GET') {
-      const rows = table === 'amigos_usuarios'
+      let rows = table === 'amigos_usuarios'
         ? [...supabaseRows.values()]
         : [...supabaseSettingsRows.values()].filter((row) => row.setting_name === 'payment_plans');
+      const headers = { 'Content-Type': 'application/json' };
+      if (table === 'amigos_usuarios') {
+        rows.sort((a, b) => a.email.localeCompare(b.email));
+        const total = rows.length;
+        const offset = Number(url.searchParams.get('offset')) || 0;
+        rows = rows.slice(offset, offset + 2);
+        headers['Content-Range'] = rows.length ? `${offset}-${offset + rows.length - 1}/${total}` : `*/${total}`;
+      }
       return new Response(JSON.stringify(rows), {
         status: 200,
-        headers: { 'Content-Type': 'application/json' }
+        headers
       });
     }
     if (options.method === 'POST') {
@@ -945,6 +1013,7 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
       email: 'pix@example.com',
       cpf: cpfForTest(31),
       password: 'senha-segura-123',
+      referralCode: supabaseRows.get('ericksanttos81@gmail.com').user_data.referralCode,
       pixKeyType: 'email',
       pixKey: 'chave@example.com'
     })
@@ -961,6 +1030,7 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
   });
   assert.equal(supabaseRows.get('pix@example.com').cpf, cpfForTest(31));
   assert.equal(supabaseRows.get('pix@example.com').user_data.cpf, cpfForTest(31));
+  assert.equal(supabaseRows.get('pix@example.com').user_data.referredBy, 'ericksanttos81@gmail.com');
 
   const paymentPlans = Object.fromEntries([5, 10, 15, 20, 25].map((amount) => [
     amount,
@@ -1026,6 +1096,8 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
   });
   assert.equal(adminLogin.status, 200);
   const restartedAdminCookie = adminLogin.headers.get('set-cookie').split(';', 1)[0];
+  const savedReferrals = await fetch(`${restartedUrl}/api/referrals`, { headers: { Cookie: restartedAdminCookie } });
+  assert.deepEqual((await savedReferrals.json()).referrals, [{ name: 'Pes*** P***', email: 'p***@***' }]);
   const reversePurchase = await fetch(`${restartedUrl}/api/admin/purchases/cash-purchase/status`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Cookie: restartedAdminCookie },
