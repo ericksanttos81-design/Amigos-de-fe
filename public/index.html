@@ -753,7 +753,7 @@
         </div>
         <button id="toggle-pix-fields" class="secondary" type="button" aria-expanded="false" aria-controls="pix-fields">Cadastrar chave Pix</button>
         <div id="pix-fields" class="pix-fields" hidden>
-          <p class="pix-help">Opcional. Se informada, a chave será associada à sua conta; ela não é usada para pagamentos nesta simulação.</p>
+          <p class="pix-help">Obrigatório. A chave será associada à sua conta e usada nas solicitações de saque.</p>
           <label class="field">Tipo de chave
             <select id="pix-key-type" name="pixKeyType">
               <option value="">Selecione um tipo</option>
@@ -765,7 +765,7 @@
           <label class="field">Valor da chave Pix
             <input id="pix-key" name="pixKey" type="text" autocomplete="off" placeholder="Selecione o tipo de chave">
           </label>
-          <p id="pix-key-help" class="pix-help" role="status" aria-live="polite">A chave Pix é opcional.</p>
+          <p id="pix-key-help" class="pix-help" role="status" aria-live="polite">A chave Pix é obrigatória.</p>
         </div>
         <button type="submit">Criar conta</button>
       </form>
@@ -875,7 +875,7 @@
         <p class="admin-section-description">Dados das contas persistidas na plataforma, visíveis somente para ADM.</p>
         <div class="admin-table-wrap">
           <table class="admin-table">
-            <thead><tr><th>Nome</th><th>E-mail</th><th>Telefone</th><th>Chave Pix</th><th>Perfil</th><th>Acesso</th></tr></thead>
+            <thead><tr><th>Nome</th><th>E-mail</th><th>Telefone</th><th>Chave Pix</th><th>Perfil</th><th>Acesso</th><th>Excluir</th></tr></thead>
             <tbody id="admin-users-body"></tbody>
           </table>
         </div>
@@ -1408,7 +1408,7 @@
       };
       const hint = hints[pixKeyTypeInput.value];
       pixKeyInput.placeholder = hint ? hint[1] : 'Selecione o tipo de chave';
-      pixKeyHelp.textContent = hint ? hint[0] : 'A chave Pix é opcional.';
+      pixKeyHelp.textContent = hint ? hint[0] : 'A chave Pix é obrigatória.';
       pixKeyInput.inputMode = pixKeyTypeInput.value === 'cpf' ? 'numeric' : 'text';
     }
 
@@ -2066,7 +2066,7 @@
       const withdrawals = users.flatMap((user) => (Array.isArray(user.withdrawals) ? user.withdrawals : [])
         .filter((withdrawal) => withdrawal && typeof withdrawal === 'object')
         .map((withdrawal) => {
-          const pixKey = withdrawal.pixKey || user.pixKey;
+          const pixKey = withdrawal.status === 'pendente' ? (user.pixKey || withdrawal.pixKey) : (withdrawal.pixKey || user.pixKey);
           return [
             safeText(user.name || 'Sem nome'),
             safeText(pixKey ? pixKey.value : 'Não cadastrada'),
@@ -2096,11 +2096,14 @@
         user.name,
         user.email,
         user.phone || 'Não informado',
-        user.pixKey ? `${user.pixKey.type}: ${user.pixKey.value}` : 'Não cadastrada',
+        user.pixKey ? `<span>${escapeHtml(`${user.pixKey.type}: ${user.pixKey.value}`)}</span> <button type="button" class="adm-btn-editar" data-user-action="edit-pix" data-user-email="${encodeURIComponent(user.email)}" data-pix-value="${encodeURIComponent(user.pixKey.value)}" style="margin-left:6px;padding:2px 8px;font-size:12px;">Editar</button>` : `<span>Não cadastrada</span> <button type="button" class="adm-btn-editar" data-user-action="edit-pix" data-user-email="${encodeURIComponent(user.email)}" data-pix-value="" style="margin-left:6px;padding:2px 8px;font-size:12px;">Editar</button>`,
         user.role === 'admin' ? 'ADM' : 'Usuário',
         user.depositLock && user.depositLock.active
           ? `Bloqueado — depósito R$ ${user.depositLock.amount} (${user.depositLock.quantity} × R$ ${user.depositLock.unitValue})`
-          : 'Liberado'
+          : 'Liberado',
+        user.role === 'admin'
+          ? '-'
+          : `<button type="button" class="adm-btn-rejeitar" data-user-action="delete-user" data-user-email="${encodeURIComponent(user.email)}" data-user-name="${encodeURIComponent(user.name || 'Sem nome')}">Excluir</button>`
       ]));
       renderAdminTable(document.querySelector('#admin-purchases-body'), document.querySelector('#admin-purchases-empty'), purchases);
       renderAdminTable(document.querySelector('#admin-processed-body'), document.querySelector('#admin-processed-empty'), processedPurchases);
@@ -2188,6 +2191,55 @@
         submitButton.disabled = false;
       }
     }
+
+    function escapeHtml(value) {
+      return String(value).replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
+    }
+
+    document.querySelector('#admin-users-body').addEventListener('click', async (event) => {
+      const button = event.target.closest('button[data-user-action]');
+      if (!button) return;
+      const targetEmail = decodeURIComponent(button.dataset.userEmail);
+      const action = button.dataset.userAction;
+      let endpoint;
+      let payload;
+      let successMessage;
+      if (action === 'edit-pix') {
+        const current = decodeURIComponent(button.dataset.pixValue || '');
+        const entered = window.prompt(`Chave Pix de ${targetEmail}:`, current);
+        if (entered === null) return;
+        const pixKey = entered.trim();
+        if (!pixKey) {
+          adminMessage.dataset.status = 'error';
+          adminMessage.textContent = 'Chave Pix não adicionada';
+          return;
+        }
+        const digits = pixKey.replace(/\D/g, '');
+        const pixKeyType = pixKey.includes('@') ? 'email' : (/^[\d.\-\s]+$/.test(pixKey) && digits.length === 11 ? 'cpf' : 'random');
+        endpoint = '/api/admin/users/pix-key';
+        payload = { email: targetEmail, pixKeyType, pixKey };
+        successMessage = 'Chave Pix atualizada.';
+      } else if (action === 'delete-user') {
+        const name = decodeURIComponent(button.dataset.userName);
+        if (!window.confirm(`Tem certeza que deseja excluir permanentemente a conta de ${name} (${targetEmail})? Esta ação não poderá ser desfeita.`)) return;
+        endpoint = '/api/admin/users/delete';
+        payload = { email: targetEmail };
+        successMessage = 'Conta excluída permanentemente.';
+      } else {
+        return;
+      }
+      button.disabled = true;
+      try {
+        await request(endpoint, { method: 'POST', body: JSON.stringify(payload) });
+        await loadAdminOverview({ silent: true });
+        adminMessage.dataset.status = 'success';
+        adminMessage.textContent = successMessage;
+      } catch (error) {
+        button.disabled = false;
+        adminMessage.dataset.status = 'error';
+        adminMessage.textContent = error.message;
+      }
+    });
 
     document.querySelector('#admin-withdrawals-body').addEventListener('click', async (event) => {
       const button = event.target.closest('button[data-withdrawal-decision]');
@@ -2701,7 +2753,11 @@
             throw new Error('Informe um telefone brasileiro válido com DDD.');
           }
           values.pixKey = values.pixKey.trim();
-          if (values.pixKey) {
+          if (!values.pixKey) {
+            if (pixFields.hidden) pixToggleButton.click();
+            throw new Error('Chave Pix não adicionada');
+          }
+          {
             const keyLooksValid = {
               random: /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(values.pixKey),
               email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(values.pixKey),

@@ -1,4 +1,4 @@
-const test = require('node:test');
+﻿const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
@@ -168,4 +168,125 @@ test('recupera confirmação perdida do saque salvo no Supabase sem repetir o d�
   assert.equal(row.user_data.state.balance, 20);
   const persisted = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
   assert.equal(persisted.users[email].state.balance, 20);
+});
+
+test('ADM aprova saque descontando o Caixa e rejeita devolvendo o saldo', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-withdrawal-decision-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  const password = 'senha-segura-1';
+  const salt = randomBytes(16);
+  const passwordHash = `${salt.toString('hex')}:${scryptSync(password, salt, 64).toString('hex')}`;
+  const adminEmail = 'ericksanttos81@gmail.com';
+  const userEmail = 'user@example.com';
+  const makeUser = (email, balance, extra = {}) => {
+    const state = createInitialState();
+    state.balance = balance;
+    return { name: `Nome ${email}`, email, passwordHash, state, ...extra };
+  };
+  await fs.writeFile(usersFilePath, JSON.stringify({
+    users: {
+      [adminEmail]: makeUser(adminEmail, 0, { role: 'admin', adminEmailVerified: true }),
+      [userEmail]: makeUser(userEmail, 200, { pixKey: { type: 'email', value: userEmail } })
+    }
+  }));
+  const server = createServer({ usersFilePath, supabaseEnabled: false });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const login = async (email) => (await fetch(`${url}/api/login`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password })
+  })).headers.get('set-cookie').split(';', 1)[0];
+  const userCookie = await login(userEmail);
+  const adminCookie = await login(adminEmail);
+  const post = (path_, cookie, body) => fetch(`${url}${path_}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: JSON.stringify(body)
+  });
+  assert.equal((await post('/api/withdrawals', userCookie, { amount: '30', requestId: 'w-1' })).status, 201);
+  assert.equal((await post('/api/withdrawals', userCookie, { amount: '50', requestId: 'w-2' })).status, 201);
+  const decide = (cookie, id, decision) => post('/api/admin/withdrawals/decision', cookie, { email: userEmail, id, decision });
+
+  assert.equal((await decide(userCookie, 'w-1', 'approve')).status, 403);
+  assert.equal((await decide(adminCookie, 'nao-existe', 'approve')).status, 404);
+  assert.equal((await decide(adminCookie, 'w-1', 'talvez')).status, 400);
+
+  const approved = await decide(adminCookie, 'w-1', 'approve');
+  assert.equal(approved.status, 200);
+  assert.equal((await approved.json()).withdrawal.status, 'aprovado');
+  assert.equal((await (await decide(adminCookie, 'w-1', 'approve')).json()).duplicate, true);
+  assert.equal((await decide(adminCookie, 'w-1', 'reject')).status, 409);
+
+  const rejected = await decide(adminCookie, 'w-2', 'reject');
+  assert.equal((await rejected.json()).balance, 170);
+  assert.equal((await decide(adminCookie, 'w-2', 'approve')).status, 409);
+
+  const state = await (await fetch(`${url}/api/state`, { headers: { Cookie: userCookie } })).json();
+  assert.equal(state.balance, 170);
+  const cash = await (await fetch(`${url}/api/admin/cash`, { headers: { Cookie: adminCookie } })).json();
+  assert.equal(cash.totalExitsCents, '3000');
+  assert.equal(cash.entries.length, 1);
+  assert.match(cash.entries[0].description, /^Saque — .*user@example\.com/);
+  const persisted = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
+  assert.deepEqual(persisted.users[userEmail].withdrawals.map((item) => item.status), ['aprovado', 'rejeitado']);
+});
+
+test('ADM edita a chave Pix e exclui contas comuns sem afetar o Caixa', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-user-admin-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  const password = 'senha-segura-1';
+  const salt = randomBytes(16);
+  const passwordHash = `${salt.toString('hex')}:${scryptSync(password, salt, 64).toString('hex')}`;
+  const adminEmail = 'ericksanttos81@gmail.com';
+  const userEmail = 'user@example.com';
+  const makeUser = (email, extra = {}) => ({
+    name: `Nome ${email}`, email, passwordHash, state: { ...createInitialState(), balance: 100 },
+    pixKey: { type: 'email', value: email }, ...extra
+  });
+  await fs.writeFile(usersFilePath, JSON.stringify({
+    users: {
+      [adminEmail]: makeUser(adminEmail, { role: 'admin', adminEmailVerified: true }),
+      [userEmail]: makeUser(userEmail)
+    },
+    cashPurchaseEntries: [{ id: '00000000-0000-4000-8000-000000000001', type: 'entrada', amount_cents: 500,
+      description: 'Histórico', occurred_at: '2026-01-01T00:00:00.000Z', created_at: '2026-01-01T00:00:00.000Z' }]
+  }));
+  const server = createServer({ usersFilePath, supabaseEnabled: false });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const login = (email) => fetch(`${url}/api/login`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password })
+  });
+  const userCookie = (await login(userEmail)).headers.get('set-cookie').split(';', 1)[0];
+  const adminCookie = (await login(adminEmail)).headers.get('set-cookie').split(';', 1)[0];
+  const post = (route, cookie, body) => fetch(`${url}${route}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: JSON.stringify(body)
+  });
+
+  const edit = { email: userEmail, pixKeyType: 'email', pixKey: 'Novo@Example.com' };
+  assert.equal((await post('/api/admin/users/pix-key', userCookie, edit)).status, 403);
+  assert.equal((await post('/api/admin/users/pix-key', adminCookie, { ...edit, pixKey: '  ' })).status, 400);
+  assert.equal((await post('/api/admin/users/pix-key', adminCookie, { ...edit, pixKey: 'invalida' })).status, 400);
+  assert.equal((await post('/api/admin/users/pix-key', adminCookie, edit)).status, 200);
+  assert.equal((await post('/api/withdrawals', userCookie, { amount: '30', requestId: 'w-1' })).status, 201);
+  const persisted = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
+  assert.equal(persisted.users[userEmail].pixKey.value, 'novo@example.com');
+  assert.equal(persisted.users[userEmail].withdrawals[0].pixKey.value, 'novo@example.com');
+
+  assert.equal((await post('/api/admin/users/delete', userCookie, { email: userEmail })).status, 403);
+  assert.equal((await post('/api/admin/users/delete', adminCookie, { email: adminEmail })).status, 403);
+  assert.equal((await post('/api/admin/users/delete', adminCookie, { email: 'nao@example.com' })).status, 404);
+  assert.equal((await post('/api/admin/users/delete', adminCookie, { email: userEmail })).status, 200);
+  assert.equal((await login(userEmail)).status, 401);
+  assert.equal((await fetch(`${url}/api/state`, { headers: { Cookie: userCookie } })).status, 401);
+  const overview = await (await fetch(`${url}/api/admin/overview`, { headers: { Cookie: adminCookie } })).json();
+  assert.deepEqual(overview.users.map((item) => item.email), [adminEmail]);
+  const cash = await (await fetch(`${url}/api/admin/cash`, { headers: { Cookie: adminCookie } })).json();
+  assert.equal(cash.totalEntriesCents, '500');
+  assert.equal(JSON.parse(await fs.readFile(usersFilePath, 'utf8')).users[userEmail], undefined);
 });

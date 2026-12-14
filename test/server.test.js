@@ -17,6 +17,22 @@ const createServer = (options = {}) => createServerWithOptions({
   supabaseEnabled: false
 });
 
+// O cadastro exige chave Pix; os testes que não tratam desse campo recebem uma chave padrão.
+const nativeFetch = global.fetch;
+global.fetch = (input, options = {}) => {
+  if (String(input).endsWith('/api/register') && typeof options.body === 'string' &&
+      !(options.headers && options.headers['X-Test-No-Pix-Default'])) {
+    const body = JSON.parse(options.body);
+    if (!('pixKey' in body)) {
+      return nativeFetch(input, {
+        ...options,
+        body: JSON.stringify({ ...body, pixKeyType: 'email', pixKey: 'pix-padrao@example.com' })
+      });
+    }
+  }
+  return nativeFetch(input, options);
+};
+
 function cpfForTest(seed) {
   const base = String(seed).padStart(9, '0').slice(-9);
   const calculateDigit = (partial, initialWeight) => {
@@ -654,7 +670,7 @@ test('valida e persiste o telefone e mantém compatibilidade com cadastros sem o
   assert.equal(persisted.users['legado@example.com'].phone, undefined);
 });
 
-test('mantém o Pix opcional e valida e persiste os três tipos de chave informados', async (context) => {
+test('torna a chave Pix obrigatória no cadastro', async (context) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'position-simulator-'));
   const usersFile = path.join(directory, 'users.json');
   const server = createServer({ usersFilePath: usersFile, sendRecoveryEmail: null });
@@ -683,7 +699,9 @@ test('mantém o Pix opcional e valida e persiste os três tipos de chave informa
     });
   }
 
-  assert.equal((await register('sem-pix@example.com', 'cpf', '')).status, 201);
+  const withoutPix = await register('sem-pix@example.com', 'cpf', '   ');
+  assert.equal(withoutPix.status, 400);
+  assert.equal((await withoutPix.json()).error, 'Chave Pix não adicionada');
   assert.equal((await register('email-pix@example.com', 'email', 'CHAVE@EXAMPLE.COM')).status, 201);
   assert.equal((await register('cpf-pix@example.com', 'cpf', '529.982.247-25')).status, 201);
   assert.equal((await register('aleatoria-pix@example.com', 'random', 'A1B2C3D4-E5F6-4789-A012-3456789ABCDE')).status, 201);
@@ -693,7 +711,7 @@ test('mantém o Pix opcional e valida e persiste os três tipos de chave informa
   assert.equal((await register('sem-tipo@example.com', '', 'chave@example.com')).status, 400);
 
   const persisted = JSON.parse(await fs.readFile(usersFile, 'utf8'));
-  assert.equal(persisted.users['sem-pix@example.com'].pixKey, undefined);
+  assert.equal(persisted.users['sem-pix@example.com'], undefined);
   assert.deepEqual(persisted.users['email-pix@example.com'].pixKey, {
     type: 'email',
     value: 'chave@example.com'

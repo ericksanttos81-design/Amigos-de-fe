@@ -1072,6 +1072,10 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
+  async function deleteUser(email) {
+    await request('amigos_usuarios', 'DELETE', `?email=eq.${encodeURIComponent(email)}`, null, 'return=minimal');
+  }
+
   async function decideWithdrawal(email, withdrawalId, decision, entry, processedAt) {
     return request('rpc/amigos_decidir_saque', 'POST', '', {
       p_email: email,
@@ -1082,7 +1086,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
-  return { load, save, loadPaymentPlans, savePaymentPlans, loadCash, saveCash, setCashAutomatic, resetTestData, approvePurchase, processCashStep, approveCyclePosition, approveCycleRepurchase, approveCycleReentry, approveCycleStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal };
+  return { load, save, loadPaymentPlans, savePaymentPlans, loadCash, saveCash, setCashAutomatic, resetTestData, approvePurchase, processCashStep, approveCyclePosition, approveCycleRepurchase, approveCycleReentry, approveCycleStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteUser };
 }
 
 function createRecoveryEmailSender(env = process.env) {
@@ -1701,7 +1705,10 @@ function createServer(options = {}) {
         if (phone && !isValidBrazilianPhone(phone)) {
           throw new HttpError(400, 'Informe um telefone brasileiro válido com DDD.', 'INVALID_PHONE');
         }
-        if (pixKey && !isValidPixKey(pixKeyType, pixKey)) {
+        if (!pixKey) {
+          throw new HttpError(400, 'Chave Pix não adicionada', 'PIX_KEY_REQUIRED');
+        }
+        if (!isValidPixKey(pixKeyType, pixKey)) {
           throw new HttpError(400, 'Confira o tipo e o formato da chave Pix informada.', 'INVALID_PIX_KEY');
         }
         if (users.users[email]) {
@@ -2873,6 +2880,87 @@ function createServer(options = {}) {
           console.error('Falha ao atualizar bloqueio em tempo real:', error);
         });
         response.write(': conectado\n\n');
+        return;
+      }
+
+      if (request.method === 'POST' && ['/api/admin/users/pix-key', '/api/admin/users/delete'].includes(url.pathname)) {
+        if (!email || !users.users[email]) {
+          throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
+        }
+        if (!isAuthorizedAdministrator(users.users[email], email)) {
+          throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
+        }
+        const body = await readBody(request);
+        const targetEmail = body && typeof body.email === 'string' ? normalizeEmailAddress(body.email) : '';
+        if (!targetEmail) throw new HttpError(400, 'Informe a conta do usuário.', 'INVALID_USER');
+
+        if (url.pathname === '/api/admin/users/pix-key') {
+          const pixKeyType = typeof body.pixKeyType === 'string' ? body.pixKeyType : '';
+          const pixKey = typeof body.pixKey === 'string' ? body.pixKey.trim() : '';
+          if (!pixKey) throw new HttpError(400, 'Chave Pix não adicionada', 'PIX_KEY_REQUIRED');
+          if (!isValidPixKey(pixKeyType, pixKey)) {
+            throw new HttpError(400, 'Confira o tipo e o formato da chave Pix informada.', 'INVALID_PIX_KEY');
+          }
+          const updatedPixKey = { type: pixKeyType, value: normalizePixKey(pixKeyType, pixKey) };
+          const result = await withStoreWrite(async () => {
+            const target = users.users[targetEmail];
+            if (!target) throw new HttpError(404, 'Usuário não encontrado.', 'USER_NOT_FOUND');
+            const previousPixKey = target.pixKey;
+            target.pixKey = updatedPixKey;
+            try {
+              await writeUsers(users);
+            } catch (error) {
+              if (previousPixKey === undefined) delete target.pixKey;
+              else target.pixKey = previousPixKey;
+              console.error('Falha ao salvar a chave Pix do usuário:', error);
+              throw new HttpError(503, 'Não foi possível salvar a chave Pix. Verifique o armazenamento e tente novamente.', 'PIX_KEY_STORAGE_FAILED');
+            }
+            return { email: targetEmail, pixKey: updatedPixKey };
+          });
+          sendJson(response, 200, result);
+          return;
+        }
+
+        await withStoreWrite(async () => {
+          const target = users.users[targetEmail];
+          if (!target) throw new HttpError(404, 'Usuário não encontrado.', 'USER_NOT_FOUND');
+          if (targetEmail === email || target.role === 'admin' || isAuthorizedAdministrator(target, targetEmail)) {
+            throw new HttpError(403, 'Contas de ADM não podem ser excluídas.', 'ADMIN_DELETE_FORBIDDEN');
+          }
+          if (supabaseStore) {
+            try {
+              await supabaseStore.deleteUser(targetEmail);
+            } catch (error) {
+              console.error('Falha ao excluir a conta no Supabase:', error);
+              throw new HttpError(503, 'Não foi possível excluir a conta. Verifique o armazenamento e tente novamente.', 'USER_DELETE_STORAGE_FAILED');
+            }
+            delete users.users[targetEmail];
+            try {
+              await saveUsers(users, usersFilePath);
+            } catch (error) {
+              console.error('A conta foi excluída no Supabase, mas a cópia local não pôde ser atualizada:', error);
+            }
+            return;
+          }
+          delete users.users[targetEmail];
+          try {
+            await saveUsers(users, usersFilePath);
+          } catch (error) {
+            users.users[targetEmail] = target;
+            console.error('Falha ao excluir a conta no armazenamento local:', error);
+            throw new HttpError(503, 'Não foi possível excluir a conta. Tente novamente.', 'USER_DELETE_STORAGE_FAILED');
+          }
+        });
+        for (const [sessionId, sessionEmail] of authenticatedSessions) {
+          if (sessionEmail === targetEmail) authenticatedSessions.delete(sessionId);
+        }
+        for (const clients of [queueEventClients, accountEventClients]) {
+          for (const client of clients) {
+            if (!readSession(client.request, authenticatedSessions)) client.response.end();
+            else client.response.write(clients === queueEventClients ? 'data: fila-atualizada\n\n' : 'data: bloqueio-atualizado\n\n');
+          }
+        }
+        sendJson(response, 200, { deleted: true });
         return;
       }
 
