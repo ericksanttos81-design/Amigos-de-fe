@@ -1360,3 +1360,146 @@ test('etapa 3 automática espera desbloqueio existente antes de pagar e criar no
   assert.notEqual(block.id, 'old-block');
   assert.equal(overview.queueList[5].length, 0);
 });
+
+test('etapa 1 automática aguarda compra correspondente desbloquear o primeiro usuário', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-auto-block-stage1-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  const users = makeUsers();
+  const state = users[userEmail].state;
+  state.balance = 0;
+  state.positionPurchases = [
+    { id: 'initial', unitValue: 5, quantity: 1, status: 'aprovado', approvedAt: 1, balanceCredited: false },
+    { id: 'matching', unitValue: 5, quantity: 1, status: 'pendente' }
+  ];
+  state.manualCycleBlock = {
+    active: true, id: 'block', sourceType: 'purchase', sourceId: 'initial',
+    positionIndex: 0, approvedAt: 1, unitValue: 5, quantity: 1, amount: 5
+  };
+  await fs.writeFile(usersFilePath, JSON.stringify({
+    users,
+    cashPurchaseEntries: [{ id: 'opening', type: 'entrada', amount_cents: 500,
+      description: 'Aporte', occurred_at: '2026-01-01T00:00:00.000Z', created_at: '2026-01-01T00:00:00.000Z' }]
+  }));
+  const server = createServer({ usersFilePath, supabaseEnabled: false });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const cookie = await login(url, adminEmail);
+  const userCookie = await login(url, userEmail);
+  const get = (route) => fetch(`${url}${route}`, { headers: { Cookie: cookie } }).then((response) => response.json());
+  const post = (route, body) => fetch(`${url}${route}`, {
+    method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+  });
+  const waitFor = async (check) => {
+    for (let attempt = 0; attempt < 120; attempt += 1) {
+      const value = await check();
+      if (value) return value;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.fail('A automação não atingiu o estado esperado.');
+  };
+
+  assert.equal((await post('/api/admin/cash/automatic', { enabled: true })).status, 200);
+  await waitFor(async () => (await get('/api/admin/cash')).automaticStatus.includes('bloqueio'));
+  assert.equal((await get('/api/admin/cash')).totalExitsCents, '0');
+  assert.equal((await get('/api/admin/overview')).queueList[5][0].purchaseId, 'initial');
+  assert.equal((await fetch(`${url}/api/queues`, { headers: { Cookie: userCookie } })).status, 423);
+
+  assert.equal((await post('/api/admin/purchases/matching/status', { status: 'aprovado' })).status, 200);
+  const cash = await waitFor(async () => {
+    const result = await get('/api/admin/cash');
+    return result.totalExitsCents === '1000' && result.automaticStatus.includes('Saldo insuficiente') && result;
+  });
+  assert.equal(cash.totalEntriesCents, '1000');
+  assert.equal(cash.entries.filter((item) => item.description.startsWith('Automático — Etapa 1')).length, 2);
+  const overview = await get('/api/admin/overview');
+  assert.equal(overview.users.find((item) => item.email === userEmail).manualCycleBlock.active, false);
+  assert.deepEqual(overview.queueList[5].map((item) => item.entryType), ['reentry', 'reentry']);
+  const userState = await fetch(`${url}/api/state`, { headers: { Cookie: userCookie } });
+  assert.equal(userState.status, 200);
+  assert.equal((await userState.json()).balance, 10);
+  assert.equal((await fetch(`${url}/api/queues`, { headers: { Cookie: userCookie } })).status, 200);
+});
+
+test('modo automático envia a primeira posição ao processamento transacional do Supabase', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-auto-supabase-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  const users = makeUsers();
+  const state = users[userEmail].state;
+  state.balance = 0;
+  users[adminEmail].referralCode = 'ADMIN';
+  users[userEmail].referralCode = 'USER';
+  state.positionPurchases = [
+    { id: 'initial', unitValue: 5, quantity: 1, status: 'aprovado', approvedAt: 1, balanceCredited: false }
+  ];
+  const rows = Object.entries(users).map(([email, user]) => ({
+    email, name: user.name, cpf: null, pix_key: null, user_data: user
+  }));
+  const calls = [];
+  let enabled = false;
+  let exits = 0;
+  const jsonResponse = (value) => new Response(JSON.stringify(value), { status: 200 });
+  const fetchImpl = async (input, options) => {
+    const table = new URL(input).pathname.split('/').pop();
+    if (table === 'amigos_usuarios' && options.method === 'GET') return jsonResponse(rows);
+    if (['amigos_pix_config', 'amigos_configuracoes'].includes(table) && options.method === 'GET') {
+      return jsonResponse([]);
+    }
+    if (table === 'amigos_caixa_configuracao') {
+      if (options.method === 'PATCH') enabled = JSON.parse(options.body).automatico;
+      return jsonResponse([{ automatico: enabled }]);
+    }
+    if (table === 'amigos_caixa_resumo') {
+      return jsonResponse({ totalEntriesCents: '500', totalExitsCents: String(exits) });
+    }
+    if (table === 'amigos_caixa' && options.method === 'GET') return jsonResponse([]);
+    if (table === 'amigos_caixa_automatico_passo') {
+      const body = JSON.parse(options.body);
+      calls.push(body);
+      const updated = structuredClone(state);
+      updated.balance = 5;
+      updated.positionPurchases[0].cycleApprovals = [0];
+      updated.positionPurchases[0].cycleDepartures = [0];
+      updated.cycleReentries = [{
+        id: 'reentry', sourceType: 'purchase', sourceId: 'initial', sourcePositionIndex: 0,
+        unitValue: 5, quantity: 1, approvedAt: 2, cycleApproved: false
+      }];
+      exits = 500;
+      return jsonResponse({ status: 'processed', email: userEmail, state: updated });
+    }
+    throw new Error(`Chamada Supabase inesperada: ${table} ${options.method}`);
+  };
+  const server = createServer({
+    usersFilePath, supabaseUrl: 'https://test.supabase.co', supabaseSecretKey: 'test-secret-key', fetchImpl
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const cookie = await login(url, adminEmail);
+  const toggle = await fetch(`${url}/api/admin/cash/automatic`, {
+    method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled: true })
+  });
+  assert.equal(toggle.status, 200);
+  let cash;
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    cash = await (await fetch(`${url}/api/admin/cash`, { headers: { Cookie: cookie } })).json();
+    if (cash.automaticStatus.includes('Saldo insuficiente')) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.match(cash.automaticStatus, /Saldo insuficiente/);
+  assert.equal(calls.length, 1);
+  assert.deepEqual({
+    email: calls[0].p_email, type: calls[0].p_type, id: calls[0].p_id,
+    index: calls[0].p_index, time: calls[0].p_time
+  }, { email: userEmail, type: 'purchase', id: 'initial', index: 0, time: 1 });
+  const overview = await (await fetch(`${url}/api/admin/overview`, { headers: { Cookie: cookie } })).json();
+  assert.equal(overview.queueList[5][0].entryType, 'reentry');
+  assert.equal(cash.totalExitsCents, '500');
+});

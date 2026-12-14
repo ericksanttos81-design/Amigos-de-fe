@@ -120,6 +120,10 @@ begin
   end if;
 
   select user_data into current_data from public.amigos_usuarios where email = p_email for update;
+  if current_data->'state'->'manualCycleBlock'->'active' = 'true'::jsonb
+     or current_data->'state'->'needsNextCycle' = 'true'::jsonb then
+    return jsonb_build_object('status', 'attention', 'message', 'O usuário da primeira posição possui outro bloqueio.');
+  end if;
   if p_type = 'purchase' then
     select value into item from jsonb_array_elements(current_data->'state'->'positionPurchases')
       where value->>'id' = p_id;
@@ -155,10 +159,6 @@ begin
     quantity := coalesce((item->>'quantity')::bigint, 1);
     required := (source->>'unitValue')::bigint * coalesce((source->>'quantity')::bigint, 1) * 2 * 100;
     if balance < required then return jsonb_build_object('status', 'insufficient'); end if;
-    if current_data->'state'->'manualCycleBlock'->'active' = 'true'::jsonb
-       or current_data->'state'->'needsNextCycle' = 'true'::jsonb then
-      return jsonb_build_object('status', 'attention', 'message', 'O usuário da primeira posição já possui um bloqueio.');
-    end if;
     if unit_value * quantity > 9999999 or p_plan_table not in ('amigos_pix_config', 'amigos_configuracoes')
        or coalesce(p_plan->>'qrCodeSrc', '') = '' or coalesce(p_plan->>'copyPasteCode', '') = ''
        or pg_catalog.to_regclass('public.' || p_plan_table) is null then

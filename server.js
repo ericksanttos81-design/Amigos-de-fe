@@ -1268,6 +1268,9 @@ function createServer(options = {}) {
     const owner = users.users[head.email];
     if (!owner || !owner.state) throw new Error('Usuário da primeira posição não encontrado.');
     const state = owner.state;
+    if (getDepositLock(state).active) {
+      return { status: 'attention', message: 'O usuário da primeira posição possui outro bloqueio.' };
+    }
     const reentries = getCycleReentries(state);
     let source;
     let required;
@@ -1292,7 +1295,7 @@ function createServer(options = {}) {
     const amount = head.unitValue * head.purchasedPositions;
     const plan = users.paymentPlans[amount];
     if (head.entryType === 'reentry') {
-      if (isAuthorizedAdministrator(owner, head.email) || getDepositLock(state).active) {
+      if (isAuthorizedAdministrator(owner, head.email)) {
         return { status: 'attention', message: 'O usuário da primeira posição não pode receber outro bloqueio.' };
       }
       if (!Number.isSafeInteger(amount) || amount > 9999999 || !plan || !plan.qrCodeSrc || !plan.copyPasteCode) {
