@@ -2097,7 +2097,7 @@
           cycleApproved: entry.cycleApproved || entry.entryType === 'reentry', approvedAt: entry.approvedAt,
           entryType: entry.entryType, repurchaseApproved: entry.repurchaseApproved,
           sourceType: entry.sourceType, sourceId: entry.sourceId, sourcePositionIndex: entry.sourcePositionIndex,
-          stage3Approved: entry.stage3Approved
+          stage3Approved: entry.stage3Approved, deleted: entry.deleted === true
         });
         if (entry.position !== null) {
           const rank = { position: entry.position, approvedAt: Number(entry.approvedAt) || 0 };
@@ -2109,9 +2109,12 @@
         }
       }));
       const rows = document.createDocumentFragment();
-      const cycleUsers = overview.users.filter((user) =>
-        String(user.email || '').trim().toLowerCase() !== 'ericksanttos81@gmail.com'
-      );
+      const cycleUsers = overview.users.filter((user) => {
+        const email = String(user.email || '').trim().toLowerCase();
+        const entries = queuesByEmail.get(email) || [];
+        return email !== 'ericksanttos81@gmail.com' &&
+          (!user.hasDeletedCycles || entries.some((entry) => !entry.deleted));
+      });
       cycleUsers.sort((a, b) => {
         const first = queueRanks.get(String(a.email || '').trim().toLowerCase());
         const second = queueRanks.get(String(b.email || '').trim().toLowerCase());
@@ -2129,7 +2132,8 @@
         const identity = addCell();
         identity.textContent = `${user.name || 'Sem nome'} (${user.email})`;
         const queueCell = addCell();
-        const entries = queuesByEmail.get(String(user.email || '').trim().toLowerCase()) || [];
+        const allEntries = queuesByEmail.get(String(user.email || '').trim().toLowerCase()) || [];
+        const entries = allEntries.filter((entry) => !entry.deleted);
         if (!entries.length) {
           queueCell.append('Sem posição na fila');
         } else {
@@ -2174,7 +2178,7 @@
           repurchaseCell.append(item);
         });
         const nextQueueCell = addCell();
-        const reentries = new Map(entries.filter((entry) => entry.entryType === 'reentry').map((entry) =>
+        const reentries = new Map(allEntries.filter((entry) => entry.entryType === 'reentry').map((entry) =>
           [JSON.stringify([entry.sourceType, entry.sourceId, entry.sourcePositionIndex]), entry]
         ));
         entries.forEach(({ amount, purchasedPositions, purchaseId, positionIndex, entryType, repurchaseApproved }) => {
@@ -2259,7 +2263,22 @@
           item.append(button);
           blockCell.append(item);
         }
-        addCell();
+        const deleteCell = addCell();
+        entries.forEach(({ amount, position, purchaseId, positionIndex, approvedAt, entryType }) => {
+          const item = document.createElement('div');
+          item.className = 'cycle-item cycle-queue-item';
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'adm-btn-rejeitar';
+          button.textContent = 'Excluir';
+          button.disabled = adminCyclesSaving;
+          button.setAttribute('aria-label', `Excluir posição da fila ${position === null ? 'concluída' : position} de R$ ${amount}`);
+          button.addEventListener('click', () => deleteCyclePosition({
+            email: user.email, sourceType: entryType, sourceId: purchaseId, positionIndex, approvedAt
+          }));
+          item.append(button);
+          deleteCell.append(item);
+        });
         rows.append(row);
       });
       adminCyclesBody.replaceChildren(rows);
@@ -2313,6 +2332,33 @@
       }
     }
 
+    async function deleteCyclePosition(position) {
+      if (adminCyclesSaving || !window.confirm('Excluir permanentemente esta posição do ciclo e da fila?')) return;
+      adminCyclesSaving = true;
+      adminCyclesVersion += 1;
+      adminCyclesBody.querySelectorAll('button').forEach((button) => { button.disabled = true; });
+      adminCyclesMessage.textContent = 'Excluindo posição...';
+      try {
+        await request('/api/admin/cycle-positions/delete', { method: 'POST', body: JSON.stringify(position) });
+        await loadAdminOverview({ silent: true });
+        adminCyclesSaving = false;
+        if (!adminCyclesLoading) await loadAdminCycles();
+      } catch (error) {
+        console.error('Falha ao excluir posição do ciclo:', error);
+        adminCyclesMessage.textContent = `Não foi possível excluir a posição: ${error.message}`;
+        adminCyclesSaving = false;
+        if (!adminCyclesLoading) {
+          try {
+            const overview = await request('/api/admin/overview');
+            renderAdminCycles(overview);
+          } catch (refreshError) {
+            console.error('Falha ao atualizar a tabela de ciclos:', refreshError);
+            adminCyclesMessage.textContent += ` Não foi possível atualizar a tabela: ${refreshError.message}`;
+          }
+        }
+      }
+    }
+
     async function approveCyclePurchase(purchaseId, cyclePosition = null, action = 'purchase') {
       if (adminCyclesSaving) return;
       adminCyclesSaving = true;
@@ -2338,7 +2384,7 @@
       } catch (error) {
         console.error('Falha ao aprovar compra em Ciclos:', error);
         adminCyclesMessage.textContent = `Não foi possível aprovar a compra: ${error.message}`;
-        adminCyclesBody.querySelectorAll('.adm-btn-aprovar').forEach((button) => { button.disabled = Boolean(button.title); });
+        adminCyclesBody.querySelectorAll('.adm-btn-aprovar, .adm-btn-rejeitar').forEach((button) => { button.disabled = Boolean(button.title); });
       } finally {
         adminCyclesSaving = false;
       }

@@ -251,6 +251,36 @@ function getCycleReentries(state) {
   return entries;
 }
 
+function getCycleDeletions(state) {
+  const deletions = !state || state.cycleDeletions === undefined ? [] : state.cycleDeletions;
+  if (!Array.isArray(deletions)) throw new Error('Histórico de exclusões de ciclos inválido.');
+  const keys = new Set();
+  for (const item of deletions) {
+    if (!item || !['purchase', 'reentry'].includes(item.sourceType) ||
+        typeof item.sourceId !== 'string' || !item.sourceId ||
+        !Number.isSafeInteger(item.positionIndex) || item.positionIndex < 0 ||
+        (item.sourceType === 'reentry' && item.positionIndex !== 0) ||
+        !Number.isSafeInteger(item.approvedAt) || item.approvedAt < 0) {
+      throw new Error('Exclusão de ciclo inválida.');
+    }
+    const key = JSON.stringify([item.sourceType, item.sourceId, item.positionIndex, item.approvedAt]);
+    if (keys.has(key)) throw new Error('Exclusão de ciclo duplicada.');
+    keys.add(key);
+  }
+  return deletions;
+}
+
+function isCycleDeleted(state, sourceType, sourceId, positionIndex, approvedAt) {
+  return getCycleDeletions(state).some((item) => item.sourceType === sourceType &&
+    item.sourceId === sourceId && item.positionIndex === positionIndex && item.approvedAt === approvedAt);
+}
+
+function requireExistingCyclePosition(state, sourceType, sourceId, positionIndex, approvedAt) {
+  if (isCycleDeleted(state, sourceType, sourceId, positionIndex, approvedAt)) {
+    throw new HttpError(409, 'Esta posição foi excluída. Atualize o painel.', 'CYCLE_POSITION_DELETED');
+  }
+}
+
 function buildQueues(users, cycleQueueList = null) {
   const approved = [];
   for (const [storedEmail, user] of Object.entries(users.users)) {
@@ -260,6 +290,9 @@ function buildQueues(users, cycleQueueList = null) {
       ? user.state.positionPurchases
       : [];
     const reentries = getCycleReentries(user.state || {});
+    const deletions = new Set(getCycleDeletions(user.state || {}).map((item) =>
+      JSON.stringify([item.sourceType, item.sourceId, item.positionIndex, item.approvedAt])
+    ));
     const repurchased = new Set(reentries.map((entry) =>
       JSON.stringify([entry.sourceType, entry.sourceId, entry.sourcePositionIndex])
     ));
@@ -289,6 +322,7 @@ function buildQueues(users, cycleQueueList = null) {
         cycleDepartures: purchase.cycleDepartures || [],
         balanceCredited: purchase.balanceCredited !== false,
         approvedAt: Number(purchase.approvedAt) || 0,
+        deletions,
         order: approved.length
       });
     }
@@ -299,7 +333,7 @@ function buildQueues(users, cycleQueueList = null) {
         cycleApprovals: entry.cycleApproved ? [0] : [],
         sourceType: entry.sourceType, sourceId: entry.sourceId,
         sourcePositionIndex: entry.sourcePositionIndex, stage3Approved: entry.stage3Approved === true,
-        balanceCredited: false, approvedAt: entry.approvedAt, order: approved.length
+        balanceCredited: false, approvedAt: entry.approvedAt, order: approved.length, deletions
       });
     }
   }
@@ -309,9 +343,10 @@ function buildQueues(users, cycleQueueList = null) {
     const queueSlots = item.entryType === 'reentry' ? 1 : item.quantity;
     for (let index = 0; index < queueSlots; index += 1) {
       const list = queues[item.unitValue];
+      const deleted = item.deletions.has(JSON.stringify([item.entryType, item.purchaseId, index, item.approvedAt]));
       const departed = item.entryType === 'purchase' ? item.cycleDepartures.includes(index) : item.stage3Approved;
       const entry = {
-        position: departed ? null : list.length + 1,
+        position: departed || deleted ? null : list.length + 1,
         name: item.name,
         email: item.email,
         purchasedPositions: item.quantity,
@@ -322,13 +357,14 @@ function buildQueues(users, cycleQueueList = null) {
         cycleApproved: item.balanceCredited || item.cycleApprovals.includes(index),
         repurchaseApproved: item.repurchased.has(JSON.stringify([item.entryType, item.purchaseId, index]))
       };
+      if (deleted) entry.deleted = true;
       if (item.entryType === 'reentry') {
         entry.sourceType = item.sourceType;
         entry.sourceId = item.sourceId;
         entry.sourcePositionIndex = item.sourcePositionIndex;
         entry.stage3Approved = item.stage3Approved;
       }
-      if (!departed) list.push(entry);
+      if (!departed && !deleted) list.push(entry);
       if (cycleQueueList) cycleQueueList[item.unitValue].push(entry);
     }
   }
@@ -450,6 +486,7 @@ function getAdminUserOverview(email, user) {
     needsNextCycle: Boolean(state.needsNextCycle),
     depositLock: getDepositLock(state),
     manualCycleBlock: state.manualCycleBlock || null,
+    hasDeletedCycles: getCycleDeletions(state).length > 0,
     queues: user.queues && typeof user.queues === 'object' ? user.queues : { 5: [], 10: [] },
     withdrawals: Array.isArray(user.withdrawals) ? user.withdrawals : [],
     recommitments: Array.isArray(user.recommitments) ? user.recommitments : [],
@@ -960,6 +997,16 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
+  async function deleteCyclePosition(email, position) {
+    return request('rpc/amigos_excluir_posicao_ciclo', 'POST', '', {
+      p_email: email,
+      p_source_type: position.sourceType,
+      p_source_id: position.sourceId,
+      p_position_index: position.positionIndex,
+      p_approved_at: position.approvedAt
+    });
+  }
+
   async function registerWithdrawal(email, previousBalance, pixKey, withdrawal) {
     return request('rpc/amigos_solicitar_saque_simulado', 'POST', '', {
       p_email: email,
@@ -969,7 +1016,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
-  return { load, save, loadPaymentPlans, savePaymentPlans, loadCash, saveCash, approvePurchase, approveCyclePosition, approveCycleRepurchase, approveCycleReentry, approveCycleStage3, setManualCycleBlock, registerWithdrawal };
+  return { load, save, loadPaymentPlans, savePaymentPlans, loadCash, saveCash, approvePurchase, approveCyclePosition, approveCycleRepurchase, approveCycleReentry, approveCycleStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal };
 }
 
 function createRecoveryEmailSender(env = process.env) {
@@ -1788,6 +1835,7 @@ function createServer(options = {}) {
               body.positionIndex >= purchase.quantity) {
             throw new HttpError(400, 'Posição ou valor da compra inválido.', 'INVALID_CYCLE_POSITION');
           }
+          requireExistingCyclePosition(state, 'purchase', body.purchaseId, body.positionIndex, body.approvedAt);
           const approvals = purchase.cycleApprovals === undefined ? [] : purchase.cycleApprovals;
           if (!Array.isArray(approvals) || approvals.some((index) =>
             !Number.isInteger(index) || index < 0 || index >= purchase.quantity)) {
@@ -1894,6 +1942,7 @@ function createServer(options = {}) {
               body.positionIndex >= queueSlots) {
             throw new HttpError(409, 'A posição da fila foi alterada. Atualize o painel.', 'CYCLE_POSITION_CHANGED');
           }
+          requireExistingCyclePosition(state, body.sourceType, body.sourceId, body.positionIndex, body.approvedAt);
           const existing = reentries.find((item) => item.sourceType === body.sourceType &&
             item.sourceId === body.sourceId && item.sourcePositionIndex === body.positionIndex);
           if (existing) return { entry: existing, duplicate: true };
@@ -1969,6 +2018,7 @@ function createServer(options = {}) {
           if (!entry || entry.approvedAt !== body.approvedAt) {
             throw new HttpError(409, 'A posição da fila foi alterada. Atualize o painel.', 'CYCLE_POSITION_CHANGED');
           }
+          requireExistingCyclePosition(state, 'reentry', entry.id, 0, entry.approvedAt);
           if (entry.cycleApproved) return { balance: state.balance, duplicate: true };
           const balanceCents = balanceInCents(state.balance);
           const quantity = entry.quantity === undefined ? 1 : entry.quantity;
@@ -2044,6 +2094,7 @@ function createServer(options = {}) {
           if (!entry || entry.approvedAt !== body.approvedAt) {
             throw new HttpError(409, 'A posição da fila foi alterada. Atualize o painel.', 'CYCLE_POSITION_CHANGED');
           }
+          requireExistingCyclePosition(state, 'reentry', entry.id, 0, entry.approvedAt);
           if (entry.stage3Approved) return { balance: state.balance, duplicate: true };
           const source = entry.sourceType === 'purchase'
             ? (Array.isArray(state.positionPurchases) && state.positionPurchases.find((item) => item.id === entry.sourceId))
@@ -2179,7 +2230,7 @@ function createServer(options = {}) {
             const source = [5, 10].flatMap((amount) => cycleQueueList[amount].map((item) => ({ ...item, unitValue: amount })))
               .find((item) => item.email === ownerEmail && item.entryType === body.sourceType &&
                 item.purchaseId === body.sourceId && item.purchasePositionIndex === body.positionIndex &&
-                item.approvedAt === body.approvedAt);
+                item.approvedAt === body.approvedAt && !item.deleted);
             if (!source) throw new HttpError(409, 'A posição da fila foi alterada. Atualize o painel.', 'CYCLE_POSITION_CHANGED');
             const amount = source.unitValue * source.purchasedPositions;
             if (!Number.isSafeInteger(amount) || amount < 1 || amount > 9999999) {
@@ -2246,6 +2297,90 @@ function createServer(options = {}) {
           }
         }
         sendJson(response, 200, { block: result, depositLock: getDepositLock(users.users[ownerEmail].state) });
+        return;
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/admin/cycle-positions/delete') {
+        if (!email || !users.users[email]) {
+          throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
+        }
+        if (!isAuthorizedAdministrator(users.users[email], email)) {
+          throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
+        }
+        const body = await readBody(request);
+        const ownerEmail = normalizeEmailAddress(body && body.email);
+        if (!ownerEmail || !body || !['purchase', 'reentry'].includes(body.sourceType) ||
+            typeof body.sourceId !== 'string' || !body.sourceId ||
+            !Number.isSafeInteger(body.positionIndex) || body.positionIndex < 0 ||
+            (body.sourceType === 'reentry' && body.positionIndex !== 0) ||
+            !Number.isSafeInteger(body.approvedAt) || body.approvedAt < 0) {
+          throw new HttpError(400, 'Identificação da posição inválida.', 'INVALID_CYCLE_POSITION');
+        }
+        const position = { sourceType: body.sourceType, sourceId: body.sourceId,
+          positionIndex: body.positionIndex, approvedAt: body.approvedAt };
+        const result = await withStoreWrite(async () => {
+          const owner = users.users[ownerEmail];
+          const state = owner && owner.state;
+          if (!state) throw new HttpError(404, 'Usuário não encontrado.', 'CYCLE_USER_NOT_FOUND');
+          const deletions = getCycleDeletions(state);
+          if (isCycleDeleted(state, position.sourceType, position.sourceId, position.positionIndex, position.approvedAt)) {
+            return { duplicate: true };
+          }
+          const cycleQueueList = { 5: [], 10: [] };
+          buildQueues(users, cycleQueueList);
+          const ownerEntries = [5, 10].flatMap((amount) => cycleQueueList[amount])
+            .filter((entry) => entry.email === ownerEmail && !entry.deleted);
+          const source = ownerEntries.find((entry) => entry.entryType === position.sourceType &&
+            entry.purchaseId === position.sourceId && entry.purchasePositionIndex === position.positionIndex &&
+            entry.approvedAt === position.approvedAt);
+          if (!source) throw new HttpError(409, 'A posição da fila foi alterada. Atualize o painel.', 'CYCLE_POSITION_CHANGED');
+          const reentries = getCycleReentries(state);
+          const linked = reentries.find((entry) => entry.sourceType === position.sourceType &&
+            entry.sourceId === position.sourceId && entry.sourcePositionIndex === position.positionIndex);
+          if ((source.entryType === 'reentry' && !source.stage3Approved) || (linked && !linked.stage3Approved)) {
+            throw new HttpError(409, 'Aprove a Etapa 3 vinculada antes de excluir esta posição.', 'CYCLE_STAGE3_PENDING');
+          }
+          if (ownerEntries.length === 1 && state.manualCycleBlock && state.manualCycleBlock.active === true) {
+            throw new HttpError(409, 'Desbloqueie o usuário antes de excluir a última posição.', 'CYCLE_BLOCK_ACTIVE');
+          }
+          if (supabaseStore) {
+            let saved;
+            try {
+              saved = await supabaseStore.deleteCyclePosition(ownerEmail, position);
+            } catch (error) {
+              console.error('Falha ao excluir posição do ciclo no Supabase:', error);
+              throw new HttpError(503, 'Não foi possível excluir a posição. Verifique o armazenamento e tente novamente.', 'CYCLE_DELETE_STORAGE_FAILED');
+            }
+            if (!saved || typeof saved.duplicate !== 'boolean') throw new Error('Resposta inválida da exclusão do ciclo.');
+            const persisted = getCycleDeletions({ cycleDeletions: saved.deletions });
+            if (!isCycleDeleted({ cycleDeletions: persisted }, position.sourceType, position.sourceId, position.positionIndex, position.approvedAt)) {
+              throw new Error('A exclusão da posição não foi confirmada pelo armazenamento.');
+            }
+            state.cycleDeletions = persisted;
+            try {
+              await saveUsers(users, usersFilePath);
+            } catch (error) {
+              console.error('A exclusão foi salva no Supabase, mas a cópia local não pôde ser atualizada:', error);
+            }
+            return { duplicate: saved.duplicate };
+          }
+          const previous = state.cycleDeletions;
+          state.cycleDeletions = [...deletions, position];
+          try {
+            await writeUsers(users);
+          } catch (error) {
+            if (previous === undefined) delete state.cycleDeletions;
+            else state.cycleDeletions = previous;
+            console.error('Falha ao excluir posição do ciclo no armazenamento local:', error);
+            throw new HttpError(503, 'Não foi possível excluir a posição. Tente novamente.', 'CYCLE_DELETE_STORAGE_FAILED');
+          }
+          return { duplicate: false };
+        });
+        for (const client of queueEventClients) {
+          if (!readSession(client.request, authenticatedSessions)) client.response.end();
+          else client.response.write('data: fila-atualizada\n\n');
+        }
+        sendJson(response, 200, result);
         return;
       }
 
@@ -2553,9 +2688,11 @@ function createServer(options = {}) {
             : [];
           const activeCooldown = getPositionPurchaseCooldown(user.state);
           const manualCycleBlock = user.state.manualCycleBlock;
+          const cycleDeletions = user.state.cycleDeletions;
           user.state = createInitialState();
           user.state.dailyPositionPurchases = dailyPositionPurchases;
           if (manualCycleBlock !== undefined) user.state.manualCycleBlock = manualCycleBlock;
+          if (cycleDeletions !== undefined) user.state.cycleDeletions = cycleDeletions;
           if (activeCooldown) {
             user.state.positionPurchaseCooldownStartedAt = activeCooldown.startedAt;
             user.state.positionPurchaseCooldownUntil = activeCooldown.until;

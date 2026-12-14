@@ -54,6 +54,7 @@ test('Ciclos mantém a compra concluída e mostra a recompra com botões indepen
   const empty = new Element();
   const clicks = [];
   const blockClicks = [];
+  const deleteClicks = [];
   const document = {
     createElement: () => new Element(),
     createDocumentFragment: () => new Element(),
@@ -62,7 +63,8 @@ test('Ciclos mantém a compra concluída e mostra a recompra com botões indepen
   const render = vm.runInNewContext(`(${html.slice(start, end).trim()})`, {
     document, adminCyclesBody: body, adminCyclesSaving: false,
     approveCyclePurchase: (...args) => clicks.push(args),
-    toggleCycleBlock: (block) => blockClicks.push(block)
+    toggleCycleBlock: (block) => blockClicks.push(block),
+    deleteCyclePosition: (position) => deleteClicks.push(position)
   });
   const entry = (email, position, entryType, purchaseId, repurchaseApproved = false) => ({
     email, position, entryType, purchaseId, repurchaseApproved, purchasedPositions: 3,
@@ -154,6 +156,13 @@ test('Ciclos mantém a compra concluída e mostra a recompra com botões indepen
     email: 'alice@example.com', active: true, sourceType: 'purchase',
     sourceId: 'one-five', positionIndex: 0, approvedAt: 1
   });
+  const firstDeleteButton = body.children[0].children[6].children[0].children[0];
+  assert.equal(firstDeleteButton.textContent, 'Excluir');
+  firstDeleteButton.listeners.click();
+  assert.deepEqual(JSON.parse(JSON.stringify(deleteClicks[0])), {
+    email: 'alice@example.com', sourceType: 'purchase', sourceId: 'one-five',
+    positionIndex: 0, approvedAt: 1
+  });
   overview.users[0].manualCycleBlock = {
     active: true, id: 'block-1', sourceType: 'purchase', sourceId: 'one-five',
     positionIndex: 0, approvedAt: 1
@@ -166,9 +175,199 @@ test('Ciclos mantém a compra concluída e mostra a recompra com botões indepen
   assert.deepEqual(JSON.parse(JSON.stringify(blockClicks[1])), {
     email: 'alice@example.com', active: false, blockId: 'block-1'
   });
+  overview.cycleQueueList[5][0].deleted = true;
+  render(overview);
+  const remainingBlocks = body.children[0].children[5].children;
+  assert.equal(remainingBlocks.at(-1).children[0].textContent, 'Desbloquear');
+  assert.equal(body.children[0].children[6].children.length, 5);
   overview.cycleQueueList = { 5: [], 10: [] };
   render(overview);
   assert.equal(body.children[0].children[5].children[0].children[0].textContent, 'Desbloquear');
+  overview.users[0].hasDeletedCycles = true;
+  delete overview.users[0].manualCycleBlock;
+  const [retainedSource, deletedChild] = createPair('retained', 1, 1);
+  deletedChild.deleted = true;
+  deletedChild.position = null;
+  deletedChild.stage3Approved = true;
+  overview.cycleQueueList = { 5: [retainedSource, deletedChild], 10: [] };
+  render(overview);
+  assert.equal(body.children[0].children[1].children.length, 1);
+  assert.equal(body.children[0].children[3].children[0].children[1].textContent, 'Aprovado');
+  overview.cycleQueueList = { 5: [], 10: [] };
+  render(overview);
+  assert.equal(body.children.length, 0);
+});
+
+test('exclusão remove somente a posição, preserva vínculos e renumera a fila após reiniciar', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-delete-cycle-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  const users = makeUsers();
+  users[userEmail].state.positionPurchases = [
+    { id: 'five', unitValue: 5, quantity: 3, status: 'aprovado', approvedAt: 1, balanceCredited: false }
+  ];
+  users[userEmail].state.cycleReentries = [
+    { id: 'child', sourceType: 'purchase', sourceId: 'five', sourcePositionIndex: 0,
+      unitValue: 5, quantity: 3, approvedAt: 2, cycleApproved: false }
+  ];
+  const otherState = createInitialState();
+  otherState.positionPurchases = [{ id: 'other', unitValue: 5, quantity: 1, status: 'aprovado', approvedAt: 3 }];
+  users['outro@example.com'] = { name: 'Outro', email: 'outro@example.com', passwordHash: users[userEmail].passwordHash, state: otherState };
+  await fs.writeFile(usersFilePath, JSON.stringify({ users }));
+  let server = createServer({ usersFilePath, supabaseEnabled: false });
+  const start = () => new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const close = () => new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  await start();
+  context.after(async () => {
+    if (server.listening) await close();
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const url = () => `http://127.0.0.1:${server.address().port}`;
+  let adminCookie = await login(url(), adminEmail);
+  let userCookie = await login(url(), userEmail);
+  const post = (cookie, route, body) => fetch(`${url()}${route}`, {
+    method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+  });
+  const overview = () => fetch(`${url()}/api/admin/overview`, { headers: { Cookie: adminCookie } }).then((response) => response.json());
+  const route = '/api/admin/cycle-positions/delete';
+  const position = (index) => ({ email: userEmail, sourceType: 'purchase', sourceId: 'five', positionIndex: index, approvedAt: 1 });
+  const child = { email: userEmail, sourceType: 'reentry', sourceId: 'child', positionIndex: 0, approvedAt: 2 };
+  assert.equal((await post(userCookie, route, position(1))).status, 403);
+  assert.equal((await post(adminCookie, route, position(0))).status, 409);
+  assert.equal((await post(adminCookie, route, child)).status, 409);
+  const abort = new AbortController();
+  const events = await fetch(`${url()}/api/queues/events`, { headers: { Cookie: userCookie }, signal: abort.signal });
+  const reader = events.body.getReader();
+  await reader.read();
+  const result = await post(adminCookie, route, position(1));
+  assert.equal(result.status, 200);
+  assert.equal((await result.json()).duplicate, false);
+  assert.match(new TextDecoder().decode((await reader.read()).value), /fila-atualizada/);
+  abort.abort();
+  let current = await overview();
+  assert.deepEqual(current.queueList[5].map((item) => [item.position, item.purchaseId, item.purchasePositionIndex]), [
+    [1, 'five', 0], [2, 'five', 2], [3, 'child', 0], [4, 'other', 0]
+  ]);
+  assert.equal(current.cycleQueueList[5].find((item) => item.purchaseId === 'five' && item.purchasePositionIndex === 1).deleted, true);
+  assert.equal((await (await post(adminCookie, route, position(1))).json()).duplicate, true);
+  assert.equal((await post(adminCookie, '/api/admin/cycle-positions/approve', {
+    email: userEmail, purchaseId: 'five', positionIndex: 1, approvedAt: 1
+  })).status, 409);
+  assert.equal((await post(adminCookie, '/api/admin/cycle-repurchases/approve', position(1))).status, 409);
+  await close();
+  server = createServer({ usersFilePath, supabaseEnabled: false });
+  await start();
+  adminCookie = await login(url(), adminEmail);
+  userCookie = await login(url(), userEmail);
+  current = await overview();
+  assert.deepEqual(current.queueList[5].map((item) => item.position), [1, 2, 3, 4]);
+  assert.equal(current.users.find((item) => item.email === userEmail).hasDeletedCycles, true);
+  assert.equal((await post(adminCookie, '/api/admin/cycle-stage3/approve', {
+    email: userEmail, entryId: 'child', approvedAt: 2
+  })).status, 200);
+  assert.equal((await post(adminCookie, route, position(0))).status, 200);
+  assert.equal((await post(adminCookie, route, child)).status, 200);
+  assert.equal((await post(adminCookie, '/api/admin/cycle-stage3/approve', {
+    email: userEmail, entryId: 'child', approvedAt: 2
+  })).status, 409);
+  assert.equal((await post(adminCookie, route, position(2))).status, 200);
+  current = await overview();
+  assert.deepEqual(current.queueList[5].map((item) => [item.position, item.email]), [[1, 'outro@example.com']]);
+  assert.equal(current.users.find((item) => item.email === userEmail).purchases[0].quantity, 3);
+  const state = await (await fetch(`${url()}/api/state`, { headers: { Cookie: userCookie } })).json();
+  assert.equal(state.balance, 42.5);
+  assert.equal(state.cycleDeletions.length, 4);
+});
+
+test('última posição de usuário bloqueado só pode ser excluída após desbloqueio manual', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-delete-blocked-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  const users = makeUsers();
+  users[userEmail].state.positionPurchases = [
+    { id: 'only', unitValue: 5, quantity: 2, status: 'aprovado', approvedAt: 1 }
+  ];
+  users[userEmail].state.manualCycleBlock = { active: true, id: 'block-1', sourceType: 'purchase',
+    sourceId: 'only', positionIndex: 0, approvedAt: 1, unitValue: 5, quantity: 2, amount: 10 };
+  await fs.writeFile(usersFilePath, JSON.stringify({ users }));
+  const server = createServer({ usersFilePath, supabaseEnabled: false });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const cookie = await login(url, adminEmail);
+  const post = (route, body) => fetch(`${url}${route}`, {
+    method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+  });
+  const first = { email: userEmail, sourceType: 'purchase', sourceId: 'only', positionIndex: 0, approvedAt: 1 };
+  const position = { ...first, positionIndex: 1 };
+  assert.equal((await post('/api/admin/cycle-positions/delete', first)).status, 200);
+  const blocked = await post('/api/admin/cycle-positions/delete', position);
+  assert.equal(blocked.status, 409);
+  assert.equal((await blocked.json()).code, 'CYCLE_BLOCK_ACTIVE');
+  assert.equal((await post('/api/admin/cycle-block', { email: userEmail, active: false, blockId: 'block-1' })).status, 200);
+  assert.equal((await post('/api/admin/cycle-positions/delete', position)).status, 200);
+  const userCookie = await login(url, userEmail);
+  assert.equal((await fetch(`${url}/api/queues`, { headers: { Cookie: userCookie } })).status, 200);
+});
+
+test('exclusão recupera resposta perdida do Supabase sem repetir ou recriar posição', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-delete-supabase-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  const users = makeUsers();
+  users[adminEmail].referralCode = 'ADMIN';
+  users[userEmail].referralCode = 'USER';
+  users[userEmail].state.positionPurchases = [
+    { id: 'five', unitValue: 5, quantity: 3, status: 'aprovado', approvedAt: 1 }
+  ];
+  const rows = new Map(Object.entries(users).map(([email, user]) => [email, {
+    email, name: user.name, cpf: null, pix_key: null, user_data: user
+  }]));
+  let functionMissing = true;
+  let loseResponse = true;
+  const fetchImpl = async (input, options) => {
+    const table = new URL(input).pathname.split('/').pop();
+    if (table === 'amigos_usuarios' && options.method === 'GET') return new Response(JSON.stringify([...rows.values()]));
+    if (['amigos_pix_config', 'amigos_configuracoes'].includes(table) && options.method === 'GET') return new Response('[]');
+    if (table === 'amigos_excluir_posicao_ciclo') {
+      if (functionMissing) return new Response(JSON.stringify({ code: 'PGRST202' }), { status: 404 });
+      const body = JSON.parse(options.body);
+      const state = rows.get(body.p_email).user_data.state;
+      const deletion = { sourceType: body.p_source_type, sourceId: body.p_source_id,
+        positionIndex: body.p_position_index, approvedAt: body.p_approved_at };
+      state.cycleDeletions = state.cycleDeletions || [];
+      const duplicate = state.cycleDeletions.some((item) => JSON.stringify(item) === JSON.stringify(deletion));
+      if (!duplicate) state.cycleDeletions.push(deletion);
+      if (loseResponse) {
+        loseResponse = false;
+        throw new Error('Resposta da exclusão perdida');
+      }
+      return new Response(JSON.stringify({ deletions: state.cycleDeletions, duplicate }));
+    }
+    throw new Error(`Chamada Supabase inesperada: ${table} ${options.method}`);
+  };
+  const server = createServer({ usersFilePath, supabaseUrl: 'https://test.supabase.co', supabaseSecretKey: 'test-secret', fetchImpl });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const cookie = await login(url, adminEmail);
+  const body = { email: userEmail, sourceType: 'purchase', sourceId: 'five', positionIndex: 1, approvedAt: 1 };
+  const remove = () => fetch(`${url}/api/admin/cycle-positions/delete`, {
+    method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+  });
+  assert.equal((await remove()).status, 503);
+  assert.equal(rows.get(userEmail).user_data.state.cycleDeletions, undefined);
+  functionMissing = false;
+  assert.equal((await remove()).status, 503);
+  assert.equal(rows.get(userEmail).user_data.state.cycleDeletions.length, 1);
+  const retry = await remove();
+  assert.equal(retry.status, 200);
+  assert.equal((await retry.json()).duplicate, true);
+  const overview = await (await fetch(`${url}/api/admin/overview`, { headers: { Cookie: cookie } })).json();
+  assert.deepEqual(overview.queueList[5].map((item) => item.purchasePositionIndex), [0, 2]);
 });
 
 test('bloqueio manual usa Pix e quantidade da posição, persiste e só o ADM desbloqueia', async (context) => {
