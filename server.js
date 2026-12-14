@@ -1072,7 +1072,17 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
-  return { load, save, loadPaymentPlans, savePaymentPlans, loadCash, saveCash, setCashAutomatic, resetTestData, approvePurchase, processCashStep, approveCyclePosition, approveCycleRepurchase, approveCycleReentry, approveCycleStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal };
+  async function decideWithdrawal(email, withdrawalId, decision, entry, processedAt) {
+    return request('rpc/amigos_decidir_saque', 'POST', '', {
+      p_email: email,
+      p_id: withdrawalId,
+      p_decision: decision,
+      p_entry: entry,
+      p_processed_at: processedAt
+    });
+  }
+
+  return { load, save, loadPaymentPlans, savePaymentPlans, loadCash, saveCash, setCashAutomatic, resetTestData, approvePurchase, processCashStep, approveCyclePosition, approveCycleRepurchase, approveCycleReentry, approveCycleStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal };
 }
 
 function createRecoveryEmailSender(env = process.env) {
@@ -2863,6 +2873,99 @@ function createServer(options = {}) {
           console.error('Falha ao atualizar bloqueio em tempo real:', error);
         });
         response.write(': conectado\n\n');
+        return;
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/admin/withdrawals/decision') {
+        if (!email || !users.users[email]) {
+          throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
+        }
+        if (!isAuthorizedAdministrator(users.users[email], email)) {
+          throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
+        }
+        const body = await readBody(request);
+        const ownerEmail = body && normalizeEmailAddress(body.email);
+        if (!ownerEmail || typeof body.id !== 'string' || !body.id || !['approve', 'reject'].includes(body.decision)) {
+          throw new HttpError(400, 'Solicitação de saque inválida.', 'INVALID_WITHDRAWAL_DECISION');
+        }
+        const approving = body.decision === 'approve';
+        const targetStatus = approving ? 'aprovado' : 'rejeitado';
+        const result = await withStoreWrite(async () => {
+          const owner = users.users[ownerEmail];
+          const state = owner && owner.state;
+          if (!state || typeof state !== 'object') {
+            throw new HttpError(404, 'Conta da solicitação não encontrada.', 'WITHDRAWAL_OWNER_NOT_FOUND');
+          }
+          if (owner.withdrawals !== undefined && !Array.isArray(owner.withdrawals)) {
+            throw new Error('Histórico de saques inválido.');
+          }
+          const withdrawals = owner.withdrawals || [];
+          const index = withdrawals.findIndex((item) => item && item.id === body.id);
+          if (index < 0) throw new HttpError(404, 'Solicitação de saque não encontrada.', 'WITHDRAWAL_NOT_FOUND');
+          const current = withdrawals[index];
+          if (current.status === targetStatus) return { withdrawal: current, balance: state.balance, duplicate: true };
+          if (current.status !== 'pendente') {
+            throw new HttpError(409, 'Esta solicitação de saque já foi processada.', 'WITHDRAWAL_ALREADY_PROCESSED');
+          }
+          if (!Number.isSafeInteger(current.amountCents) || current.amountCents < 3000 || current.amountCents > 10000) {
+            throw new HttpError(409, 'Valor da solicitação de saque inválido.', 'INVALID_WITHDRAWAL_AMOUNT');
+          }
+          const balanceCents = balanceInCents(state.balance);
+          const processedAt = new Date().toISOString();
+          const cashEntry = approving ? createCycleCashEntry(owner, ownerEmail, 'Saque', current.amountCents) : null;
+          if (supabaseStore) {
+            let saved;
+            try {
+              saved = await supabaseStore.decideWithdrawal(ownerEmail, body.id, body.decision, cashEntry, processedAt);
+            } catch (error) {
+              console.error('Falha ao processar saque no Supabase:', error);
+              throw new HttpError(503, 'Não foi possível processar o saque. Verifique o armazenamento e tente novamente.', 'WITHDRAWAL_DECISION_STORAGE_FAILED');
+            }
+            if (saved && saved.error === 'WITHDRAWAL_NOT_FOUND') {
+              throw new HttpError(404, 'Solicitação de saque não encontrada.', saved.error);
+            }
+            if (saved && saved.error === 'WITHDRAWAL_ALREADY_PROCESSED') {
+              throw new HttpError(409, 'Esta solicitação de saque já foi processada.', saved.error);
+            }
+            if (!saved || typeof saved.balance !== 'number' || !Array.isArray(saved.withdrawals) || !saved.withdrawal ||
+                saved.withdrawal.id !== body.id || saved.withdrawal.status !== targetStatus) {
+              throw new Error('Resposta inválida do armazenamento de saques.');
+            }
+            state.balance = saved.balance;
+            owner.withdrawals = saved.withdrawals;
+            try {
+              await saveUsers(users, usersFilePath);
+            } catch (error) {
+              console.error('O saque foi processado no Supabase, mas a cópia local não pôde ser atualizada:', error);
+            }
+            return { withdrawal: saved.withdrawal, balance: saved.balance, duplicate: saved.duplicate === true };
+          }
+          const previousBalance = state.balance;
+          const previousWithdrawals = owner.withdrawals;
+          const previousCashEntries = users.cashPurchaseEntries;
+          if (approving && previousCashEntries !== undefined && !Array.isArray(previousCashEntries)) {
+            throw new Error('Lançamentos automáticos inválidos.');
+          }
+          const updated = { ...current, status: targetStatus, processedAt };
+          owner.withdrawals = withdrawals.map((item, itemIndex) => (itemIndex === index ? updated : item));
+          if (approving) users.cashPurchaseEntries = [...(previousCashEntries || []), cashEntry];
+          else state.balance = (balanceCents + current.amountCents) / 100;
+          try {
+            await writeUsers(users);
+          } catch (error) {
+            state.balance = previousBalance;
+            owner.withdrawals = previousWithdrawals;
+            if (previousCashEntries === undefined) delete users.cashPurchaseEntries;
+            else users.cashPurchaseEntries = previousCashEntries;
+            console.error('Falha ao processar saque no armazenamento local:', error);
+            throw new HttpError(503, 'Não foi possível processar o saque. Tente novamente.', 'WITHDRAWAL_DECISION_STORAGE_FAILED');
+          }
+          return { withdrawal: updated, balance: state.balance, duplicate: false };
+        });
+        for (const client of accountEventClients) {
+          if (readSession(client.request, authenticatedSessions) === ownerEmail) client.response.write('data: bloqueio-atualizado\n\n');
+        }
+        sendJson(response, 200, result);
         return;
       }
 

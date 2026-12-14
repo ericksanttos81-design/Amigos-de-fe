@@ -973,7 +973,7 @@
         <p class="admin-section-description">Solicitações e estados de saque registrados por usuário.</p>
         <div class="admin-table-wrap">
           <table class="admin-table">
-            <thead><tr><th>Usuário</th><th>Solicitação</th><th>Valor</th><th>Status</th><th>Data</th></tr></thead>
+            <thead><tr><th>Nome completo</th><th>Chave Pix</th><th>Valor solicitado</th><th>Status</th><th>Data</th><th>Ações</th></tr></thead>
             <tbody id="admin-withdrawals-body"></tbody>
           </table>
         </div>
@@ -2053,15 +2053,31 @@
           ? '<span style="color:#16a34a;font-weight:700;">Aprovado</span>'
           : '<span style="color:#dc2626;font-weight:700;">Rejeitado</span>'
       ]);
+      const safeText = (value) => {
+        const text = value === null || value === undefined ? '' : String(value);
+        return text.trim().startsWith('<') ? `\u200b${text}` : text;
+      };
+      const formatWithdrawalValue = (withdrawal) => {
+        const cents = Number.isSafeInteger(withdrawal.amountCents) ? withdrawal.amountCents : Math.round(Number(withdrawal.amount) * 100);
+        if (!Number.isFinite(cents)) return '';
+        return cents % 100 === 0 ? String(cents / 100) : (cents / 100).toFixed(2).replace('.', ',');
+      };
+      const withdrawalStatusLabel = { pendente: 'Pendente', aprovado: 'Aprovado', rejeitado: 'Rejeitado' };
       const withdrawals = users.flatMap((user) => (Array.isArray(user.withdrawals) ? user.withdrawals : [])
         .filter((withdrawal) => withdrawal && typeof withdrawal === 'object')
-        .map((withdrawal) => [
-          user.email,
-          withdrawal.id || withdrawal.requestId,
-          withdrawal.amount === undefined ? '' : `R$ ${withdrawal.amount}`,
-          withdrawal.status,
-          withdrawal.createdAt || withdrawal.date
-        ]));
+        .map((withdrawal) => {
+          const pixKey = withdrawal.pixKey || user.pixKey;
+          return [
+            safeText(user.name || 'Sem nome'),
+            safeText(pixKey ? pixKey.value : 'Não cadastrada'),
+            formatWithdrawalValue(withdrawal),
+            withdrawalStatusLabel[withdrawal.status] || safeText(withdrawal.status),
+            withdrawal.createdAt || withdrawal.date,
+            withdrawal.status === 'pendente' && withdrawal.id
+              ? `<div class="adm-compra-acoes"><button type="button" class="adm-btn-aprovar" data-withdrawal-decision="approve" data-withdrawal-email="${encodeURIComponent(user.email)}" data-withdrawal-id="${encodeURIComponent(withdrawal.id)}">Aprovar</button><button type="button" class="adm-btn-rejeitar" data-withdrawal-decision="reject" data-withdrawal-email="${encodeURIComponent(user.email)}" data-withdrawal-id="${encodeURIComponent(withdrawal.id)}">Rejeitar</button></div>`
+              : '-'
+          ];
+        }));
       const referrals = users.map((user) => {
         const referralList = Array.isArray(user.referrals) ? user.referrals : [];
         const referralNames = referralList.map((referral) => {
@@ -2172,6 +2188,35 @@
         submitButton.disabled = false;
       }
     }
+
+    document.querySelector('#admin-withdrawals-body').addEventListener('click', async (event) => {
+      const button = event.target.closest('button[data-withdrawal-decision]');
+      if (!button) return;
+      const buttons = [...button.closest('td').querySelectorAll('button')];
+      buttons.forEach((item) => { item.disabled = true; });
+      try {
+        const decision = button.dataset.withdrawalDecision;
+        await request('/api/admin/withdrawals/decision', {
+          method: 'POST',
+          body: JSON.stringify({
+            email: decodeURIComponent(button.dataset.withdrawalEmail),
+            id: decodeURIComponent(button.dataset.withdrawalId),
+            decision
+          })
+        });
+        await loadAdminOverview({ silent: true });
+        if (!purchaseCash.hidden) await loadPurchaseCash();
+        adminMessage.dataset.status = 'success';
+        adminMessage.textContent = decision === 'approve'
+          ? 'Saque aprovado e descontado do Caixa.'
+          : 'Saque rejeitado e valor devolvido ao saldo do usuário.';
+      } catch (error) {
+        console.error('Falha ao processar saque:', error);
+        buttons.forEach((item) => { item.disabled = false; });
+        adminMessage.dataset.status = 'error';
+        adminMessage.textContent = `Não foi possível processar o saque: ${error.message}`;
+      }
+    });
 
     async function atualizarStatusCompra(purchaseId, status) {
       const botoes = [...document.querySelectorAll('#admin-purchases-body button')]
@@ -3274,7 +3319,7 @@
         withdrawalAmount.disabled = false;
         updateWithdrawalSummary();
         withdrawalMessage.dataset.status = 'success';
-        withdrawalMessage.textContent = 'Saque simulado registrado como pendente. Nenhuma transferência real será feita.';
+        withdrawalMessage.textContent = 'Solicitação de saque enviada. Aguardando a confirmação do sistema bancário.';
       } catch (error) {
         if (withdrawalEmail !== accountEmail) return;
         if (['INVALID_WITHDRAWAL_AMOUNT', 'INVALID_WITHDRAWAL_ID', 'WITHDRAWAL_PIX_REQUIRED', 'WITHDRAWAL_INSUFFICIENT_BALANCE', 'WITHDRAWAL_ID_REUSED'].includes(error.code)) {
