@@ -1182,6 +1182,13 @@ function createServer(options = {}) {
     : saveUsers(users, usersFilePath);
   let pendingStoreWrite = Promise.resolve();
   let uncertainSupabaseMutation = false;
+  function supabaseResetHint(error) {
+    if (!error || !error.status) return '';
+    if (error.status === 404) return ' Função amigos_zerar_testes não encontrada: execute supabase-zerar-testes.sql no Supabase.';
+    let detail = '';
+    try { detail = JSON.parse(error.responseBody).message || ''; } catch { /* sem detalhe */ }
+    return ` Detalhe do Supabase: ${String(detail).slice(0, 200) || `HTTP ${error.status}`}.`;
+  }
   function markUncertainSupabaseMutation(error) {
     if (!error.status || error.status >= 500) uncertainSupabaseMutation = true;
   }
@@ -1968,7 +1975,7 @@ function createServer(options = {}) {
           if (uncertainSupabaseMutation) {
             throw new HttpError(503, 'Resultado do reset incerto. Reinicie o servidor para sincronizar o Supabase.', 'TEST_RESET_UNCERTAIN');
           }
-          throw new HttpError(503, 'Não foi possível zerar os dados de teste. Verifique o armazenamento.', 'TEST_RESET_FAILED');
+          throw new HttpError(503, `Não foi possível zerar os dados de teste. Verifique o armazenamento.${supabaseResetHint(error)}`, 'TEST_RESET_FAILED');
         } finally {
           if (resetCommitted && !uncertainSupabaseMutation) {
             for (const client of queueEventClients) {
