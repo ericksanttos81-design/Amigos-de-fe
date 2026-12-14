@@ -218,6 +218,9 @@ declare
   previous_entry jsonb;
   next_entry jsonb;
 begin
+  if pg_catalog.current_setting('amigos.test_reset', true) = '1' then
+    return new;
+  end if;
   if jsonb_typeof(previous_entries) <> 'array' or jsonb_typeof(next_entries) <> 'array' then
     raise exception 'Histórico de recompras inválido';
   end if;

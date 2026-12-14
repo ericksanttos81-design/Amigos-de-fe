@@ -518,6 +518,8 @@
     .admin-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
     .admin-tab { min-height: 40px; padding: 8px 12px; border: 1px solid #cbd9ef; background: #e8effb; color: var(--navy); font-size: .9rem; }
     .admin-tab:hover:not(:disabled), .admin-tab[aria-selected="true"] { border-color: #173fae; background: #1d4ed8; color: #fff; }
+    .admin-cash-reset { min-height: 40px; padding: 8px 12px; border: 1px solid #d88a6d; background: #fff3ec; color: #9c3d1c; font-size: .9rem; }
+    .admin-cash-reset:hover:not(:disabled) { background: #ffe2d3; }
     .admin-section { padding: 18px; border: 1px solid var(--border); border-radius: 14px; background: #fff; box-shadow: 0 5px 18px rgb(17 48 101 / 6%); }
     .admin-section h2 { margin: 0 0 8px; color: var(--navy); font-size: 1.3rem; }
     .admin-section-description { margin: 0 0 16px; }
@@ -922,6 +924,7 @@
             <article class="admin-plan-card"><h3>Total de Saídas (-)</h3><strong id="admin-cash-exits">Carregando...</strong></article>
           </div>
           <button id="admin-cash-automatic" class="admin-tab" type="button" aria-pressed="false" disabled>Modo Automático: DESATIVADO</button>
+          <button id="admin-cash-reset-tests" class="admin-cash-reset" type="button" disabled>Zerar testes (Caixa e Saldos)</button>
           <p id="admin-cash-automatic-status" role="status" aria-live="polite"></p>
           <p>Saídas antigas não registradas no Caixa não estão incluídas. O histórico mostra até 100 movimentações recentes.</p>
           <p id="admin-cash-message" class="admin-message" role="status" aria-live="polite"></p>
@@ -1572,6 +1575,7 @@
     const purchaseCash = document.querySelector('#admin-purchase-cash');
     const purchaseCashTab = document.querySelector('#admin-purchase-cash-tab');
     const cashAutomatic = document.querySelector('#admin-cash-automatic');
+    const cashResetTests = document.querySelector('#admin-cash-reset-tests');
     const purchaseCashMessage = document.querySelector('#admin-cash-message');
     let purchaseCashLoading = false;
     let purchaseCashSaving = false;
@@ -1580,6 +1584,8 @@
       if (purchaseCashLoading || purchaseCashSaving) return;
       purchaseCashLoading = true;
       cashAutomatic.disabled = true;
+      cashResetTests.disabled = true;
+      purchaseCashMessage.dataset.status = '';
       purchaseCashMessage.textContent = 'Carregando movimentações...';
       try {
         const cash = await request('/api/admin/cash');
@@ -1600,6 +1606,8 @@
         document.querySelector('#admin-cash-empty').hidden = cash.entries.length !== 0;
         purchaseCashMessage.textContent = '';
         cashAutomatic.disabled = false;
+        cashResetTests.disabled = false;
+        return true;
       } catch (error) {
         ['#admin-cash-balance', '#admin-cash-entries', '#admin-cash-exits'].forEach((selector) => {
           document.querySelector(selector).textContent = 'Indisponível';
@@ -1607,6 +1615,7 @@
         document.querySelector('#admin-cash-history-wrap').hidden = true;
         document.querySelector('#admin-cash-empty').hidden = true;
         purchaseCashMessage.textContent = `Não foi possível carregar o caixa: ${error.message}`;
+        return false;
       } finally {
         purchaseCashLoading = false;
       }
@@ -1620,6 +1629,7 @@
     cashAutomatic.addEventListener('click', async () => {
       purchaseCashSaving = true;
       cashAutomatic.disabled = true;
+      cashResetTests.disabled = true;
       try {
         await request('/api/admin/cash/automatic', {
           method: 'POST',
@@ -1630,6 +1640,41 @@
       } catch (error) {
         purchaseCashMessage.textContent = `Não foi possível salvar o modo automático: ${error.message}`;
         cashAutomatic.disabled = false;
+        cashResetTests.disabled = false;
+      } finally {
+        purchaseCashSaving = false;
+      }
+    });
+    cashResetTests.addEventListener('click', async () => {
+      if (!confirm('Tem certeza que deseja zerar o Caixa, os saldos dos usuários, as filas e os ciclos de teste? As configurações, chaves Pix e cadastros dos usuários serão mantidos.')) return;
+      purchaseCashSaving = true;
+      cashAutomatic.disabled = true;
+      cashResetTests.disabled = true;
+      let resetCompleted = false;
+      try {
+        await request('/api/admin/cash/reset-tests', {
+          method: 'POST',
+          body: JSON.stringify({ confirm: true })
+        });
+        resetCompleted = true;
+        purchaseCashSaving = false;
+        if (!await loadPurchaseCash()) throw new Error('Não foi possível atualizar o caixa.');
+        purchaseCashSaving = true;
+        cashAutomatic.disabled = true;
+        cashResetTests.disabled = true;
+        await loadAdminOverview({ silent: true });
+        if (!adminCycles.hidden) await loadAdminCycles();
+        purchaseCashMessage.textContent = 'Dados de teste zerados.';
+        purchaseCashMessage.dataset.status = 'success';
+        cashAutomatic.disabled = false;
+        cashResetTests.disabled = false;
+      } catch (error) {
+        purchaseCashMessage.dataset.status = '';
+        purchaseCashMessage.textContent = resetCompleted
+          ? `Dados zerados, mas houve falha ao atualizar o painel: ${error.message}`
+          : `Não foi possível concluir o reset: ${error.message}`;
+        cashAutomatic.disabled = false;
+        cashResetTests.disabled = false;
       } finally {
         purchaseCashSaving = false;
       }

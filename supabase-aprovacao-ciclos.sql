@@ -119,6 +119,9 @@ declare
   previous_approvals jsonb;
   previous_departures jsonb;
 begin
+  if pg_catalog.current_setting('amigos.test_reset', true) = '1' then
+    return new;
+  end if;
   for previous_purchase in
     select item from jsonb_array_elements(coalesce(old.user_data->'state'->'positionPurchases', '[]'::jsonb)) as item
   loop

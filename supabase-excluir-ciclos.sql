@@ -15,6 +15,9 @@ declare
   new_source jsonb;
   next_block jsonb := new.user_data->'state'->'manualCycleBlock';
 begin
+  if pg_catalog.current_setting('amigos.test_reset', true) = '1' then
+    return new;
+  end if;
   if jsonb_typeof(previous_deletions) is distinct from 'array'
     or jsonb_typeof(next_deletions) is distinct from 'array'
     or jsonb_typeof(previous_entries) is distinct from 'array'

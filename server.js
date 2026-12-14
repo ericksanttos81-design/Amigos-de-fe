@@ -135,6 +135,25 @@ function createInitialState() {
   };
 }
 
+function resetTestState(state, isAdmin) {
+  if (!state || typeof state !== 'object' || Array.isArray(state)) {
+    throw new Error('Estado de usuário inválido.');
+  }
+  const reset = {
+    ...state,
+    positionPurchases: [],
+    cycleReentries: [],
+    cycleDeletions: [],
+    positions: [],
+    dailyPositionPurchases: [],
+    needsNextCycle: false
+  };
+  delete reset.manualCycleBlock;
+  delete reset.creditCycles;
+  if (!isAdmin) reset.balance = 0;
+  return reset;
+}
+
 function getDepositRequirement(state) {
   const approved = Array.isArray(state.positionPurchases)
     ? state.positionPurchases
@@ -962,6 +981,10 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     }
   }
 
+  async function resetTestData() {
+    return request('rpc/amigos_zerar_testes', 'POST', '', {});
+  }
+
   async function approvePurchase(email, purchaseId, previousStatus, previousBalance, balance, approvedAt, entry) {
     return request('rpc/amigos_aprovar_compra_desbloquear', 'POST', '', {
       p_email: email,
@@ -1049,7 +1072,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
-  return { load, save, loadPaymentPlans, savePaymentPlans, loadCash, saveCash, setCashAutomatic, approvePurchase, processCashStep, approveCyclePosition, approveCycleRepurchase, approveCycleReentry, approveCycleStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal };
+  return { load, save, loadPaymentPlans, savePaymentPlans, loadCash, saveCash, setCashAutomatic, resetTestData, approvePurchase, processCashStep, approveCyclePosition, approveCycleRepurchase, approveCycleReentry, approveCycleStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal };
 }
 
 function createRecoveryEmailSender(env = process.env) {
@@ -1248,7 +1271,10 @@ function createServer(options = {}) {
       if (!enabled) return { status: 'disabled' };
       const automaticEntries = users.cashPurchaseEntries || [];
       if (!Array.isArray(automaticEntries)) throw new Error('Lançamentos automáticos inválidos.');
-      const entries = (await loadCashEntries(cashFilePath)).concat(automaticEntries);
+      if (users.cashHistoryInUsers !== undefined && typeof users.cashHistoryInUsers !== 'boolean') {
+        throw new Error('Configuração do histórico do caixa inválida.');
+      }
+      const entries = (users.cashHistoryInUsers ? [] : await loadCashEntries(cashFilePath)).concat(automaticEntries);
       available = entries.reduce((sum, entry) => {
         if (!entry || !Number.isSafeInteger(entry.amount_cents) || entry.amount_cents < 1 ||
             !['entrada', 'saida'].includes(entry.type)) throw new Error('Lançamento do caixa inválido.');
@@ -1825,8 +1851,23 @@ function createServer(options = {}) {
               }
               return supabaseStore.loadCash();
             }
-            const storedEntries = await loadCashEntries(cashFilePath);
+            if (users.cashHistoryInUsers !== undefined && typeof users.cashHistoryInUsers !== 'boolean') {
+              throw new Error('Configuração do histórico do caixa inválida.');
+            }
+            const storedEntries = users.cashHistoryInUsers ? [] : await loadCashEntries(cashFilePath);
             if (entry) {
+              if (users.cashHistoryInUsers) {
+                const previous = users.cashPurchaseEntries;
+                if (!Array.isArray(previous)) throw new Error('Lançamentos automáticos inválidos.');
+                users.cashPurchaseEntries = [...previous, entry];
+                try {
+                  await writeUsers(users);
+                } catch (error) {
+                  users.cashPurchaseEntries = previous;
+                  throw error;
+                }
+                return null;
+              }
               storedEntries.push(entry);
               const temporaryPath = `${cashFilePath}.tmp`;
               await fs.writeFile(temporaryPath, JSON.stringify(storedEntries, null, 2), 'utf8');
@@ -1858,6 +1899,90 @@ function createServer(options = {}) {
           console.error('Falha ao acessar o armazenamento do caixa:', error);
           throw new HttpError(503, 'Não foi possível acessar o caixa. Verifique o armazenamento e tente novamente.', 'CASH_STORAGE_FAILED');
         }
+        return;
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/admin/cash/reset-tests') {
+        if (!email || !users.users[email]) {
+          throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
+        }
+        if (!isAuthorizedAdministrator(users.users[email], email)) {
+          throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
+        }
+        if (!/^application\/json(?:\s*;|$)/i.test(request.headers['content-type'] || '')) {
+          throw new HttpError(400, 'Confirmação do reset inválida.', 'INVALID_TEST_RESET');
+        }
+        const body = await readBody(request);
+        if (!body || body.confirm !== true) {
+          throw new HttpError(400, 'Confirmação do reset inválida.', 'INVALID_TEST_RESET');
+        }
+        let resetCommitted = false;
+        try {
+          await withStoreWrite(async () => {
+            const nextStates = Object.fromEntries(Object.entries(users.users).map(([userEmail, user]) =>
+              [userEmail, resetTestState(user.state, isAuthorizedAdministrator(user, userEmail))]
+            ));
+            if (supabaseStore) {
+              let saved;
+              try {
+                saved = await supabaseStore.resetTestData();
+              } catch (error) {
+                markUncertainSupabaseMutation(error);
+                throw error;
+              }
+              resetCommitted = true;
+              if (!saved || !saved.states || typeof saved.states !== 'object' || Array.isArray(saved.states) ||
+                  !isDeepStrictEqual(Object.keys(saved.states).sort(), Object.keys(nextStates).sort()) ||
+                  Object.entries(saved.states).some(([userEmail, state]) => !state || typeof state !== 'object' ||
+                    Array.isArray(state) || ['positionPurchases', 'cycleReentries', 'cycleDeletions', 'positions', 'dailyPositionPurchases']
+                      .some((key) => !Array.isArray(state[key]) || state[key].length !== 0) ||
+                    state.needsNextCycle !== false || Object.hasOwn(state, 'manualCycleBlock') ||
+                    Object.hasOwn(state, 'creditCycles') ||
+                    (!isAuthorizedAdministrator(users.users[userEmail], userEmail) && state.balance !== 0))) {
+                uncertainSupabaseMutation = true;
+                throw new Error('Resposta inválida do reset no Supabase.');
+              }
+              for (const [userEmail, state] of Object.entries(saved.states)) users.users[userEmail].state = state;
+              users.cashPurchaseEntries = [];
+              users.cashHistoryInUsers = true;
+              await saveUsers(users, usersFilePath);
+            } else {
+              const nextUsers = Object.fromEntries(Object.entries(users.users).map(([userEmail, user]) =>
+                [userEmail, { ...user, state: nextStates[userEmail] }]
+              ));
+              await saveUsers({ ...users, users: nextUsers, cashPurchaseEntries: [], cashHistoryInUsers: true }, usersFilePath);
+              for (const [userEmail, state] of Object.entries(nextStates)) users.users[userEmail].state = state;
+              users.cashPurchaseEntries = [];
+              users.cashHistoryInUsers = true;
+              resetCommitted = true;
+            }
+            const temporaryPath = `${cashFilePath}.tmp`;
+            await fs.writeFile(temporaryPath, '[]', 'utf8');
+            await fs.rename(temporaryPath, cashFilePath);
+          });
+        } catch (error) {
+          console.error('Falha ao zerar os dados de teste:', error);
+          if (resetCommitted) {
+            throw new HttpError(503, 'O reset foi aplicado, mas a finalização falhou. Verifique o armazenamento antes de continuar.', 'TEST_RESET_INCOMPLETE');
+          }
+          if (uncertainSupabaseMutation) {
+            throw new HttpError(503, 'Resultado do reset incerto. Reinicie o servidor para sincronizar o Supabase.', 'TEST_RESET_UNCERTAIN');
+          }
+          throw new HttpError(503, 'Não foi possível zerar os dados de teste. Verifique o armazenamento.', 'TEST_RESET_FAILED');
+        } finally {
+          if (resetCommitted && !uncertainSupabaseMutation) {
+            for (const client of queueEventClients) {
+              if (!readSession(client.request, authenticatedSessions)) client.response.end();
+              else client.response.write('data: fila-atualizada\n\n');
+            }
+            for (const client of accountEventClients) {
+              if (!readSession(client.request, authenticatedSessions)) client.response.end();
+              else client.response.write('data: bloqueio-atualizado\n\n');
+            }
+            requestAutomaticProcessing(users);
+          }
+        }
+        sendJson(response, 200, { reset: true });
         return;
       }
 
@@ -2908,20 +3033,24 @@ function createServer(options = {}) {
       }
 
       if (request.method === 'GET' && url.pathname === '/api/state') {
-        const now = new Date();
-        getPositionPurchaseCooldown(state, now.getTime());
-        const dailyPositionCount = getDailyPositionCount(state, now);
-        await persistUsers(users);
-        sendJson(response, 200, {
-          ...state,
-          dailyPositionCount,
-          dailyPositionLimit: 15,
-          purchaseSummary: getPositionPurchaseSummary(state),
-          depositLock: getDepositLock(state),
-          entryCredits: ENTRY_CREDITS,
-          returnCredits: RETURN_CREDITS,
-          disclaimer: 'Simulação educativa: créditos fictícios sem valor monetário.'
+        const result = await withStoreWrite(async () => {
+          const currentState = user.state;
+          const now = new Date();
+          getPositionPurchaseCooldown(currentState, now.getTime());
+          const dailyPositionCount = getDailyPositionCount(currentState, now);
+          await writeUsers(users);
+          return {
+            ...currentState,
+            dailyPositionCount,
+            dailyPositionLimit: 15,
+            purchaseSummary: getPositionPurchaseSummary(currentState),
+            depositLock: getDepositLock(currentState),
+            entryCredits: ENTRY_CREDITS,
+            returnCredits: RETURN_CREDITS,
+            disclaimer: 'Simulação educativa: créditos fictícios sem valor monetário.'
+          };
         });
+        sendJson(response, 200, result);
         return;
       }
 
@@ -2930,7 +3059,6 @@ function createServer(options = {}) {
         if (!body || typeof body !== 'object' || Array.isArray(body)) {
           throw new HttpError(400, 'Informe uma quantidade válida de posições.', 'INVALID_POSITION_AMOUNT');
         }
-        const now = new Date();
         const amount = body.amount === undefined ? 1 : body.amount;
         const positionValue = body.positionValue === undefined ? 5 : body.positionValue;
         const confirmationId = body.confirmationId;
@@ -2940,63 +3068,66 @@ function createServer(options = {}) {
         ) {
           throw new HttpError(400, 'Identificador de confirmação inválido.', 'INVALID_CONFIRMATION_ID');
         }
-        if (confirmationId !== undefined && Array.isArray(state.positionPurchases)) {
-          const previousPurchase = state.positionPurchases.find(
-            (purchase) => purchase.confirmationId === confirmationId
-          );
-          if (previousPurchase) {
-            if (previousPurchase.quantity !== amount || previousPurchase.unitValue !== positionValue) {
-              throw new HttpError(409, 'Este identificador já foi usado em outra compra.', 'CONFIRMATION_ID_REUSED');
+        const result = await withStoreWrite(async () => {
+          const currentState = user.state;
+          const now = new Date();
+          if (confirmationId !== undefined && Array.isArray(currentState.positionPurchases)) {
+            const previousPurchase = currentState.positionPurchases.find(
+              (purchase) => purchase.confirmationId === confirmationId
+            );
+            if (previousPurchase) {
+              if (previousPurchase.quantity !== amount || previousPurchase.unitValue !== positionValue) {
+                throw new HttpError(409, 'Este identificador já foi usado em outra compra.', 'CONFIRMATION_ID_REUSED');
+              }
+              await writeUsers(users);
+              return { status: 200, state: {
+                ...currentState,
+                dailyPositionCount: getDailyPositionCount(currentState, now),
+                dailyPositionLimit: 15,
+                purchaseSummary: getPositionPurchaseSummary(currentState)
+              } };
             }
-            await persistUsers(users);
-            sendJson(response, 200, {
-              ...state,
-              dailyPositionCount: getDailyPositionCount(state, now),
-              dailyPositionLimit: 15,
-              purchaseSummary: getPositionPurchaseSummary(state)
-            });
-            return;
           }
-        }
-        const activeCooldown = getPositionPurchaseCooldown(state, now.getTime());
-        if (activeCooldown) {
-          throw new HttpError(
-            429,
-            'Aguarde a contagem para fazer sua próxima compra de posição.',
-            'POSITION_PURCHASE_COOLDOWN',
-            {
-              positionPurchaseCooldownStartedAt: activeCooldown.startedAt,
-              positionPurchaseCooldownUntil: activeCooldown.until
-            }
-          );
-        }
-        startPosition(
-          state,
-          now,
-          amount,
-          positionValue,
-          confirmationId
-        );
-        state.positionPurchaseCooldownStartedAt = now.getTime() + POSITION_PURCHASE_PENDING_MS;
-        state.positionPurchaseCooldownUntil =
-          state.positionPurchaseCooldownStartedAt + POSITION_PURCHASE_COOLDOWN_MS;
-        await persistUsers(users);
-        sendJson(response, 201, {
-          ...state,
-          dailyPositionCount: getDailyPositionCount(state, now),
-          dailyPositionLimit: 15,
-          purchaseSummary: getPositionPurchaseSummary(state)
+          const activeCooldown = getPositionPurchaseCooldown(currentState, now.getTime());
+          if (activeCooldown) {
+            throw new HttpError(
+              429,
+              'Aguarde a contagem para fazer sua próxima compra de posição.',
+              'POSITION_PURCHASE_COOLDOWN',
+              {
+                positionPurchaseCooldownStartedAt: activeCooldown.startedAt,
+                positionPurchaseCooldownUntil: activeCooldown.until
+              }
+            );
+          }
+          startPosition(currentState, now, amount, positionValue, confirmationId);
+          currentState.positionPurchaseCooldownStartedAt = now.getTime() + POSITION_PURCHASE_PENDING_MS;
+          currentState.positionPurchaseCooldownUntil =
+            currentState.positionPurchaseCooldownStartedAt + POSITION_PURCHASE_COOLDOWN_MS;
+          await writeUsers(users);
+          return { status: 201, state: {
+            ...currentState,
+            dailyPositionCount: getDailyPositionCount(currentState, now),
+            dailyPositionLimit: 15,
+            purchaseSummary: getPositionPurchaseSummary(currentState)
+          } };
         });
+        sendJson(response, result.status, result.state);
         return;
       }
 
       if (request.method === 'POST' && url.pathname === '/api/continue') {
-        if (getDepositLock(state).active) {
-          throw new HttpError(423, 'Realize o depósito pendente e aguarde a confirmação do administrador.', 'ACCOUNT_DEPOSIT_LOCKED', { depositLock: getDepositLock(state) });
-        }
-        continueSimulation(state);
-        await persistUsers(users);
-        sendJson(response, 201, state);
+        const result = await withStoreWrite(async () => {
+          const currentState = user.state;
+          const lock = getDepositLock(currentState);
+          if (lock.active) {
+            throw new HttpError(423, 'Realize o depósito pendente e aguarde a confirmação do administrador.', 'ACCOUNT_DEPOSIT_LOCKED', { depositLock: lock });
+          }
+          continueSimulation(currentState);
+          await writeUsers(users);
+          return currentState;
+        });
+        sendJson(response, 201, result);
         return;
       }
 

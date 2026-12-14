@@ -68,6 +68,7 @@ test('Ciclos mantém a compra concluída e mostra a recompra com botões indepen
     toggleCycleBlock: (block) => blockClicks.push(block),
     deleteCyclePosition: (position) => deleteClicks.push(position)
   });
+
   const entry = (email, position, entryType, purchaseId, repurchaseApproved = false) => ({
     email, position, entryType, purchaseId, repurchaseApproved, purchasedPositions: 3,
     purchasePositionIndex: 0, cycleApproved: false, approvedAt: position,
@@ -198,6 +199,42 @@ test('Ciclos mantém a compra concluída e mostra a recompra com botões indepen
   overview.cycleQueueList = { 5: [], 10: [] };
   render(overview);
   assert.equal(body.children.length, 0);
+});
+
+test('botão de reset solicita confirmação antes de chamar a rota', async () => {
+  const html = await fs.readFile(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+  const start = html.indexOf("    cashResetTests.addEventListener('click'");
+  const end = html.indexOf('    async function loadCashHistory()', start);
+  assert.ok(start !== -1 && end !== -1);
+  let click;
+  let confirmation;
+  let allow = false;
+  let cashLoaded = true;
+  const calls = [];
+  const message = { textContent: '', dataset: {} };
+  const resetButton = { disabled: false, addEventListener: (event, listener) => { click = listener; } };
+  const context = {
+    cashResetTests: resetButton, cashAutomatic: { disabled: false }, purchaseCashSaving: false,
+    purchaseCashMessage: message, adminCycles: { hidden: true },
+    confirm: (text) => { confirmation = text; return allow; },
+    request: async (...args) => { calls.push(args); },
+    loadPurchaseCash: async () => cashLoaded,
+    loadAdminOverview: async () => {},
+    loadAdminCycles: async () => {}
+  };
+  vm.runInNewContext(html.slice(start, end), context);
+  await click();
+  assert.equal(confirmation, 'Tem certeza que deseja zerar o Caixa, os saldos dos usuários, as filas e os ciclos de teste? As configurações, chaves Pix e cadastros dos usuários serão mantidos.');
+  assert.equal(calls.length, 0);
+  allow = true;
+  await click();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], '/api/admin/cash/reset-tests');
+  assert.deepEqual(JSON.parse(calls[0][1].body), { confirm: true });
+  assert.equal(message.textContent, 'Dados de teste zerados.');
+  cashLoaded = false;
+  await click();
+  assert.match(message.textContent, /Dados zerados, mas houve falha/);
 });
 
 test('exclusão remove somente a posição, preserva vínculos e renumera a fila após reiniciar', async (context) => {
@@ -1502,4 +1539,228 @@ test('modo automático envia a primeira posição ao processamento transacional 
   const overview = await (await fetch(`${url}/api/admin/overview`, { headers: { Cookie: cookie } })).json();
   assert.equal(overview.queueList[5][0].entryType, 'reentry');
   assert.equal(cash.totalExitsCents, '500');
+});
+
+test('reset de testes exige ADM e confirmação, preserva configurações e persiste após reiniciar', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-reset-tests-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  const cashFilePath = path.join(directory, 'caixa.json');
+  const users = makeUsers();
+  const state = users[userEmail].state;
+  const until = Date.now() + 600000;
+  state.balance = 42;
+  state.positionPurchases = [{
+    id: 'initial', unitValue: 5, quantity: 1, status: 'aprovado', approvedAt: 1,
+    balanceCredited: false, cycleApprovals: [0]
+  }, { id: 'pending', unitValue: 5, quantity: 1, status: 'pendente' }];
+  state.cycleReentries = [{
+    id: 'reentry', sourceType: 'purchase', sourceId: 'initial', sourcePositionIndex: 0,
+    unitValue: 5, quantity: 1, approvedAt: 2, cycleApproved: false
+  }];
+  state.cycleDeletions = [{ sourceType: 'reentry', sourceId: 'reentry', positionIndex: 0, approvedAt: 2 }];
+  state.manualCycleBlock = {
+    active: true, id: 'block', sourceType: 'purchase', sourceId: 'initial',
+    positionIndex: 0, approvedAt: 1, unitValue: 5, quantity: 1, amount: 5
+  };
+  state.needsNextCycle = true;
+  state.positions = [{ id: 8, stage: 1, status: 'active' }];
+  state.dailyPositionPurchases = [{ date: '2026-01-01', count: 1 }];
+  state.positionPurchaseCooldownStartedAt = until - 120000;
+  state.positionPurchaseCooldownUntil = until;
+  users[userEmail].pixKey = { type: 'email', value: 'pix@example.com' };
+  users[userEmail].withdrawals = [{ id: 'preserved' }];
+  users[adminEmail].state.balance = 99;
+  users[adminEmail].state.positionPurchases = [{ id: 'admin-pending', unitValue: 5, quantity: 1, status: 'pendente' }];
+  const paymentPlans = { 5: { qrCodeSrc: 'https://example.com/qr.png', copyPasteCode: 'pix-5' } };
+  const cashEntry = (id, type, amount) => ({ id, type, amount_cents: amount, description: id,
+    occurred_at: '2026-01-01T00:00:00.000Z', created_at: '2026-01-01T00:00:00.000Z' });
+  await fs.writeFile(usersFilePath, JSON.stringify({
+    users, paymentPlans, cashAutomaticEnabled: true, cashPurchaseEntries: [cashEntry('purchase', 'entrada', 500)]
+  }));
+  await fs.writeFile(cashFilePath, JSON.stringify([cashEntry('manual', 'saida', 100)]));
+  let server = createServer({ usersFilePath, cashFilePath, supabaseEnabled: false });
+  const start = () => new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const close = () => new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  await start();
+  context.after(async () => {
+    if (server.listening) await close();
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const url = () => `http://127.0.0.1:${server.address().port}`;
+  let adminCookie = await login(url(), adminEmail);
+  const userCookie = await login(url(), userEmail);
+  const reset = (cookie, body, contentType = 'application/json') => fetch(`${url()}/api/admin/cash/reset-tests`, {
+    method: 'POST', headers: { ...(cookie ? { Cookie: cookie } : {}), 'Content-Type': contentType },
+    body: JSON.stringify(body)
+  });
+  assert.equal((await reset(null, { confirm: true })).status, 401);
+  assert.equal((await reset(userCookie, { confirm: true })).status, 403);
+  assert.equal((await reset(adminCookie, {})).status, 400);
+  assert.equal((await reset(adminCookie, { confirm: true }, 'text/plain')).status, 400);
+  assert.equal((await reset(adminCookie, { confirm: true })).status, 200);
+  const get = (route) => fetch(`${url()}${route}`, { headers: { Cookie: adminCookie } }).then((response) => response.json());
+  let cash = await get('/api/admin/cash');
+  assert.equal(cash.automaticEnabled, true);
+  assert.equal(cash.totalEntriesCents, '0');
+  assert.equal(cash.totalExitsCents, '0');
+  assert.deepEqual(cash.entries, []);
+  const overview = await get('/api/admin/overview');
+  assert.deepEqual(overview.queueList, { 5: [], 10: [] });
+  assert.deepEqual(overview.cycleQueueList, { 5: [], 10: [] });
+  assert.equal((await fetch(`${url()}/api/queues`, { headers: { Cookie: userCookie } })).status, 200);
+  let stored = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
+  assert.equal(stored.users[adminEmail].state.balance, 99);
+  assert.equal(stored.users[userEmail].state.balance, 0);
+  assert.deepEqual(stored.users[userEmail].state.positionPurchases, []);
+  assert.deepEqual(stored.users[userEmail].state.cycleReentries, []);
+  assert.deepEqual(stored.users[userEmail].state.cycleDeletions, []);
+  assert.deepEqual(stored.users[userEmail].state.positions, []);
+  assert.deepEqual(stored.users[userEmail].state.dailyPositionPurchases, []);
+  assert.equal(stored.users[userEmail].state.needsNextCycle, false);
+  assert.equal(stored.users[userEmail].state.manualCycleBlock, undefined);
+  assert.equal(stored.users[userEmail].state.positionPurchaseCooldownUntil, until);
+  assert.equal(stored.users[userEmail].state.positionPurchaseCooldownStartedAt, until - 120000);
+  assert.deepEqual(stored.users[userEmail].pixKey, users[userEmail].pixKey);
+  assert.deepEqual(stored.users[userEmail].withdrawals, users[userEmail].withdrawals);
+  assert.equal(stored.users[userEmail].passwordHash, users[userEmail].passwordHash);
+  assert.deepEqual(stored.paymentPlans[5], paymentPlans[5]);
+  assert.deepEqual(JSON.parse(await fs.readFile(cashFilePath, 'utf8')), []);
+
+  assert.equal((await fetch(`${url()}/api/admin/cash`, {
+    method: 'POST', headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ type: 'entrada', amount: '3', description: 'Novo aporte', occurredAt: '2026-01-01T00:00:00.000Z' })
+  })).status, 201);
+  await close();
+  server = createServer({ usersFilePath, cashFilePath, supabaseEnabled: false });
+  await start();
+  adminCookie = await login(url(), adminEmail);
+  cash = await get('/api/admin/cash');
+  assert.equal(cash.automaticEnabled, true);
+  assert.equal(cash.totalEntriesCents, '300');
+  assert.equal(cash.totalExitsCents, '0');
+  assert.equal(cash.entries.length, 1);
+  stored = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
+  assert.equal(stored.users[userEmail].state.balance, 0);
+});
+
+test('reset no Supabase usa uma única operação e não altera o estado local se a operação falhar', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-reset-supabase-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  const users = makeUsers();
+  users[adminEmail].referralCode = 'ADMIN';
+  users[userEmail].referralCode = 'USER';
+  users[adminEmail].state.balance = 12;
+  users[userEmail].state.balance = 30;
+  users[userEmail].state.positionPurchases = [{
+    id: 'initial', unitValue: 5, quantity: 1, status: 'aprovado', approvedAt: 1, balanceCredited: false
+  }];
+  const rows = Object.entries(users).map(([email, user]) => ({
+    email, name: user.name, cpf: null, pix_key: null, user_data: structuredClone(user)
+  }));
+  let cash = [{ id: 'entry', type: 'entrada', amount_cents: 500, description: 'teste',
+    occurred_at: '2026-01-01T00:00:00.000Z', created_at: '2026-01-01T00:00:00.000Z' }];
+  let failReset = true;
+  let resetCalls = 0;
+  let resetGate = null;
+  let resetStarted = null;
+  const jsonResponse = (value, status = 200) => new Response(JSON.stringify(value), { status });
+  const fetchImpl = async (input, options) => {
+    const table = new URL(input).pathname.split('/').pop();
+    if (table === 'amigos_usuarios' && options.method === 'GET') return jsonResponse(rows);
+    if (table === 'amigos_usuarios' && options.method === 'POST') {
+      for (const row of JSON.parse(options.body)) {
+        const index = rows.findIndex((item) => item.email === row.email);
+        if (index < 0) rows.push(row);
+        else rows[index] = row;
+      }
+      return new Response(null, { status: 201 });
+    }
+    if (['amigos_pix_config', 'amigos_configuracoes'].includes(table) && options.method === 'GET') return jsonResponse([]);
+    if (table === 'amigos_caixa_configuracao') return jsonResponse([{ automatico: false }]);
+    if (table === 'amigos_caixa_resumo') {
+      return jsonResponse({ totalEntriesCents: String(cash.reduce((sum, item) => sum + item.amount_cents, 0)), totalExitsCents: '0' });
+    }
+    if (table === 'amigos_caixa' && options.method === 'GET') return jsonResponse(cash);
+    if (table === 'amigos_zerar_testes' && options.method === 'POST') {
+      resetCalls += 1;
+      assert.deepEqual(JSON.parse(options.body), {});
+      if (failReset) return jsonResponse({ message: 'Função indisponível' }, 404);
+      if (resetGate) {
+        resetStarted();
+        await resetGate;
+      }
+      const states = {};
+      for (const row of rows) {
+        const state = row.user_data.state;
+        Object.assign(state, {
+          positionPurchases: [], cycleReentries: [], cycleDeletions: [],
+          positions: [], dailyPositionPurchases: [], needsNextCycle: false
+        });
+        if (row.email !== adminEmail) state.balance = 0;
+        delete state.manualCycleBlock;
+        delete state.creditCycles;
+        states[row.email] = state;
+      }
+      cash = [];
+      return jsonResponse({ states });
+    }
+    throw new Error(`Chamada Supabase inesperada: ${table} ${options.method}`);
+  };
+  let server = createServer({
+    usersFilePath, supabaseUrl: 'https://test.supabase.co', supabaseSecretKey: 'test-secret-key', fetchImpl
+  });
+  const start = () => new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const close = () => new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  await start();
+  context.after(async () => {
+    if (server.listening) await close();
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const url = () => `http://127.0.0.1:${server.address().port}`;
+  let cookie = await login(url(), adminEmail);
+  const reset = () => fetch(`${url()}/api/admin/cash/reset-tests`, {
+    method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirm: true })
+  });
+  const get = (route) => fetch(`${url()}${route}`, { headers: { Cookie: cookie } }).then((response) => response.json());
+  assert.equal((await reset()).status, 503);
+  assert.equal((await get('/api/admin/overview')).queueList[5].length, 1);
+  assert.equal((await get('/api/admin/cash')).totalEntriesCents, '500');
+  failReset = false;
+  assert.equal((await reset()).status, 200);
+  assert.equal(resetCalls, 2);
+  assert.equal((await get('/api/admin/overview')).queueList[5].length, 0);
+  assert.equal((await get('/api/admin/cash')).totalEntriesCents, '0');
+  assert.equal(rows.find((row) => row.email === userEmail).user_data.state.balance, 0);
+  assert.equal(rows.find((row) => row.email === adminEmail).user_data.state.balance, 12);
+  await close();
+  server = createServer({
+    usersFilePath, supabaseUrl: 'https://test.supabase.co', supabaseSecretKey: 'test-secret-key', fetchImpl
+  });
+  await start();
+  cookie = await login(url(), adminEmail);
+  assert.equal((await get('/api/admin/overview')).queueList[5].length, 0);
+  assert.equal((await get('/api/admin/cash')).automaticEnabled, false);
+
+  const userCookie = await login(url(), userEmail);
+  let releaseReset;
+  resetGate = new Promise((resolve) => { releaseReset = resolve; });
+  const started = new Promise((resolve) => { resetStarted = resolve; });
+  const resetting = reset();
+  await started;
+  const purchase = fetch(`${url()}/api/positions`, {
+    method: 'POST', headers: { Cookie: userCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ amount: 1, positionValue: 5, confirmationId: 'after-reset' })
+  });
+  try {
+    const early = await Promise.race([purchase.then(() => true), new Promise((resolve) => setTimeout(() => resolve(false), 100))]);
+    assert.equal(early, false);
+  } finally {
+    releaseReset();
+  }
+  assert.equal((await resetting).status, 200);
+  const purchaseResponse = await purchase;
+  assert.equal(purchaseResponse.status, 201);
+  assert.equal((await purchaseResponse.json()).positionPurchases[0].confirmationId, 'after-reset');
+  assert.equal(rows.find((row) => row.email === userEmail).user_data.state.positionPurchases[0].confirmationId, 'after-reset');
 });
