@@ -559,14 +559,18 @@
     .admin-cycles .admin-table tbody tr:last-child { border-bottom: 0; }
     .admin-cycles .admin-table tbody td { border-bottom: 0; }
     .admin-cycles .admin-table tbody td:first-child { grid-column: 1; }
+    .admin-cycles .admin-table tbody td.cycle-identities { display: contents; }
     .admin-cycles .admin-table tbody td:not(:first-child):not([hidden]) { display: contents; }
     .admin-cycles .admin-table tbody td:nth-child(2):not(:has(.cycle-item)) { display: block; grid-column: 2; }
+    .admin-cycles .admin-table tbody td:first-child > .cycle-item { grid-column: 1; }
     .admin-cycles .admin-table tbody td:nth-child(2) > .cycle-item { grid-column: 2; }
     .admin-cycles .admin-table tbody td:nth-child(3) > .cycle-item { grid-column: 3; }
     .admin-cycles .admin-table tbody td:nth-child(4) > .cycle-item { grid-column: 4; }
     .admin-cycles .admin-table tbody td:nth-child(6) > .cycle-item { grid-column: 5; }
     .admin-cycles .admin-table tbody td:nth-child(7) > .cycle-item { grid-column: 6; }
     .admin-cycles .cycle-item { display: flex; flex-wrap: wrap; align-items: center; align-content: center; gap: 3px; min-width: 0; min-height: 36px; padding: 3px 4px; white-space: normal; overflow-wrap: anywhere; }
+    .admin-cycles .cycle-identity-item { flex-direction: column; align-items: flex-start; justify-content: center; }
+    .admin-cycles .cycle-identity-stage { color: var(--muted); font-size: .7rem; }
     .admin-cycles .cycle-item + .cycle-item { margin-top: 0; }
     .admin-cycles .cycle-item button { min-height: 30px; max-width: 100%; padding: 4px 6px; font-size: .7rem; line-height: 1.15; white-space: normal; }
     .admin-cycles .cycle-approved { background: #e4f6e9; color: #176b3a; font-weight: 700; opacity: 1; }
@@ -2147,10 +2151,25 @@
           return cell;
         };
         const identity = addCell();
-        identity.textContent = `${user.name || 'Sem nome'} (${user.email})`;
         const queueCell = addCell();
         const allEntries = queuesByEmail.get(String(user.email || '').trim().toLowerCase()) || [];
         const entries = allEntries.filter((entry) => !entry.deleted);
+        if (entries.length) {
+          identity.className = 'cycle-identities';
+          entries.forEach((entry) => {
+            const item = document.createElement('div');
+            item.className = 'cycle-item cycle-identity-item';
+            const name = document.createElement('span');
+            name.textContent = user.name || 'Sem nome';
+            const stage = document.createElement('span');
+            stage.className = 'cycle-identity-stage';
+            stage.textContent = entry.entryType === 'reentry' || entry.repurchaseApproved ? 'Recompra' : 'Primeira compra';
+            item.append(name, stage);
+            identity.append(item);
+          });
+        } else {
+          identity.textContent = user.name || 'Sem nome';
+        }
         if (!entries.length) {
           queueCell.append('Sem posição na fila');
         } else {
