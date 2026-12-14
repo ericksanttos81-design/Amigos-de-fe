@@ -922,7 +922,7 @@
             <article class="admin-plan-card"><h3>Total de Saídas (-)</h3><strong id="admin-cash-exits">Carregando...</strong></article>
           </div>
           <button id="admin-cash-automatic" class="admin-tab" type="button" aria-pressed="false" disabled>Modo Automático: DESATIVADO</button>
-          <p>O modo automático ainda não executa aprovações ou bloqueios.</p>
+          <p id="admin-cash-automatic-status" role="status" aria-live="polite"></p>
           <p>Saídas antigas não registradas no Caixa não estão incluídas. O histórico mostra até 100 movimentações recentes.</p>
           <p id="admin-cash-message" class="admin-message" role="status" aria-live="polite"></p>
           <div id="admin-cash-history-wrap" class="admin-table-wrap" hidden>
@@ -1594,6 +1594,7 @@
           formatCashCents(BigInt(cash.totalEntriesCents) - BigInt(cash.totalExitsCents));
         cashAutomatic.setAttribute('aria-pressed', String(cash.automaticEnabled));
         cashAutomatic.textContent = `Modo Automático: ${cash.automaticEnabled ? 'ATIVADO' : 'DESATIVADO'}`;
+        document.querySelector('#admin-cash-automatic-status').textContent = cash.automaticStatus || '';
         renderCashRows(document.querySelector('#admin-cash-history-body'), cash.entries);
         document.querySelector('#admin-cash-history-wrap').hidden = cash.entries.length === 0;
         document.querySelector('#admin-cash-empty').hidden = cash.entries.length !== 0;

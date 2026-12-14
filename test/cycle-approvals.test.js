@@ -372,7 +372,7 @@ test('exclusão recupera resposta perdida do Supabase sem repetir ou recriar pos
   assert.deepEqual(overview.queueList[5].map((item) => item.purchasePositionIndex), [0, 2]);
 });
 
-test('bloqueio manual usa Pix e quantidade da posição, persiste e só o ADM desbloqueia', async (context) => {
+test('bloqueio manual usa Pix, permite desbloqueio por compra e mantém o botão manual', async (context) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-manual-block-'));
   const usersFilePath = path.join(directory, 'users.json');
   const users = makeUsers();
@@ -435,7 +435,7 @@ test('bloqueio manual usa Pix e quantidade da posição, persiste e só o ADM de
   assert.equal(purchase.quantity, 6);
   assert.equal((await post(adminCookie, `/api/admin/purchases/${purchase.id}/status`, { status: 'aprovado' })).status, 200);
   state = await (await get(userCookie, '/api/state')).json();
-  assert.equal(state.depositLock.kind, 'manual');
+  assert.equal(state.depositLock.active, false);
   await close();
   server = createServer({ usersFilePath, supabaseEnabled: false });
   await start();
@@ -443,10 +443,12 @@ test('bloqueio manual usa Pix e quantidade da posição, persiste e só o ADM de
   userCookie = await login(url(), userEmail);
   state = await (await get(userCookie, '/api/state')).json();
   assert.equal(state.manualCycleBlock.id, block.id);
+  assert.equal(state.manualCycleBlock.active, false);
   overview = await (await get(adminCookie, '/api/admin/overview')).json();
   const queueLength = overview.queueList[5].length;
+  const again = (await (await post(adminCookie, '/api/admin/cycle-block', lock)).json()).block;
   assert.equal((await post(adminCookie, '/api/admin/cycle-block', { email: userEmail, active: false, blockId: 'wrong' })).status, 409);
-  assert.equal((await post(adminCookie, '/api/admin/cycle-block', { email: userEmail, active: false, blockId: block.id })).status, 200);
+  assert.equal((await post(adminCookie, '/api/admin/cycle-block', { email: userEmail, active: false, blockId: again.id })).status, 200);
   assert.equal((await get(userCookie, '/api/queues')).status, 200);
   overview = await (await get(adminCookie, '/api/admin/overview')).json();
   assert.equal(overview.queueList[5].length, queueLength);
@@ -1143,4 +1145,218 @@ test('mantém vagas de recompra antigas sem quantidade como uma posição', asyn
   const cash = await (await fetch(`${url}/api/admin/cash`, { headers: { Cookie: adminCookie } })).json();
   assert.equal(cash.totalExitsCents, '3500');
   assert.deepEqual(cash.entries.map((entry) => entry.amount_cents).sort((a, b) => a - b), [500, 3000]);
+});
+
+test('modo automático respeita ordem, saldo, bloqueio Pix e desbloqueio por compra correspondente', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-auto-cash-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  const users = makeUsers();
+  users[userEmail].state.positionPurchases = [
+    { id: 'five', unitValue: 5, quantity: 1, status: 'aprovado', approvedAt: 1, balanceCredited: false },
+    { id: 'wrong', unitValue: 10, quantity: 1, status: 'pendente' },
+    { id: 'matching', unitValue: 5, quantity: 1, status: 'pendente' }
+  ];
+  users[userEmail].state.balance = 0;
+  const otherState = createInitialState();
+  otherState.positionPurchases = [
+    { id: 'ten', unitValue: 10, quantity: 1, status: 'aprovado', approvedAt: 2, balanceCredited: false }
+  ];
+  users['outro@example.com'] = { name: 'Outro', email: 'outro@example.com', passwordHash: users[userEmail].passwordHash, state: otherState };
+  await fs.writeFile(usersFilePath, JSON.stringify({
+    users,
+    paymentPlans: { 5: { qrCodeSrc: 'https://example.com/qr5.png', copyPasteCode: 'pix-5' } },
+    cashPurchaseEntries: [{ id: 'opening', type: 'entrada', amount_cents: 1500,
+      description: 'Aporte', occurred_at: '2026-01-01T00:00:00.000Z', created_at: '2026-01-01T00:00:00.000Z' }]
+  }));
+  let server = createServer({ usersFilePath, supabaseEnabled: false });
+  const start = () => new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const close = () => new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  await start();
+  context.after(async () => {
+    if (server.listening) await close();
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const url = () => `http://127.0.0.1:${server.address().port}`;
+  let adminCookie = await login(url(), adminEmail);
+  const get = (route) => fetch(`${url()}${route}`, { headers: { Cookie: adminCookie } }).then((response) => response.json());
+  const post = (route, body) => fetch(`${url()}${route}`, {
+    method: 'POST', headers: { Cookie: adminCookie, 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+  });
+  const waitFor = async (check) => {
+    for (let attempt = 0; attempt < 120; attempt += 1) {
+      const value = await check();
+      if (value) return value;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.fail('A automação não atingiu o estado esperado.');
+  };
+  assert.equal((await get('/api/admin/cash')).automaticEnabled, false);
+  assert.equal((await post('/api/admin/cash/automatic', { enabled: true })).status, 200);
+  let cash = await waitFor(async () => {
+    const result = await get('/api/admin/cash');
+    return result.totalExitsCents === '1500' && result;
+  });
+  assert.equal(cash.entries.filter((item) => item.description.startsWith('Automático — Etapa 1')).length, 2);
+  let overview = await get('/api/admin/overview');
+  assert.equal(overview.queueList[5][0].entryType, 'reentry');
+  assert.equal(overview.queueList[10][0].entryType, 'reentry');
+  assert.equal((await get('/api/admin/cash')).totalEntriesCents, '1500');
+  assert.equal((await post('/api/admin/cash', {
+    type: 'entrada', amount: '10', description: 'Aporte', occurredAt: '2026-01-02T00:00:00.000Z'
+  })).status, 201);
+  await waitFor(async () => {
+    const result = await get('/api/admin/overview');
+    return result.users.find((item) => item.email === userEmail).manualCycleBlock?.active && result;
+  });
+  cash = await get('/api/admin/cash');
+  assert.equal(cash.totalExitsCents, '2500');
+  assert.equal(cash.entries.filter((item) => item.description.startsWith('Automático — Etapa 3')).length, 1);
+  const approve = (id) => post(`/api/admin/purchases/${id}/status`, { status: 'aprovado' });
+  assert.equal((await approve('wrong')).status, 200);
+  overview = await get('/api/admin/overview');
+  assert.equal(overview.users.find((item) => item.email === userEmail).manualCycleBlock.active, true);
+  assert.equal((await approve('matching')).status, 200);
+  overview = await get('/api/admin/overview');
+  assert.equal(overview.users.find((item) => item.email === userEmail).manualCycleBlock.active, false);
+
+  await close();
+  server = createServer({ usersFilePath, supabaseEnabled: false });
+  await start();
+  adminCookie = await login(url(), adminEmail);
+  assert.equal((await get('/api/admin/cash')).automaticEnabled, true);
+  assert.equal((await post('/api/admin/cash/automatic', { enabled: false })).status, 200);
+  assert.equal((await post('/api/admin/cash', {
+    type: 'entrada', amount: '20', description: 'Outro aporte', occurredAt: '2026-01-03T00:00:00.000Z'
+  })).status, 201);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal((await get('/api/admin/cash')).totalExitsCents, '2500');
+  assert.equal((await post('/api/admin/cash/automatic', { enabled: true })).status, 200);
+  await waitFor(async () => (await get('/api/admin/cash')).automaticStatus.includes('Configure o Pix'));
+  overview = await get('/api/admin/overview');
+  assert.notEqual(overview.users.find((item) => item.email === 'outro@example.com').manualCycleBlock?.active, true);
+  const plans = Object.fromEntries([...overview.paymentPlans, ...overview.extraPaymentPlans].map((item) =>
+    [item.unitValue, { qrCodeSrc: item.qrCodeSrc, copyPasteCode: item.copyPasteCode }]));
+  plans[10] = { qrCodeSrc: 'https://example.com/qr10.png', copyPasteCode: 'pix-10' };
+  assert.equal((await post('/api/admin/payment-plans', { paymentPlans: plans })).status, 200);
+  await waitFor(async () => {
+    const result = await get('/api/admin/overview');
+    return result.users.find((item) => item.email === 'outro@example.com').manualCycleBlock?.active && result;
+  });
+  cash = await waitFor(async () => {
+    const result = await get('/api/admin/cash');
+    return result.totalExitsCents === '6000' && result.automaticStatus.includes('Saldo insuficiente') && result;
+  });
+  assert.ok(BigInt(cash.totalEntriesCents) >= BigInt(cash.totalExitsCents));
+});
+
+test('automação para em empate e retoma com quantidade da compra após excluir posição', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-auto-tie-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  const users = makeUsers();
+  users[userEmail].state.positionPurchases = [
+    { id: 'quantity', unitValue: 5, quantity: 2, status: 'aprovado', approvedAt: 1, balanceCredited: false }
+  ];
+  users[userEmail].state.balance = 0;
+  const otherState = createInitialState();
+  otherState.positionPurchases = [
+    { id: 'tie', unitValue: 10, quantity: 1, status: 'aprovado', approvedAt: 1, balanceCredited: false }
+  ];
+  users['outro@example.com'] = { name: 'Outro', email: 'outro@example.com', passwordHash: users[userEmail].passwordHash, state: otherState };
+  await fs.writeFile(usersFilePath, JSON.stringify({
+    users,
+    cashPurchaseEntries: [{ id: 'opening', type: 'entrada', amount_cents: 2000,
+      description: 'Aporte', occurred_at: '2026-01-01T00:00:00.000Z', created_at: '2026-01-01T00:00:00.000Z' }]
+  }));
+  const server = createServer({ usersFilePath, supabaseEnabled: false });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const cookie = await login(url, adminEmail);
+  const get = (route) => fetch(`${url}${route}`, { headers: { Cookie: cookie } }).then((response) => response.json());
+  const post = (route, body) => fetch(`${url}${route}`, {
+    method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+  });
+  const waitFor = async (check) => {
+    for (let attempt = 0; attempt < 120; attempt += 1) {
+      const value = await check();
+      if (value) return value;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.fail('A automação não atingiu o estado esperado.');
+  };
+  assert.equal((await post('/api/admin/cash/automatic', { enabled: true })).status, 200);
+  await waitFor(async () => (await get('/api/admin/cash')).automaticStatus.includes('mesma data'));
+  assert.equal((await get('/api/admin/cash')).totalExitsCents, '0');
+  assert.equal((await post('/api/admin/cycle-positions/delete', {
+    email: 'outro@example.com', sourceType: 'purchase', sourceId: 'tie', positionIndex: 0, approvedAt: 1
+  })).status, 200);
+  await waitFor(async () => (await get('/api/admin/cash')).totalExitsCents === '2000');
+  const overview = await get('/api/admin/overview');
+  const userCookie = await login(url, userEmail);
+  const state = await (await fetch(`${url}/api/state`, { headers: { Cookie: userCookie } })).json();
+  assert.equal(state.balance, 20);
+  assert.deepEqual(state.cycleReentries.map((item) => item.quantity), [2, 2]);
+  assert.equal(overview.queueList[5].length, 2);
+});
+
+test('etapa 3 automática espera desbloqueio existente antes de pagar e criar novo bloqueio', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-auto-block-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  const users = makeUsers();
+  const state = users[userEmail].state;
+  state.balance = 0;
+  state.positionPurchases = [{
+    id: 'initial', unitValue: 5, quantity: 1, status: 'aprovado', approvedAt: 1,
+    balanceCredited: false, cycleApprovals: [0], cycleDepartures: [0]
+  }];
+  state.cycleReentries = [{
+    id: 'reentry', sourceType: 'purchase', sourceId: 'initial', sourcePositionIndex: 0,
+    unitValue: 5, quantity: 1, approvedAt: 2, cycleApproved: false
+  }];
+  state.manualCycleBlock = {
+    active: true, id: 'old-block', sourceType: 'purchase', sourceId: 'initial',
+    positionIndex: 0, approvedAt: 1, unitValue: 5, quantity: 1, amount: 5
+  };
+  await fs.writeFile(usersFilePath, JSON.stringify({
+    users, paymentPlans: { 5: { qrCodeSrc: 'https://example.com/qr.png', copyPasteCode: 'pix-5' } },
+    cashPurchaseEntries: [{ id: 'opening', type: 'entrada', amount_cents: 1000,
+      description: 'Aporte', occurred_at: '2026-01-01T00:00:00.000Z', created_at: '2026-01-01T00:00:00.000Z' }]
+  }));
+  const server = createServer({ usersFilePath, supabaseEnabled: false });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const cookie = await login(url, adminEmail);
+  const get = (route) => fetch(`${url}${route}`, { headers: { Cookie: cookie } }).then((response) => response.json());
+  const post = (route, body) => fetch(`${url}${route}`, {
+    method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+  });
+  const waitFor = async (check) => {
+    for (let attempt = 0; attempt < 120; attempt += 1) {
+      const value = await check();
+      if (value) return value;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.fail('A automação não atingiu o estado esperado.');
+  };
+  assert.equal((await post('/api/admin/cash/automatic', { enabled: true })).status, 200);
+  await waitFor(async () => (await get('/api/admin/cash')).automaticStatus.includes('outro bloqueio'));
+  assert.equal((await get('/api/admin/cash')).totalExitsCents, '0');
+  assert.equal((await post('/api/admin/cycle-block', { email: userEmail, active: false, blockId: 'old-block' })).status, 200);
+  await waitFor(async () => {
+    const result = await get('/api/admin/cash');
+    return result.totalExitsCents === '1000' && result.automaticStatus.includes('Não há posições');
+  });
+  const overview = await get('/api/admin/overview');
+  const block = overview.users.find((item) => item.email === userEmail).manualCycleBlock;
+  assert.equal(block.active, true);
+  assert.equal(block.sourceId, 'reentry');
+  assert.notEqual(block.id, 'old-block');
+  assert.equal(overview.queueList[5].length, 0);
 });

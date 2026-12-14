@@ -2,7 +2,7 @@ const http = require('node:http');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { randomBytes, randomInt, randomUUID, scrypt, timingSafeEqual } = require('node:crypto');
-const { promisify } = require('node:util');
+const { promisify, isDeepStrictEqual } = require('node:util');
 require('dotenv').config({ path: path.join(__dirname, '.env') });
 const { SMTPClient } = require('emailjs');
 
@@ -963,7 +963,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
   }
 
   async function approvePurchase(email, purchaseId, previousStatus, previousBalance, balance, approvedAt, entry) {
-    await request('rpc/amigos_aprovar_compra_sem_credito', 'POST', '', {
+    return request('rpc/amigos_aprovar_compra_desbloquear', 'POST', '', {
       p_email: email,
       p_purchase_id: purchaseId,
       p_previous_status: previousStatus,
@@ -971,6 +971,14 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
       p_new_balance: balance,
       p_approved_at: approvedAt,
       p_entry: entry
+    });
+  }
+
+  async function processCashStep(position, plan) {
+    return request('rpc/amigos_caixa_automatico_passo', 'POST', '', {
+      p_email: position.email, p_type: position.entryType, p_id: position.purchaseId,
+      p_index: position.purchasePositionIndex, p_time: position.approvedAt,
+      p_plan_table: paymentPlanStorageTable, p_plan: plan || null
     });
   }
 
@@ -1041,7 +1049,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
-  return { load, save, loadPaymentPlans, savePaymentPlans, loadCash, saveCash, setCashAutomatic, approvePurchase, approveCyclePosition, approveCycleRepurchase, approveCycleReentry, approveCycleStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal };
+  return { load, save, loadPaymentPlans, savePaymentPlans, loadCash, saveCash, setCashAutomatic, approvePurchase, processCashStep, approveCyclePosition, approveCycleRepurchase, approveCycleReentry, approveCycleStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal };
 }
 
 function createRecoveryEmailSender(env = process.env) {
@@ -1150,8 +1158,17 @@ function createServer(options = {}) {
     ? supabaseStore.save(users, usersFilePath)
     : saveUsers(users, usersFilePath);
   let pendingStoreWrite = Promise.resolve();
+  let uncertainSupabaseMutation = false;
+  function markUncertainSupabaseMutation(error) {
+    if (!error.status || error.status >= 500) uncertainSupabaseMutation = true;
+  }
   function withStoreWrite(operation) {
-    const result = pendingStoreWrite.then(operation);
+    const result = pendingStoreWrite.then(() => {
+      if (uncertainSupabaseMutation) {
+        throw new HttpError(503, 'Resultado de operação financeira incerto. Reinicie o servidor para sincronizar o Supabase.', 'FINANCIAL_STATE_UNCERTAIN');
+      }
+      return operation();
+    });
     pendingStoreWrite = result.then(() => undefined, () => undefined);
     return result;
   }
@@ -1199,6 +1216,195 @@ function createServer(options = {}) {
       console.error('Falha ao inicializar o armazenamento de contas:', error);
       return { error };
     });
+
+  let automaticStatus = 'Modo automático desativado.';
+  let automaticTask = null;
+  let automaticRequested = false;
+
+  function notifyAutomaticChange(ownerEmail) {
+    for (const client of queueEventClients) {
+      if (!readSession(client.request, authenticatedSessions)) client.response.end();
+      else client.response.write('data: fila-atualizada\n\n');
+    }
+    for (const client of accountEventClients) {
+      const clientEmail = readSession(client.request, authenticatedSessions);
+      if (!clientEmail) client.response.end();
+      else if (clientEmail === ownerEmail) client.response.write('data: bloqueio-atualizado\n\n');
+    }
+  }
+
+  async function processAutomaticStep(users) {
+    let enabled;
+    let available;
+    if (supabaseStore) {
+      const cash = await supabaseStore.loadCash();
+      enabled = cash.automaticEnabled;
+      available = BigInt(cash.totalEntriesCents) - BigInt(cash.totalExitsCents);
+    } else {
+      if (users.cashAutomaticEnabled !== undefined && typeof users.cashAutomaticEnabled !== 'boolean') {
+        throw new Error('Configuração do modo automático inválida.');
+      }
+      enabled = users.cashAutomaticEnabled === true;
+      if (!enabled) return { status: 'disabled' };
+      const automaticEntries = users.cashPurchaseEntries || [];
+      if (!Array.isArray(automaticEntries)) throw new Error('Lançamentos automáticos inválidos.');
+      const entries = (await loadCashEntries(cashFilePath)).concat(automaticEntries);
+      available = entries.reduce((sum, entry) => {
+        if (!entry || !Number.isSafeInteger(entry.amount_cents) || entry.amount_cents < 1 ||
+            !['entrada', 'saida'].includes(entry.type)) throw new Error('Lançamento do caixa inválido.');
+        return sum + BigInt(entry.amount_cents) * (entry.type === 'entrada' ? 1n : -1n);
+      }, 0n);
+    }
+    if (!enabled) return { status: 'disabled' };
+    const queues = buildQueues(users);
+    const candidates = [5, 10].flatMap((amount) => queues[amount].map((entry) => ({ ...entry, unitValue: amount })));
+    if (!candidates.length) return { status: 'empty' };
+    candidates.sort((a, b) => a.approvedAt - b.approvedAt);
+    const head = candidates[0];
+    if (candidates.some((entry) => entry.approvedAt === head.approvedAt &&
+        (entry.email !== head.email || entry.entryType !== head.entryType || entry.purchaseId !== head.purchaseId))) {
+      return { status: 'attention', message: 'Há posições com a mesma data de entrada; verifique a ordem da fila.' };
+    }
+    const owner = users.users[head.email];
+    if (!owner || !owner.state) throw new Error('Usuário da primeira posição não encontrado.');
+    const state = owner.state;
+    const reentries = getCycleReentries(state);
+    let source;
+    let required;
+    if (head.entryType === 'purchase') {
+      if (head.cycleApproved) {
+        return { status: 'attention', message: 'A primeira posição já foi aprovada e continua na fila.' };
+      }
+      source = (state.positionPurchases || []).find((item) => item.id === head.purchaseId);
+      if (!source || source.status !== 'aprovado') throw new Error('Compra da primeira posição inválida.');
+      required = head.unitValue * head.purchasedPositions * 100;
+    } else {
+      const entry = reentries.find((item) => item.id === head.purchaseId);
+      if (!entry) throw new Error('Recompra da primeira posição não encontrada.');
+      source = entry.sourceType === 'purchase'
+        ? (state.positionPurchases || []).find((item) => item.id === entry.sourceId && item.status === 'aprovado')
+        : reentries.find((item) => item.id === entry.sourceId);
+      if (!source || source.unitValue !== entry.unitValue) throw new Error('Origem da recompra inválida.');
+      required = entry.unitValue * (source.quantity === undefined ? 1 : source.quantity) * 2 * 100;
+    }
+    if (!Number.isSafeInteger(required) || required < 1) throw new Error('Valor automático inválido.');
+    if (available < BigInt(required)) return { status: 'insufficient' };
+    const amount = head.unitValue * head.purchasedPositions;
+    const plan = users.paymentPlans[amount];
+    if (head.entryType === 'reentry') {
+      if (isAuthorizedAdministrator(owner, head.email) || getDepositLock(state).active) {
+        return { status: 'attention', message: 'O usuário da primeira posição não pode receber outro bloqueio.' };
+      }
+      if (!Number.isSafeInteger(amount) || amount > 9999999 || !plan || !plan.qrCodeSrc || !plan.copyPasteCode) {
+        return { status: 'attention', message: `Configure o Pix de R$ ${amount} antes da etapa 3.` };
+      }
+    }
+    if (supabaseStore) {
+      let result;
+      try {
+        result = await supabaseStore.processCashStep(head, plan);
+      } catch (error) {
+        markUncertainSupabaseMutation(error);
+        throw error;
+      }
+      if (!result || !['processed', 'disabled', 'empty', 'insufficient', 'attention'].includes(result.status)) {
+        uncertainSupabaseMutation = true;
+        throw new Error('Resposta inválida do processamento automático.');
+      }
+      if (result.status === 'processed') {
+        if (result.email !== head.email || !result.state || typeof result.state !== 'object') {
+          uncertainSupabaseMutation = true;
+          throw new Error('Estado automático retornado pelo Supabase é inválido.');
+        }
+        owner.state = result.state;
+        try {
+          await saveUsers(users, usersFilePath);
+        } catch (error) {
+          console.error('A operação automática foi salva no Supabase, mas a cópia local falhou:', error);
+        }
+      }
+      return result;
+    }
+
+    const previousState = structuredClone(state);
+    const previousCashEntries = users.cashPurchaseEntries;
+    if (previousCashEntries !== undefined && !Array.isArray(previousCashEntries)) {
+      throw new Error('Lançamentos automáticos inválidos.');
+    }
+    const newBalance = balanceInCents(state.balance) + required;
+    if (!Number.isSafeInteger(newBalance)) throw new Error('Saldo do usuário inválido.');
+    const cashEntry = createCycleCashEntry(owner, head.email,
+      head.entryType === 'purchase' ? 'Automático — Etapa 1' : 'Automático — Etapa 3', required);
+    let newReentry;
+    if (head.entryType === 'purchase' && !head.repurchaseApproved) {
+      const allCycles = { 5: [], 10: [] };
+      buildQueues(users, allCycles);
+      const latest = [5, 10].reduce((max, amountKey) =>
+        allCycles[amountKey].reduce((value, item) => Math.max(value, item.approvedAt), max), 0);
+      if (!Number.isSafeInteger(latest + 1)) throw new Error('Ordem da fila inválida.');
+      newReentry = {
+        id: randomUUID(), sourceType: 'purchase', sourceId: head.purchaseId,
+        sourcePositionIndex: head.purchasePositionIndex, unitValue: head.unitValue,
+        quantity: head.purchasedPositions, approvedAt: Math.max(Date.now(), latest + 1), cycleApproved: false
+      };
+    }
+    if (head.entryType === 'purchase') {
+      const approvals = source.cycleApprovals || [];
+      const departures = source.cycleDepartures || [];
+      source.cycleApprovals = [...approvals, head.purchasePositionIndex];
+      source.cycleDepartures = [...departures, head.purchasePositionIndex];
+      if (newReentry) state.cycleReentries = [...reentries, newReentry];
+    } else {
+      state.cycleReentries = reentries.map((item) => item.id === head.purchaseId ? { ...item, stage3Approved: true } : item);
+      state.manualCycleBlock = {
+        active: true, id: randomUUID(), sourceType: 'reentry', sourceId: head.purchaseId,
+        positionIndex: 0, approvedAt: head.approvedAt, unitValue: head.unitValue,
+        quantity: head.purchasedPositions, amount
+      };
+    }
+    state.balance = newBalance / 100;
+    users.cashPurchaseEntries = [...(previousCashEntries || []), cashEntry];
+    try {
+      await writeUsers(users);
+    } catch (error) {
+      owner.state = previousState;
+      if (previousCashEntries === undefined) delete users.cashPurchaseEntries;
+      else users.cashPurchaseEntries = previousCashEntries;
+      throw error;
+    }
+    return { status: 'processed', email: head.email };
+  }
+
+  function requestAutomaticProcessing(users) {
+    automaticRequested = true;
+    if (automaticTask) return automaticTask;
+    automaticTask = (async () => {
+      do {
+        automaticRequested = false;
+        let result;
+        do {
+          result = await withStoreWrite(() => processAutomaticStep(users));
+          if (result.status === 'processed') notifyAutomaticChange(result.email);
+        } while (result.status === 'processed');
+        automaticStatus = result.status === 'attention' ? result.message
+          : result.status === 'insufficient' ? 'Saldo insuficiente para a primeira posição.'
+            : result.status === 'empty' ? 'Não há posições pendentes.' : 'Modo automático desativado.';
+      } while (automaticRequested);
+    })().catch((error) => {
+      automaticStatus = uncertainSupabaseMutation
+        ? 'Resultado financeiro incerto. Reinicie o servidor para sincronizar o Supabase.'
+        : 'Processamento interrompido. Verifique o armazenamento e a fila.';
+      console.error('Falha no processamento automático do caixa:', error);
+    }).finally(() => {
+      automaticTask = null;
+      if (automaticRequested) requestAutomaticProcessing(users);
+    });
+    return automaticTask;
+  }
+
+  usersPromise.then((result) => {
+    if (result.users) requestAutomaticProcessing(result.users);
+  });
 
   function getUserStoreWriteError(error, operation) {
     if (error.isCpfConflict) {
@@ -1643,7 +1849,8 @@ function createServer(options = {}) {
             return { entries, totalEntriesCents: totals.entries.toString(), totalExitsCents: totals.exits.toString(),
               automaticEnabled: users.cashAutomaticEnabled === true };
           });
-          sendJson(response, entry ? 201 : 200, entry ? { entry } : cash);
+          if (entry) requestAutomaticProcessing(users);
+          sendJson(response, entry ? 201 : 200, entry ? { entry } : { ...cash, automaticStatus });
         } catch (error) {
           console.error('Falha ao acessar o armazenamento do caixa:', error);
           throw new HttpError(503, 'Não foi possível acessar o caixa. Verifique o armazenamento e tente novamente.', 'CASH_STORAGE_FAILED');
@@ -1682,6 +1889,7 @@ function createServer(options = {}) {
           console.error('Falha ao salvar o modo automático do caixa:', error);
           throw new HttpError(503, 'Não foi possível salvar o modo automático do caixa.', 'CASH_STORAGE_FAILED');
         }
+        requestAutomaticProcessing(users);
         sendJson(response, 200, { automaticEnabled: body.enabled });
         return;
       }
@@ -1717,6 +1925,7 @@ function createServer(options = {}) {
             );
           }
         });
+        requestAutomaticProcessing(users);
         sendJson(response, 200, {
           paymentPlans: PAYMENT_PLAN_AMOUNTS.map((amount) => ({
             unitValue: amount,
@@ -1749,21 +1958,21 @@ function createServer(options = {}) {
         let found = null;
         let owner = null;
         let ownerEmail = null;
-        for (const [userEmail, user] of Object.entries(users.users)) {
-          const purchase = Array.isArray(user.state && user.state.positionPurchases)
-            ? user.state.positionPurchases.find((item) => item.id === purchaseId)
-            : null;
-          if (purchase) {
-            found = purchase;
-            owner = user;
-            ownerEmail = userEmail;
-            break;
-          }
-        }
-        if (!found) {
-          throw new HttpError(404, 'Compra não encontrada.', 'PURCHASE_NOT_FOUND');
-        }
         await withStoreWrite(async () => {
+          for (const [userEmail, user] of Object.entries(users.users)) {
+            const purchase = Array.isArray(user.state && user.state.positionPurchases)
+              ? user.state.positionPurchases.find((item) => item.id === purchaseId)
+              : null;
+            if (purchase) {
+              found = purchase;
+              owner = user;
+              ownerEmail = userEmail;
+              break;
+            }
+          }
+          if (!found) {
+            throw new HttpError(404, 'Compra não encontrada.', 'PURCHASE_NOT_FOUND');
+          }
           const previousStatus = found.status || 'pendente';
           const newStatus = body.status;
           const purchaseTotal = found.unitValue * found.quantity;
@@ -1771,6 +1980,7 @@ function createServer(options = {}) {
           const previousApprovedAt = found.approvedAt;
           const previousBalanceCredited = found.balanceCredited;
           const previousNeedsNextCycle = owner.state.needsNextCycle;
+          const previousManualBlock = owner.state.manualCycleBlock;
           const currentBalance = Number(previousBalance) || 0;
           if (previousStatus !== newStatus) {
             let cashEntry;
@@ -1804,6 +2014,11 @@ function createServer(options = {}) {
                   owner.state.needsNextCycle = false;
                 }
               }
+              const lock = getDepositLock(owner.state);
+              if (lock.active && lock.kind === 'manual' &&
+                  found.unitValue === lock.unitValue && found.quantity === lock.quantity) {
+                owner.state.manualCycleBlock = { ...previousManualBlock, active: false };
+              }
               const now = new Date().toISOString();
               cashEntry = {
                 id: randomUUID(),
@@ -1823,7 +2038,19 @@ function createServer(options = {}) {
             const previousCashEntries = users.cashPurchaseEntries;
             try {
               if (cashEntry && supabaseStore) {
-                await supabaseStore.approvePurchase(ownerEmail, purchaseId, previousStatus, previousBalance, owner.state.balance, found.approvedAt, cashEntry);
+                let saved;
+                try {
+                  saved = await supabaseStore.approvePurchase(ownerEmail, purchaseId, previousStatus, previousBalance, owner.state.balance, found.approvedAt, cashEntry);
+                } catch (error) {
+                  markUncertainSupabaseMutation(error);
+                  throw error;
+                }
+                if (!saved || typeof saved.clearNextCycle !== 'boolean' ||
+                    !isDeepStrictEqual(saved.block || null, owner.state.manualCycleBlock || null) ||
+                    saved.clearNextCycle !== (previousNeedsNextCycle === true && owner.state.needsNextCycle === false)) {
+                  uncertainSupabaseMutation = true;
+                  throw new Error('Resposta inválida da aprovação e desbloqueio.');
+                }
                 try {
                   await saveUsers(users, usersFilePath);
                 } catch (error) {
@@ -1844,6 +2071,8 @@ function createServer(options = {}) {
             } catch (error) {
               owner.state.balance = previousBalance;
               owner.state.needsNextCycle = previousNeedsNextCycle;
+              if (previousManualBlock === undefined) delete owner.state.manualCycleBlock;
+              else owner.state.manualCycleBlock = previousManualBlock;
               found.status = previousStatus;
               if (previousApprovedAt === undefined) delete found.approvedAt;
               else found.approvedAt = previousApprovedAt;
@@ -1866,6 +2095,8 @@ function createServer(options = {}) {
             }
           }
         });
+        if (owner.state.manualCycleBlock && !owner.state.manualCycleBlock.active) notifyAutomaticChange(ownerEmail);
+        requestAutomaticProcessing(users);
         sendJson(response, 200, {
           id: purchaseId,
           status: found.status,
@@ -1980,6 +2211,7 @@ function createServer(options = {}) {
           }
           return { balance: state.balance, duplicate: false };
         });
+        requestAutomaticProcessing(users);
         sendJson(response, 200, result);
         return;
       }
@@ -2066,6 +2298,7 @@ function createServer(options = {}) {
           }
           return { entry, duplicate: false };
         });
+        requestAutomaticProcessing(users);
         sendJson(response, 200, result);
         return;
       }
@@ -2150,6 +2383,7 @@ function createServer(options = {}) {
           }
           return { balance: state.balance, duplicate: false };
         });
+        requestAutomaticProcessing(users);
         sendJson(response, 200, result);
         return;
       }
@@ -2253,6 +2487,7 @@ function createServer(options = {}) {
           }
           client.response.write('data: fila-atualizada\n\n');
         }
+        requestAutomaticProcessing(users);
         sendJson(response, 200, result);
         return;
       }
@@ -2386,6 +2621,7 @@ function createServer(options = {}) {
             client.response.write('data: bloqueio-atualizado\n\n');
           }
         }
+        requestAutomaticProcessing(users);
         sendJson(response, 200, { block: result, depositLock: getDepositLock(users.users[ownerEmail].state) });
         return;
       }
@@ -2470,6 +2706,7 @@ function createServer(options = {}) {
           if (!readSession(client.request, authenticatedSessions)) client.response.end();
           else client.response.write('data: fila-atualizada\n\n');
         }
+        requestAutomaticProcessing(users);
         sendJson(response, 200, result);
         return;
       }

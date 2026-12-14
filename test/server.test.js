@@ -716,6 +716,7 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
   let automaticEnabled = false;
   let cashUnavailable = false;
   let approvalFunctionMissing = false;
+  let loseApprovalResponse = false;
   const legacySalt = randomBytes(16);
   const legacyHash = scryptSync('senha-legada-segura', legacySalt, 64);
   const localUsersFile = path.join(directory, 'first-users.json');
@@ -749,7 +750,7 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
       if (options.method === 'PATCH') automaticEnabled = JSON.parse(options.body).automatico;
       return new Response(JSON.stringify([{ automatico: automaticEnabled }]), { status: 200 });
     }
-    if (table === 'amigos_aprovar_compra_sem_credito') {
+    if (table === 'amigos_aprovar_compra_desbloquear') {
       if (approvalFunctionMissing) return new Response(JSON.stringify({
         code: 'PGRST202',
         message: 'Função de aprovação não encontrada',
@@ -768,7 +769,11 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
       purchase.approvedAt = body.p_approved_at;
       purchase.balanceCredited = false;
       if (!cashRows.some((row) => row.purchase_id === body.p_purchase_id)) cashRows.push(body.p_entry);
-      return new Response(null, { status: 204 });
+      if (loseApprovalResponse) {
+        loseApprovalResponse = false;
+        throw new Error('Resposta da aprovação perdida após o commit');
+      }
+      return new Response(JSON.stringify({ block: null, clearNextCycle: false }), { status: 200 });
     }
     if (table === 'amigos_caixa') {
       if (cashUnavailable) return new Response('Tabela indisponível', { status: 503 });
@@ -824,13 +829,13 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
     adminBootstrapPassword: 'Adm1n!234',
     sendRecoveryEmail: null
   };
-  const firstServer = createServerWithOptions({
+  let firstServer = createServerWithOptions({
     ...serverOptions,
     usersFilePath: localUsersFile
   });
   servers.push(firstServer);
   await new Promise((resolve) => firstServer.listen(0, '127.0.0.1', resolve));
-  const firstUrl = `http://127.0.0.1:${firstServer.address().port}`;
+  let firstUrl = `http://127.0.0.1:${firstServer.address().port}`;
 
   const adminRegistration = await fetch(`${firstUrl}/api/register`, {
     method: 'POST',
@@ -843,7 +848,7 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
     })
   });
   assert.equal(adminRegistration.status, 201);
-  const adminCookie = adminRegistration.headers.get('set-cookie').split(';', 1)[0];
+  let adminCookie = adminRegistration.headers.get('set-cookie').split(';', 1)[0];
 
   const toggle = await fetch(`${firstUrl}/api/admin/cash/automatic`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
@@ -851,6 +856,10 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
   });
   assert.equal(toggle.status, 200);
   assert.equal(automaticEnabled, true);
+  assert.equal((await fetch(`${firstUrl}/api/admin/cash/automatic`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+    body: JSON.stringify({ enabled: false })
+  })).status, 200);
 
   const cashBody = { type: 'entrada', amount: '12,34', description: 'Supabase', occurredAt: '2026-01-02T03:04:00.000Z' };
   const saveCash = () => fetch(`${firstUrl}/api/admin/cash`, {
@@ -881,6 +890,28 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
   assert.equal(supabaseRows.get('legacy-pix@example.com').user_data.state.positionPurchases[0].status, 'pendente');
   assert.equal(supabaseRows.get('legacy-pix@example.com').user_data.state.positionPurchases[0].balanceCredited, undefined);
   cashUnavailable = false;
+  const uncertain = await approve();
+  assert.equal(uncertain.status, 503);
+  assert.equal((await uncertain.json()).code, 'FINANCIAL_STATE_UNCERTAIN');
+  const restartFirstServer = async () => {
+    await new Promise((resolve, reject) => firstServer.close((error) => error ? reject(error) : resolve()));
+    firstServer = createServerWithOptions({ ...serverOptions, usersFilePath: localUsersFile });
+    servers.push(firstServer);
+    await new Promise((resolve) => firstServer.listen(0, '127.0.0.1', resolve));
+    firstUrl = `http://127.0.0.1:${firstServer.address().port}`;
+    const relogin = await fetch(`${firstUrl}/api/login`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'ericksanttos81@gmail.com', password: 'Adm1n!234' })
+    });
+    assert.equal(relogin.status, 200);
+    adminCookie = relogin.headers.get('set-cookie').split(';', 1)[0];
+  };
+  await restartFirstServer();
+  loseApprovalResponse = true;
+  assert.equal((await approve()).status, 503);
+  assert.equal(supabaseRows.get('legacy-pix@example.com').user_data.state.positionPurchases[0].status, 'aprovado');
+  assert.equal((await approve()).status, 503);
+  await restartFirstServer();
   assert.equal((await approve()).status, 200);
   assert.equal((await approve()).status, 200);
   assert.equal(supabaseRows.get('legacy-pix@example.com').user_data.state.balance, 0);
@@ -991,7 +1022,7 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
   const cashResult = await cashResponse.json();
   assert.equal(cashResult.totalEntriesCents, '4234');
   assert.equal(cashResult.totalExitsCents, '0');
-  assert.equal(cashResult.automaticEnabled, true);
+  assert.equal(cashResult.automaticEnabled, false);
   assert.ok(cashResult.entries.some((entry) => entry.description === 'Supabase'));
   assert.ok(cashResult.entries.some((entry) => entry.purchase_id === 'cash-purchase'));
   const overviewResponse = await fetch(`${restartedUrl}/api/admin/overview`, {

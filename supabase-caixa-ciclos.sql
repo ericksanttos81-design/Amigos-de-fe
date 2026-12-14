@@ -50,7 +50,8 @@ begin
     loop
       if old_approvals @> jsonb_build_array(approval) then continue; end if;
       amount := (purchase->>'unitValue')::bigint * (purchase->>'quantity')::bigint * 100;
-      description := left('Etapa 1 — ' || coalesce(nullif(new.name, ''), 'Usuário') || ' (' || new.email || ')', 300);
+      description := left(case when current_setting('amigos.cash_automatic', true) = '1' then 'Automático — ' else '' end ||
+        'Etapa 1 — ' || coalesce(nullif(new.name, ''), 'Usuário') || ' (' || new.email || ')', 300);
       insert into public.amigos_caixa (id, type, amount_cents, description, occurred_at, created_at)
       values (pg_catalog.gen_random_uuid(), 'saida', amount, description, happened_at, happened_at);
     end loop;
@@ -65,7 +66,8 @@ begin
     if previous_entry is null then continue; end if;
     if previous_entry->'cycleApproved' = 'false'::jsonb and entry->'cycleApproved' = 'true'::jsonb then
       amount := (entry->>'unitValue')::bigint * coalesce((entry->>'quantity')::bigint, 1) * 100;
-      description := left('Etapa 1 — ' || coalesce(nullif(new.name, ''), 'Usuário') || ' (' || new.email || ')', 300);
+      description := left(case when current_setting('amigos.cash_automatic', true) = '1' then 'Automático — ' else '' end ||
+        'Etapa 1 — ' || coalesce(nullif(new.name, ''), 'Usuário') || ' (' || new.email || ')', 300);
       insert into public.amigos_caixa (id, type, amount_cents, description, occurred_at, created_at)
       values (pg_catalog.gen_random_uuid(), 'saida', amount, description, happened_at, happened_at);
     end if;
@@ -85,7 +87,8 @@ begin
     if source is null then raise exception 'Origem da etapa 3 não encontrada'; end if;
     amount := (source->>'unitValue')::bigint *
       coalesce((source->>'quantity')::bigint, 1) * 2 * 100;
-    description := left('Etapa 3 — ' || coalesce(nullif(new.name, ''), 'Usuário') || ' (' || new.email || ')', 300);
+    description := left(case when current_setting('amigos.cash_automatic', true) = '1' then 'Automático — ' else '' end ||
+      'Etapa 3 — ' || coalesce(nullif(new.name, ''), 'Usuário') || ' (' || new.email || ')', 300);
     insert into public.amigos_caixa (id, type, amount_cents, description, occurred_at, created_at)
     values (pg_catalog.gen_random_uuid(), 'saida', amount, description, happened_at, happened_at);
   end loop;
