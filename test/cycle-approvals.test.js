@@ -43,6 +43,8 @@ test('Ciclos mantém a compra concluída e mostra a recompra com botões indepen
   assert.ok(start !== -1 && end !== -1);
   class Element {
     constructor() { this.children = []; this.attributes = {}; this.listeners = {}; this.hidden = false; this.textContent = ''; }
+    get textContent() { return this._text + this.children.map((child) => typeof child === 'string' ? child : child.textContent).join(''); }
+    set textContent(value) { this._text = value; this.children = []; }
     append(...children) { this.children.push(...children); }
     replaceChildren(fragment) { this.children = fragment.children; }
     closest() { return this.wrapper; }
@@ -616,6 +618,10 @@ test('aprova cada posição individualmente, sem crédito na compra nem duplica�
   assert.equal((await (await post(adminCookie, route, five)).json()).duplicate, true);
   state = await (await fetch(`${url()}/api/state`, { headers: { Cookie: userCookie } })).json();
   assert.equal(state.balance, 92.5);
+  const cash = await (await fetch(`${url()}/api/admin/cash`, { headers: { Cookie: adminCookie } })).json();
+  assert.equal(cash.totalEntriesCents, '5000');
+  assert.equal(cash.totalExitsCents, '8000');
+  assert.equal(cash.entries.filter((item) => item.type === 'saida' && item.description.startsWith('Etapa 1')).length, 6);
   const after = await (await fetch(`${url()}/api/admin/overview`, { headers: { Cookie: adminCookie } })).json();
   assert.deepEqual(after.queueList[5].map((entry) => [entry.purchaseId, entry.purchasePositionIndex, entry.position]), [
     ['legacy', 0, 1], ['two', 1, 2]
@@ -763,6 +769,9 @@ test('etapa 3 credita o dobro, remove só a vaga vinculada e mantém o históric
   userCookie = await login(url(), userEmail);
   assert.equal((await (await post(adminCookie, route, approve(newEntries[0]))).json()).duplicate, true);
   assert.equal((await (await fetch(`${url()}/api/state`, { headers: { Cookie: userCookie } })).json()).balance, 112.5);
+  const cash = await (await fetch(`${url()}/api/admin/cash`, { headers: { Cookie: adminCookie } })).json();
+  assert.equal(cash.totalExitsCents, '10000');
+  assert.equal(cash.entries.filter((item) => item.type === 'saida' && item.description.startsWith('Etapa 3')).length, 4);
   current = await overview();
   assert.equal(current.cycleQueueList[5].find((item) => item.purchaseId === newEntries[0].id).stage3Approved, true);
   assert.equal(current.queueList[5].length, 5);
@@ -1131,4 +1140,7 @@ test('mantém vagas de recompra antigas sem quantidade como uma posição', asyn
   assert.equal((await stage3.json()).balance, 47.5);
   const stored = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
   assert.equal(stored.users[userEmail].state.cycleReentries[0].quantity, undefined);
+  const cash = await (await fetch(`${url}/api/admin/cash`, { headers: { Cookie: adminCookie } })).json();
+  assert.equal(cash.totalExitsCents, '3500');
+  assert.deepEqual(cash.entries.map((entry) => entry.amount_cents).sort((a, b) => a - b), [500, 3000]);
 });

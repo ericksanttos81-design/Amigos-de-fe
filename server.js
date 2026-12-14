@@ -679,6 +679,18 @@ function validateCashEntry(body) {
   };
 }
 
+function createCycleCashEntry(owner, email, stage, amountCents) {
+  if (!Number.isSafeInteger(amountCents) || amountCents < 1) {
+    throw new Error('Valor de saída do caixa inválido.');
+  }
+  const now = new Date().toISOString();
+  return {
+    id: randomUUID(), type: 'saida', amount_cents: amountCents,
+    description: `${stage} — ${owner.name || 'Usuário'} (${email})`.slice(0, 300),
+    occurred_at: now, created_at: now
+  };
+}
+
 function validateWithdrawal(body) {
   const amount = body && typeof body.amount === 'string' ? body.amount.trim() : '';
   const match = /^(\d{1,3})(?:[.,](\d{1,2}))?$/.exec(amount);
@@ -923,18 +935,31 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
   }
 
   async function loadCash() {
-    const [rows, total] = await Promise.all([
+    const [rows, totals, settings] = await Promise.all([
       request('amigos_caixa', 'GET',
         '?select=id,type,amount_cents,description,occurred_at,created_at&order=created_at.desc,id.desc&limit=100'),
-      request('rpc/amigos_caixa_total_entradas', 'POST', '', {})
+      request('rpc/amigos_caixa_resumo', 'POST', '', {}),
+      request('amigos_caixa_configuracao', 'GET', '?id=eq.true&select=automatico')
     ]);
     if (!Array.isArray(rows)) throw new Error('Resposta inválida do Supabase amigos_caixa.');
-    if (typeof total !== 'string' || !/^\d+$/.test(total)) throw new Error('Total de entradas do caixa inválido.');
-    return { entries: rows, totalEntriesCents: total };
+    if (!totals || typeof totals.totalEntriesCents !== 'string' || !/^\d+$/.test(totals.totalEntriesCents) ||
+        typeof totals.totalExitsCents !== 'string' || !/^\d+$/.test(totals.totalExitsCents) ||
+        !Array.isArray(settings) || settings.length !== 1 || typeof settings[0].automatico !== 'boolean') {
+      throw new Error('Totais ou configuração do caixa inválidos.');
+    }
+    return { entries: rows, ...totals, automaticEnabled: settings[0].automatico };
   }
 
   async function saveCash(entry) {
     await request('amigos_caixa', 'POST', '', [entry], 'return=minimal');
+  }
+
+  async function setCashAutomatic(enabled) {
+    const rows = await request('amigos_caixa_configuracao', 'PATCH', '?id=eq.true&select=automatico',
+      { automatico: enabled }, 'return=representation');
+    if (!Array.isArray(rows) || rows.length !== 1 || rows[0].automatico !== enabled) {
+      throw new Error('Configuração do caixa não foi salva.');
+    }
   }
 
   async function approvePurchase(email, purchaseId, previousStatus, previousBalance, balance, approvedAt, entry) {
@@ -1016,7 +1041,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
-  return { load, save, loadPaymentPlans, savePaymentPlans, loadCash, saveCash, approvePurchase, approveCyclePosition, approveCycleRepurchase, approveCycleReentry, approveCycleStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal };
+  return { load, save, loadPaymentPlans, savePaymentPlans, loadCash, saveCash, setCashAutomatic, approvePurchase, approveCyclePosition, approveCycleRepurchase, approveCycleReentry, approveCycleStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal };
 }
 
 function createRecoveryEmailSender(env = process.env) {
@@ -1602,21 +1627,62 @@ function createServer(options = {}) {
             const automaticEntries = users.cashPurchaseEntries || [];
             if (!Array.isArray(automaticEntries)) throw new Error('Lançamentos automáticos inválidos.');
             const allEntries = storedEntries.concat(automaticEntries);
-            const totalEntriesCents = allEntries.reduce((total, item) => {
+            const totals = allEntries.reduce((total, item) => {
               if (!item || !Number.isSafeInteger(item.amount_cents) || item.amount_cents < 1 ||
                   !['entrada', 'saida'].includes(item.type)) {
                 throw new Error('Lançamento do caixa inválido.');
               }
-              return item.type === 'entrada' ? total + BigInt(item.amount_cents) : total;
-            }, 0n).toString();
+              if (item.type === 'entrada') total.entries += BigInt(item.amount_cents);
+              else total.exits += BigInt(item.amount_cents);
+              return total;
+            }, { entries: 0n, exits: 0n });
+            if (users.cashAutomaticEnabled !== undefined && typeof users.cashAutomaticEnabled !== 'boolean') {
+              throw new Error('Configuração do caixa inválida.');
+            }
             const entries = allEntries.sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, 100);
-            return { entries, totalEntriesCents };
+            return { entries, totalEntriesCents: totals.entries.toString(), totalExitsCents: totals.exits.toString(),
+              automaticEnabled: users.cashAutomaticEnabled === true };
           });
           sendJson(response, entry ? 201 : 200, entry ? { entry } : cash);
         } catch (error) {
           console.error('Falha ao acessar o armazenamento do caixa:', error);
           throw new HttpError(503, 'Não foi possível acessar o caixa. Verifique o armazenamento e tente novamente.', 'CASH_STORAGE_FAILED');
         }
+        return;
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/admin/cash/automatic') {
+        if (!email || !users.users[email]) {
+          throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
+        }
+        if (!isAuthorizedAdministrator(users.users[email], email)) {
+          throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
+        }
+        const body = await readBody(request);
+        if (!body || typeof body.enabled !== 'boolean') {
+          throw new HttpError(400, 'Configuração do modo automático inválida.', 'INVALID_CASH_AUTOMATIC');
+        }
+        try {
+          await withStoreWrite(async () => {
+            if (supabaseStore) {
+              await supabaseStore.setCashAutomatic(body.enabled);
+            } else {
+              const previous = users.cashAutomaticEnabled;
+              users.cashAutomaticEnabled = body.enabled;
+              try {
+                await writeUsers(users);
+              } catch (error) {
+                if (previous === undefined) delete users.cashAutomaticEnabled;
+                else users.cashAutomaticEnabled = previous;
+                throw error;
+              }
+            }
+          });
+        } catch (error) {
+          console.error('Falha ao salvar o modo automático do caixa:', error);
+          throw new HttpError(503, 'Não foi possível salvar o modo automático do caixa.', 'CASH_STORAGE_FAILED');
+        }
+        sendJson(response, 200, { automaticEnabled: body.enabled });
         return;
       }
 
@@ -1890,13 +1956,21 @@ function createServer(options = {}) {
           const previousApprovals = purchase.cycleApprovals;
           const previousDepartures = purchase.cycleDepartures;
           const previousBalance = state.balance;
+          const previousCashEntries = users.cashPurchaseEntries;
+          if (previousCashEntries !== undefined && !Array.isArray(previousCashEntries)) {
+            throw new Error('Lançamentos automáticos inválidos.');
+          }
+          const cashEntry = createCycleCashEntry(owner, ownerEmail, 'Etapa 1', creditCents);
           state.balance = (balanceCents + creditCents) / 100;
           purchase.cycleApprovals = [...approvals, body.positionIndex];
           purchase.cycleDepartures = [...departures, body.positionIndex];
+          users.cashPurchaseEntries = [...(previousCashEntries || []), cashEntry];
           try {
             await writeUsers(users);
           } catch (error) {
             state.balance = previousBalance;
+            if (previousCashEntries === undefined) delete users.cashPurchaseEntries;
+            else users.cashPurchaseEntries = previousCashEntries;
             if (previousApprovals === undefined) delete purchase.cycleApprovals;
             else purchase.cycleApprovals = previousApprovals;
             if (previousDepartures === undefined) delete purchase.cycleDepartures;
@@ -2056,13 +2130,21 @@ function createServer(options = {}) {
           }
           const previousBalance = state.balance;
           const previous = state.cycleReentries;
+          const previousCashEntries = users.cashPurchaseEntries;
+          if (previousCashEntries !== undefined && !Array.isArray(previousCashEntries)) {
+            throw new Error('Lançamentos automáticos inválidos.');
+          }
+          const cashEntry = createCycleCashEntry(owner, ownerEmail, 'Etapa 1', creditCents);
           state.balance = newCents / 100;
           state.cycleReentries = reentries.map((item) => item.id === entry.id ? { ...item, cycleApproved: true } : item);
+          users.cashPurchaseEntries = [...(previousCashEntries || []), cashEntry];
           try {
             await writeUsers(users);
           } catch (error) {
             state.balance = previousBalance;
             state.cycleReentries = previous;
+            if (previousCashEntries === undefined) delete users.cashPurchaseEntries;
+            else users.cashPurchaseEntries = previousCashEntries;
             console.error('Falha ao aprovar vaga de recompra no armazenamento local:', error);
             throw new HttpError(503, 'Não foi possível aprovar a posição. Tente novamente.', 'CYCLE_APPROVAL_STORAGE_FAILED');
           }
@@ -2144,13 +2226,21 @@ function createServer(options = {}) {
           }
           const previousBalance = state.balance;
           const previous = state.cycleReentries;
+          const previousCashEntries = users.cashPurchaseEntries;
+          if (previousCashEntries !== undefined && !Array.isArray(previousCashEntries)) {
+            throw new Error('Lançamentos automáticos inválidos.');
+          }
+          const cashEntry = createCycleCashEntry(owner, ownerEmail, 'Etapa 3', creditCents);
           state.balance = newCents / 100;
           state.cycleReentries = reentries.map((item) => item.id === entry.id ? { ...item, stage3Approved: true } : item);
+          users.cashPurchaseEntries = [...(previousCashEntries || []), cashEntry];
           try {
             await writeUsers(users);
           } catch (error) {
             state.balance = previousBalance;
             state.cycleReentries = previous;
+            if (previousCashEntries === undefined) delete users.cashPurchaseEntries;
+            else users.cashPurchaseEntries = previousCashEntries;
             console.error('Falha ao aprovar etapa 3 no armazenamento local:', error);
             throw new HttpError(503, 'Não foi possível aprovar a etapa 3. Tente novamente.', 'CYCLE_STAGE3_STORAGE_FAILED');
           }

@@ -900,6 +900,7 @@
         <p id="admin-processed-empty" class="admin-empty" hidden>Nenhuma compra processada ainda.</p>
         <div class="admin-tabs" style="margin-top: 20px">
           <button id="admin-cycles-tab" class="admin-tab" type="button" aria-expanded="false" aria-controls="admin-cycles">Ciclos</button>
+          <button id="admin-purchase-cash-tab" class="admin-tab" type="button" aria-expanded="false" aria-controls="admin-purchase-cash">Caixa</button>
         </div>
         <section id="admin-cycles" class="admin-cycles" aria-labelledby="admin-cycles-title" hidden>
           <h3 id="admin-cycles-title" class="admin-subtitle">Ciclos</h3>
@@ -912,6 +913,25 @@
             </table>
           </div>
           <p id="admin-cycles-empty" class="admin-empty" hidden>Nenhum usuário cadastrado.</p>
+        </section>
+        <section id="admin-purchase-cash" aria-labelledby="admin-purchase-cash-title" hidden>
+          <h3 id="admin-purchase-cash-title" class="admin-subtitle">Caixa</h3>
+          <div class="admin-plan-grid">
+            <article class="admin-plan-card"><h3>Saldo atual do Caixa</h3><strong id="admin-cash-balance">Carregando...</strong></article>
+            <article class="admin-plan-card"><h3>Total de Entradas (+)</h3><strong id="admin-cash-entries">Carregando...</strong></article>
+            <article class="admin-plan-card"><h3>Total de Saídas (-)</h3><strong id="admin-cash-exits">Carregando...</strong></article>
+          </div>
+          <button id="admin-cash-automatic" class="admin-tab" type="button" aria-pressed="false" disabled>Modo Automático: DESATIVADO</button>
+          <p>O modo automático ainda não executa aprovações ou bloqueios.</p>
+          <p>Saídas antigas não registradas no Caixa não estão incluídas. O histórico mostra até 100 movimentações recentes.</p>
+          <p id="admin-cash-message" class="admin-message" role="status" aria-live="polite"></p>
+          <div id="admin-cash-history-wrap" class="admin-table-wrap" hidden>
+            <table class="admin-table">
+              <thead><tr><th>Tipo</th><th>Valor</th><th>Descrição / usuário</th><th>Data e hora</th></tr></thead>
+              <tbody id="admin-cash-history-body"></tbody>
+            </table>
+          </div>
+          <p id="admin-cash-empty" class="admin-empty" hidden>Nenhuma movimentação registrada.</p>
         </section>
       </section>
       <section id="admin-section-pix" class="admin-section" role="tabpanel" data-admin-section="pix" aria-labelledby="admin-title" hidden>
@@ -1525,6 +1545,95 @@
       return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
     }
 
+    function formatCashCents(value) {
+      const cents = BigInt(value);
+      const absolute = cents < 0n ? -cents : cents;
+      return `${cents < 0n ? '-' : ''}R$ ${(absolute / 100n).toLocaleString('pt-BR')},${String(absolute % 100n).padStart(2, '0')}`;
+    }
+
+    function renderCashRows(body, entries) {
+      body.replaceChildren();
+      entries.forEach((entry) => {
+        const row = document.createElement('tr');
+        [
+          entry.type === 'entrada' ? 'Entrada' : 'Saída',
+          formatCashCents(entry.amount_cents),
+          entry.description,
+          new Date(entry.occurred_at).toLocaleString('pt-BR')
+        ].forEach((value) => {
+          const cell = document.createElement('td');
+          cell.textContent = value;
+          row.append(cell);
+        });
+        body.append(row);
+      });
+    }
+
+    const purchaseCash = document.querySelector('#admin-purchase-cash');
+    const purchaseCashTab = document.querySelector('#admin-purchase-cash-tab');
+    const cashAutomatic = document.querySelector('#admin-cash-automatic');
+    const purchaseCashMessage = document.querySelector('#admin-cash-message');
+    let purchaseCashLoading = false;
+    let purchaseCashSaving = false;
+
+    async function loadPurchaseCash() {
+      if (purchaseCashLoading || purchaseCashSaving) return;
+      purchaseCashLoading = true;
+      cashAutomatic.disabled = true;
+      purchaseCashMessage.textContent = 'Carregando movimentações...';
+      try {
+        const cash = await request('/api/admin/cash');
+        if (!Array.isArray(cash.entries) || typeof cash.automaticEnabled !== 'boolean' ||
+            typeof cash.totalEntriesCents !== 'string' || !/^\d+$/.test(cash.totalEntriesCents) ||
+            typeof cash.totalExitsCents !== 'string' || !/^\d+$/.test(cash.totalExitsCents)) {
+          throw new Error('Dados do caixa inválidos.');
+        }
+        document.querySelector('#admin-cash-entries').textContent = formatCashCents(cash.totalEntriesCents);
+        document.querySelector('#admin-cash-exits').textContent = formatCashCents(cash.totalExitsCents);
+        document.querySelector('#admin-cash-balance').textContent =
+          formatCashCents(BigInt(cash.totalEntriesCents) - BigInt(cash.totalExitsCents));
+        cashAutomatic.setAttribute('aria-pressed', String(cash.automaticEnabled));
+        cashAutomatic.textContent = `Modo Automático: ${cash.automaticEnabled ? 'ATIVADO' : 'DESATIVADO'}`;
+        renderCashRows(document.querySelector('#admin-cash-history-body'), cash.entries);
+        document.querySelector('#admin-cash-history-wrap').hidden = cash.entries.length === 0;
+        document.querySelector('#admin-cash-empty').hidden = cash.entries.length !== 0;
+        purchaseCashMessage.textContent = '';
+        cashAutomatic.disabled = false;
+      } catch (error) {
+        ['#admin-cash-balance', '#admin-cash-entries', '#admin-cash-exits'].forEach((selector) => {
+          document.querySelector(selector).textContent = 'Indisponível';
+        });
+        document.querySelector('#admin-cash-history-wrap').hidden = true;
+        document.querySelector('#admin-cash-empty').hidden = true;
+        purchaseCashMessage.textContent = `Não foi possível carregar o caixa: ${error.message}`;
+      } finally {
+        purchaseCashLoading = false;
+      }
+    }
+
+    purchaseCashTab.addEventListener('click', () => {
+      purchaseCash.hidden = !purchaseCash.hidden;
+      purchaseCashTab.setAttribute('aria-expanded', String(!purchaseCash.hidden));
+      if (!purchaseCash.hidden) loadPurchaseCash();
+    });
+    cashAutomatic.addEventListener('click', async () => {
+      purchaseCashSaving = true;
+      cashAutomatic.disabled = true;
+      try {
+        await request('/api/admin/cash/automatic', {
+          method: 'POST',
+          body: JSON.stringify({ enabled: cashAutomatic.getAttribute('aria-pressed') !== 'true' })
+        });
+        purchaseCashSaving = false;
+        await loadPurchaseCash();
+      } catch (error) {
+        purchaseCashMessage.textContent = `Não foi possível salvar o modo automático: ${error.message}`;
+        cashAutomatic.disabled = false;
+      } finally {
+        purchaseCashSaving = false;
+      }
+    });
+
     async function loadCashHistory() {
       cashHistoryMessage.textContent = 'Carregando lançamentos...';
       cashEntryTotal.value = 'Carregando...';
@@ -1537,21 +1646,7 @@
         }
         const cents = BigInt(totalEntriesCents);
         cashEntryTotal.value = `${(cents / 100n).toLocaleString('pt-BR')},${String(cents % 100n).padStart(2, '0')}`;
-        cashHistoryBody.replaceChildren();
-        entries.forEach((entry) => {
-          const row = document.createElement('tr');
-          [
-            entry.type === 'entrada' ? 'Entrada' : 'Saída',
-            (entry.amount_cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }),
-            entry.description,
-            new Date(entry.occurred_at).toLocaleString('pt-BR')
-          ].forEach((value) => {
-            const cell = document.createElement('td');
-            cell.textContent = value;
-            row.append(cell);
-          });
-          cashHistoryBody.append(row);
-        });
+        renderCashRows(cashHistoryBody, entries);
         cashHistoryWrap.hidden = entries.length === 0;
         cashHistoryEmpty.hidden = entries.length !== 0;
         cashHistoryMessage.textContent = '';
@@ -2066,6 +2161,7 @@
           body: JSON.stringify({ status })
         });
         await loadAdminOverview({ silent: true });
+        if (!purchaseCash.hidden) await loadPurchaseCash();
         adminMessage.dataset.status = 'success';
         adminMessage.textContent = `Compra ${status === 'aprovado' ? 'aprovada' : 'rejeitada'} com sucesso. Saldo do cliente: R$ ${result.userBalance ?? '—'}.`;
       } catch (error) {
@@ -2411,6 +2507,7 @@
           body: JSON.stringify(cyclePosition || { status: 'aprovado' })
         });
         await loadAdminOverview({ silent: true });
+        if (!purchaseCash.hidden) await loadPurchaseCash();
         adminCyclesSaving = false;
         if (adminCyclesLoading) {
           adminCyclesMessage.textContent = 'Aprovado. Aguardando atualização da fila...';
@@ -2435,6 +2532,7 @@
     setInterval(() => {
       if (!document.hidden && document.querySelector('[data-admin-section="purchases"]:not([hidden])')) {
         loadAdminCycles();
+        if (!purchaseCash.hidden) loadPurchaseCash();
       }
     }, 10000);
 

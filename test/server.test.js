@@ -77,8 +77,8 @@ test('exige a etapa pendente antes de iniciar outro ciclo', () => {
   simulateReturn(state, recycledPosition.id);
 
   assert.throws(
-    () => startPosition(state, new Date(2026, 0, 5, 12)),
-    (error) => error.code === 'CYCLE_PENDING'
+    () => startPosition(state, new Date(2026, 0, 5, 12), 2),
+    (error) => error.code === 'DEPOSIT_REQUIRED'
   );
   assert.equal(state.needsNextCycle, true);
 });
@@ -326,9 +326,11 @@ test('cadastro, login e simulações são autenticados, persistidos e separados 
 test('mantém o limite diário de 15 posições na regra de domínio', () => {
   const state = createInitialState();
   const date = new Date(2026, 0, 5, 12);
-  startPosition(state, date, 5, 5);
-  startPosition(state, date, 5, 10);
-  startPosition(state, date, 5, 5);
+  startPosition(state, date, 3, 5);
+  startPosition(state, date, 3, 10);
+  startPosition(state, date, 3, 5);
+  startPosition(state, date, 3, 10);
+  startPosition(state, date, 3, 5);
 
   assert.throws(
     () => startPosition(state, date, 1, 5),
@@ -711,6 +713,7 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
   const supabaseRows = new Map();
   const supabaseSettingsRows = new Map();
   const cashRows = [];
+  let automaticEnabled = false;
   let cashUnavailable = false;
   let approvalFunctionMissing = false;
   const legacySalt = randomBytes(16);
@@ -737,9 +740,14 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
     assert.equal(headers.get('apikey'), 'test-secret-key');
     assert.equal(headers.get('authorization'), 'Bearer test-secret-key');
 
-    if (table === 'amigos_caixa_total_entradas') {
-      return new Response(JSON.stringify(String(cashRows.filter((row) => row.type === 'entrada')
-        .reduce((sum, row) => sum + row.amount_cents, 0))), { status: 200 });
+    if (table === 'amigos_caixa_resumo') {
+      const total = (type) => String(cashRows.filter((row) => row.type === type)
+        .reduce((sum, row) => sum + row.amount_cents, 0));
+      return new Response(JSON.stringify({ totalEntriesCents: total('entrada'), totalExitsCents: total('saida') }), { status: 200 });
+    }
+    if (table === 'amigos_caixa_configuracao') {
+      if (options.method === 'PATCH') automaticEnabled = JSON.parse(options.body).automatico;
+      return new Response(JSON.stringify([{ automatico: automaticEnabled }]), { status: 200 });
     }
     if (table === 'amigos_aprovar_compra_sem_credito') {
       if (approvalFunctionMissing) return new Response(JSON.stringify({
@@ -836,6 +844,13 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
   });
   assert.equal(adminRegistration.status, 201);
   const adminCookie = adminRegistration.headers.get('set-cookie').split(';', 1)[0];
+
+  const toggle = await fetch(`${firstUrl}/api/admin/cash/automatic`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+    body: JSON.stringify({ enabled: true })
+  });
+  assert.equal(toggle.status, 200);
+  assert.equal(automaticEnabled, true);
 
   const cashBody = { type: 'entrada', amount: '12,34', description: 'Supabase', occurredAt: '2026-01-02T03:04:00.000Z' };
   const saveCash = () => fetch(`${firstUrl}/api/admin/cash`, {
@@ -975,6 +990,8 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
   assert.equal(cashResponse.status, 200);
   const cashResult = await cashResponse.json();
   assert.equal(cashResult.totalEntriesCents, '4234');
+  assert.equal(cashResult.totalExitsCents, '0');
+  assert.equal(cashResult.automaticEnabled, true);
   assert.ok(cashResult.entries.some((entry) => entry.description === 'Supabase'));
   assert.ok(cashResult.entries.some((entry) => entry.purchase_id === 'cash-purchase'));
   const overviewResponse = await fetch(`${restartedUrl}/api/admin/overview`, {
@@ -1052,6 +1069,14 @@ test('Caixa restringe acesso, valida e persiste entradas e saídas locais após 
     assert.equal((await callCash(null, body)).status, 401);
     assert.equal((await callCash(userCookie, body)).status, 403);
   }
+  const toggle = (cookie, enabled) => fetch(`${url}/api/admin/cash/automatic`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) },
+    body: JSON.stringify({ enabled })
+  });
+  assert.equal((await toggle(null, true)).status, 401);
+  assert.equal((await toggle(userCookie, true)).status, 403);
+  assert.equal((await toggle(adminCookie, 'true')).status, 400);
+  assert.equal((await toggle(adminCookie, true)).status, 200);
   for (const invalid of [
     null,
     { ...entry, amount: '0' },
@@ -1077,7 +1102,10 @@ test('Caixa restringe acesso, valida e persiste entradas e saídas locais após 
     body: JSON.stringify({ email: 'ericksanttos81@gmail.com', password: 'Adm1n!234' })
   });
   const cookie = login.headers.get('set-cookie').split(';', 1)[0];
-  const { entries } = await (await callCash(cookie)).json();
+  const { entries, totalEntriesCents, totalExitsCents, automaticEnabled } = await (await callCash(cookie)).json();
+  assert.equal(totalEntriesCents, '1025');
+  assert.equal(totalExitsCents, '250');
+  assert.equal(automaticEnabled, true);
   assert.equal(entries.length, 2);
   assert.deepEqual(entries.map(({ type, amount_cents, description }) => ({ type, amount_cents, description }))
     .sort((a, b) => a.type.localeCompare(b.type)), [
