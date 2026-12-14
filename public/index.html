@@ -997,6 +997,9 @@
       <section id="admin-section-referrals" class="admin-section" role="tabpanel" data-admin-section="referrals" aria-labelledby="admin-title" hidden>
         <h2>Links e indicações</h2>
         <button id="admin-own-referrals" class="buy-dialog-close" type="button">Meu link de indicação</button>
+        <button id="admin-referral-bonus" class="buy-dialog-close" type="button" aria-pressed="false" disabled>Bônus por indicação (R$ 5): carregando...</button>
+        <p id="admin-referral-bonus-status" class="admin-message" role="status" aria-live="polite"></p>
+        <p class="admin-section-description">O bônus é avaliado apenas na primeira compra aprovada do indicado, desde que o indicador já tenha uma compra aprovada. A posição segue o ciclo normal, sem entrada de compra no caixa.</p>
         <p class="admin-section-description">Código e link por usuário e indicações registradas.</p>
         <div class="admin-table-wrap">
           <table class="admin-table">
@@ -1260,6 +1263,8 @@
     let referralRequestVersion = 0;
     const adminPanel = document.querySelector('#admin-panel');
     const adminMessage = document.querySelector('#admin-message');
+    const adminReferralBonus = document.querySelector('#admin-referral-bonus');
+    const adminReferralBonusStatus = document.querySelector('#admin-referral-bonus-status');
     const adminPixForm = document.querySelector('#admin-pix-form');
     const adminPixPlans = document.querySelector('#admin-pix-plans');
     const adminPixMessage = document.querySelector('#admin-pix-message');
@@ -1569,6 +1574,41 @@
         section.hidden = section.dataset.adminSection !== tabName;
       });
     }
+
+    async function loadReferralBonus() {
+      adminReferralBonus.disabled = true;
+      adminReferralBonusStatus.textContent = 'Carregando configuração...';
+      try {
+        const result = await request('/api/admin/referral-bonus');
+        if (typeof result.enabled !== 'boolean') throw new Error('Configuração inválida.');
+        adminReferralBonus.setAttribute('aria-pressed', String(result.enabled));
+        adminReferralBonus.textContent = `Bônus por indicação (R$ 5): ${result.enabled ? 'LIGADO' : 'DESLIGADO'}`;
+        adminReferralBonusStatus.textContent = '';
+        adminReferralBonus.disabled = false;
+      } catch (error) {
+        adminReferralBonusStatus.textContent = `Não foi possível carregar a configuração: ${error.message}`;
+      }
+    }
+
+    adminReferralBonus.addEventListener('click', async () => {
+      adminReferralBonus.disabled = true;
+      let saved = false;
+      try {
+        const result = await request('/api/admin/referral-bonus', {
+          method: 'POST',
+          body: JSON.stringify({ enabled: adminReferralBonus.getAttribute('aria-pressed') !== 'true' })
+        });
+        if (typeof result.enabled !== 'boolean') throw new Error('Configuração inválida.');
+        adminReferralBonus.setAttribute('aria-pressed', String(result.enabled));
+        adminReferralBonus.textContent = `Bônus por indicação (R$ 5): ${result.enabled ? 'LIGADO' : 'DESLIGADO'}`;
+        adminReferralBonusStatus.textContent = 'Configuração salva.';
+        saved = true;
+      } catch (error) {
+        adminReferralBonusStatus.textContent = `Não foi possível confirmar a configuração: ${error.message} Reabra a aba para verificar o estado.`;
+      } finally {
+        adminReferralBonus.disabled = !saved;
+      }
+    });
 
     function currentLocalDateTime() {
       const now = new Date();
@@ -3449,6 +3489,7 @@
           loadCashHistory();
         } else {
           selectAdminTab(button.dataset.adminTab);
+          if (button.dataset.adminTab === 'referrals') loadReferralBonus();
         }
       });
     });

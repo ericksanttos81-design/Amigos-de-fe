@@ -157,7 +157,7 @@ function resetTestState(state, isAdmin) {
 function getDepositRequirement(state) {
   const approved = Array.isArray(state.positionPurchases)
     ? state.positionPurchases
-      .filter((purchase) => purchase && purchase.status === 'aprovado' && [5, 10].includes(purchase.unitValue) && Number.isInteger(purchase.quantity) && purchase.quantity >= 1 && purchase.quantity <= 3)
+      .filter((purchase) => purchase && purchase.source !== 'referral_bonus' && purchase.status === 'aprovado' && [5, 10].includes(purchase.unitValue) && Number.isInteger(purchase.quantity) && purchase.quantity >= 1 && purchase.quantity <= 3)
       .sort((a, b) => (Number(b.approvedAt) || 0) - (Number(a.approvedAt) || 0))
     : [];
   const latest = approved[0];
@@ -517,6 +517,7 @@ function getAdminUserOverview(email, user) {
   const positionPurchases = Array.isArray(state.positionPurchases)
     ? state.positionPurchases
       .filter((purchase) =>
+        purchase.source !== 'referral_bonus' &&
         [5, 10].includes(purchase.unitValue) &&
         Number.isInteger(purchase.quantity) &&
         purchase.quantity > 0
@@ -1049,6 +1050,28 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
+  async function getReferralBonus() {
+    const rows = await request('amigos_configuracoes', 'GET', '?setting_name=eq.referral_bonus&select=setting_value');
+    if (!Array.isArray(rows) || rows.length !== 1 ||
+        !rows[0].setting_value || typeof rows[0].setting_value.enabled !== 'boolean') {
+      throw new Error('Configuração do bônus de indicação inválida no Supabase.');
+    }
+    return rows[0].setting_value.enabled;
+  }
+
+  async function setReferralBonus(enabled) {
+    const result = await request('rpc/amigos_configurar_bonus_indicacao', 'POST', '', { p_enabled: enabled });
+    if (!result || result.enabled !== enabled) throw new Error('Configuração do bônus não foi salva.');
+  }
+
+  async function approveReferredPurchase(email, purchaseId, previousStatus, previousBalance, balance, approvedAt, entry, bonusId) {
+    return request('rpc/amigos_aprovar_compra_com_indicacao', 'POST', '', {
+      p_email: email, p_purchase_id: purchaseId, p_previous_status: previousStatus,
+      p_previous_balance: previousBalance === undefined ? null : previousBalance,
+      p_new_balance: balance, p_approved_at: approvedAt, p_entry: entry, p_bonus_id: bonusId
+    });
+  }
+
   async function processCashStep(position, plan) {
     return request('rpc/amigos_caixa_automatico_passo', 'POST', '', {
       p_email: position.email, p_type: position.entryType, p_id: position.purchaseId,
@@ -1138,7 +1161,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
-  return { load, save, loadPaymentPlans, savePaymentPlans, loadCash, saveCash, setCashAutomatic, resetTestData, approvePurchase, processCashStep, approveCyclePosition, approveCycleRepurchase, approveCycleReentry, approveCycleStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteUser };
+  return { load, save, loadPaymentPlans, savePaymentPlans, loadCash, saveCash, setCashAutomatic, resetTestData, approvePurchase, getReferralBonus, setReferralBonus, approveReferredPurchase, processCashStep, approveCyclePosition, approveCycleRepurchase, approveCycleReentry, approveCycleStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteUser };
 }
 
 function createRecoveryEmailSender(env = process.env) {
@@ -2134,6 +2157,48 @@ function createServer(options = {}) {
         return;
       }
 
+      if (['GET', 'POST'].includes(request.method) && url.pathname === '/api/admin/referral-bonus') {
+        if (!email || !users.users[email]) {
+          throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
+        }
+        if (!isAuthorizedAdministrator(users.users[email], email)) {
+          throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
+        }
+        const body = request.method === 'POST' ? await readBody(request) : null;
+        if (request.method === 'POST' && (!body || typeof body.enabled !== 'boolean')) {
+          throw new HttpError(400, 'Configuração do bônus inválida.', 'INVALID_REFERRAL_BONUS');
+        }
+        let enabled;
+        try {
+          enabled = await withStoreWrite(async () => {
+            if (supabaseStore) {
+              if (body) await supabaseStore.setReferralBonus(body.enabled);
+              return body ? body.enabled : supabaseStore.getReferralBonus();
+            }
+            if (users.referralBonusEnabled !== undefined && typeof users.referralBonusEnabled !== 'boolean') {
+              throw new Error('Configuração do bônus de indicação inválida.');
+            }
+            if (body) {
+              const previous = users.referralBonusEnabled;
+              users.referralBonusEnabled = body.enabled;
+              try {
+                await writeUsers(users);
+              } catch (error) {
+                if (previous === undefined) delete users.referralBonusEnabled;
+                else users.referralBonusEnabled = previous;
+                throw error;
+              }
+            }
+            return users.referralBonusEnabled === true;
+          });
+        } catch (error) {
+          console.error('Falha ao acessar a configuração do bônus de indicação:', error);
+          throw new HttpError(503, 'Não foi possível acessar o bônus de indicação. Verifique o armazenamento e o script supabase-bonus-indicacao.sql.', 'REFERRAL_BONUS_STORAGE_FAILED');
+        }
+        sendJson(response, 200, { enabled });
+        return;
+      }
+
       if (request.method === 'POST' && url.pathname === '/api/admin/payment-plans') {
         if (!email || !users.users[email]) {
           throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
@@ -2198,6 +2263,7 @@ function createServer(options = {}) {
         let found = null;
         let owner = null;
         let ownerEmail = null;
+        let awardedReferralEmail = null;
         await withStoreWrite(async () => {
           for (const [userEmail, user] of Object.entries(users.users)) {
             const purchase = Array.isArray(user.state && user.state.positionPurchases)
@@ -2213,6 +2279,9 @@ function createServer(options = {}) {
           if (!found) {
             throw new HttpError(404, 'Compra não encontrada.', 'PURCHASE_NOT_FOUND');
           }
+          if (found.source === 'referral_bonus') {
+            throw new HttpError(400, 'A posição bônus não é uma compra.', 'INVALID_PURCHASE_STATUS');
+          }
           const previousStatus = found.status || 'pendente';
           const newStatus = body.status;
           const purchaseTotal = found.unitValue * found.quantity;
@@ -2221,10 +2290,24 @@ function createServer(options = {}) {
           const previousBalanceCredited = found.balanceCredited;
           const previousNeedsNextCycle = owner.state.needsNextCycle;
           const previousManualBlock = owner.state.manualCycleBlock;
+          const previousFirstActivation = found.referralFirstActivation;
+          const previousEverApproved = found.everApproved;
+          let bonusOwner;
+          let previousBonusPurchases;
+          let bonusPurchase;
+          let setFirstActivation = false;
           const currentBalance = Number(previousBalance) || 0;
           if (previousStatus !== newStatus) {
             let cashEntry;
             if (newStatus === 'aprovado') {
+              if (!supabaseStore && owner.referredBy && users.referralBonusEnabled !== undefined &&
+                  typeof users.referralBonusEnabled !== 'boolean') {
+                throw new Error('Configuração do bônus de indicação inválida.');
+              }
+              if (!supabaseStore && owner.referredBy && users.cashPurchaseEntries !== undefined &&
+                  !Array.isArray(users.cashPurchaseEntries)) {
+                throw new Error('Lançamentos automáticos inválidos.');
+              }
               if (![5, 10].includes(found.unitValue) || !Number.isSafeInteger(found.quantity) ||
                   found.quantity < 1 || !Number.isSafeInteger(purchaseTotal * 100) || purchaseTotal * 100 > 999999999) {
                 throw new HttpError(400, 'Valor ou quantidade da compra inválidos para o caixa.', 'INVALID_PURCHASE_CASH_AMOUNT');
@@ -2245,6 +2328,29 @@ function createServer(options = {}) {
               }
               found.balanceCredited = false;
               found.approvedAt = Math.max(Date.now(), latestApproval + 1);
+              const wasApproved = (purchase) => purchase.status === 'aprovado' ||
+                purchase.everApproved === true || purchase.referralFirstActivation === true ||
+                (users.cashPurchaseEntries || []).some((entry) => entry.purchase_id === purchase.id);
+              if (!supabaseStore && owner.referredBy && !found.everApproved &&
+                  !found.referralFirstActivation && !wasApproved(found) &&
+                  !owner.state.positionPurchases.some((purchase) =>
+                    purchase !== found && purchase.source !== 'referral_bonus' && wasApproved(purchase))) {
+                setFirstActivation = true;
+                const referrer = users.users[owner.referredBy];
+                const referrerPurchases = referrer && referrer.state && referrer.state.positionPurchases;
+                if (users.referralBonusEnabled === true && referrer && referrer !== owner &&
+                    Array.isArray(referrerPurchases) && referrerPurchases.some((purchase) =>
+                      purchase.source !== 'referral_bonus' && wasApproved(purchase))) {
+                  if (!Number.isSafeInteger(found.approvedAt + 1)) throw new Error('Ordem da fila inválida.');
+                  bonusOwner = referrer;
+                  previousBonusPurchases = referrerPurchases;
+                  bonusPurchase = {
+                    id: randomUUID(), date: getPositionDay(new Date()), unitValue: 5, quantity: 1,
+                    status: 'aprovado', balanceCredited: false, approvedAt: found.approvedAt + 1,
+                    source: 'referral_bonus'
+                  };
+                }
+              }
               if (owner.state.needsNextCycle === true) {
                 const required = getDepositRequirement({
                   ...owner.state,
@@ -2270,6 +2376,7 @@ function createServer(options = {}) {
                 purchase_id: purchaseId
               };
             } else if (previousStatus === 'aprovado') {
+              found.everApproved = true;
               if (found.balanceCredited !== false) owner.state.balance = currentBalance - purchaseTotal;
               delete found.approvedAt;
               if (previousNeedsNextCycle === false) owner.state.needsNextCycle = false;
@@ -2277,10 +2384,15 @@ function createServer(options = {}) {
             found.status = newStatus;
             const previousCashEntries = users.cashPurchaseEntries;
             try {
+              if (setFirstActivation) found.referralFirstActivation = true;
+              if (bonusPurchase) bonusOwner.state.positionPurchases = [...previousBonusPurchases, bonusPurchase];
               if (cashEntry && supabaseStore) {
                 let saved;
+                const bonusId = owner.referredBy ? randomUUID() : null;
                 try {
-                  saved = await supabaseStore.approvePurchase(ownerEmail, purchaseId, previousStatus, previousBalance, owner.state.balance, found.approvedAt, cashEntry);
+                  saved = owner.referredBy
+                    ? await supabaseStore.approveReferredPurchase(ownerEmail, purchaseId, previousStatus, previousBalance, owner.state.balance, found.approvedAt, cashEntry, bonusId)
+                    : await supabaseStore.approvePurchase(ownerEmail, purchaseId, previousStatus, previousBalance, owner.state.balance, found.approvedAt, cashEntry);
                 } catch (error) {
                   markUncertainSupabaseMutation(error);
                   throw error;
@@ -2290,6 +2402,27 @@ function createServer(options = {}) {
                     saved.clearNextCycle !== (previousNeedsNextCycle === true && owner.state.needsNextCycle === false)) {
                   uncertainSupabaseMutation = true;
                   throw new Error('Resposta inválida da aprovação e desbloqueio.');
+                }
+                if (owner.referredBy) {
+                  if (typeof saved.referralHandled !== 'boolean' ||
+                      (saved.bonus === null && saved.referrerEmail !== null) ||
+                      (saved.bonus !== null && (!saved.bonus || saved.referrerEmail !== owner.referredBy ||
+                        !saved.referralHandled ||
+                        !users.users[saved.referrerEmail] || !Array.isArray(users.users[saved.referrerEmail].state?.positionPurchases) ||
+                        saved.bonus.source !== 'referral_bonus' || saved.bonus.unitValue !== 5 ||
+                        saved.bonus.quantity !== 1 || saved.bonus.status !== 'aprovado' ||
+                        saved.bonus.balanceCredited !== false || saved.bonus.id !== bonusId ||
+                        typeof saved.bonus.date !== 'string' ||
+                        !Number.isSafeInteger(saved.bonus.approvedAt) || saved.bonus.approvedAt <= found.approvedAt))) {
+                    uncertainSupabaseMutation = true;
+                    throw new Error('Resposta inválida do bônus de indicação.');
+                  }
+                  if (saved.referralHandled) found.referralFirstActivation = true;
+                  if (saved.bonus) {
+                    bonusOwner = users.users[saved.referrerEmail];
+                    previousBonusPurchases = bonusOwner.state.positionPurchases;
+                    bonusOwner.state.positionPurchases = [...previousBonusPurchases, saved.bonus];
+                  }
                 }
                 try {
                   await saveUsers(users, usersFilePath);
@@ -2318,6 +2451,11 @@ function createServer(options = {}) {
               else found.approvedAt = previousApprovedAt;
               if (previousBalanceCredited === undefined) delete found.balanceCredited;
               else found.balanceCredited = previousBalanceCredited;
+              if (previousFirstActivation === undefined) delete found.referralFirstActivation;
+              else found.referralFirstActivation = previousFirstActivation;
+              if (previousEverApproved === undefined) delete found.everApproved;
+              else found.everApproved = previousEverApproved;
+              if (bonusOwner) bonusOwner.state.positionPurchases = previousBonusPurchases;
               if (previousCashEntries === undefined) delete users.cashPurchaseEntries;
               else users.cashPurchaseEntries = previousCashEntries;
               if (!cashEntry) throw error;
@@ -2333,8 +2471,10 @@ function createServer(options = {}) {
               }
               throw new HttpError(503, `Não foi possível aprovar a compra e registrar a entrada no caixa. Detalhes: ${detail}`, 'PURCHASE_CASH_STORAGE_FAILED');
             }
+            if (bonusOwner) awardedReferralEmail = owner.referredBy;
           }
         });
+        if (awardedReferralEmail) notifyAutomaticChange(awardedReferralEmail);
         if (owner.state.manualCycleBlock && !owner.state.manualCycleBlock.active) notifyAutomaticChange(ownerEmail);
         requestAutomaticProcessing(users);
         sendJson(response, 200, {

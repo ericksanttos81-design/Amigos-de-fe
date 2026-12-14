@@ -108,6 +108,108 @@ test('registra indicações, mascara os dados e mantém o vínculo após reinici
   assert.deepEqual(await (await referrals(restartedCookie)).json(), list);
 });
 
+test('bônus de indicação respeita a primeira compra, a chave e a ativação do indicador', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-bonus-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  const password = 'senha-segura-123';
+  const salt = randomBytes(16);
+  const passwordHash = `${salt.toString('hex')}:${scryptSync(password, salt, 64).toString('hex')}`;
+  const purchase = (id, status = 'pendente', unitValue = 5, quantity = 1) => ({
+    id, date: '2026-01-01', unitValue, quantity, status,
+    ...(status === 'aprovado' ? { approvedAt: 1, balanceCredited: false } : {})
+  });
+  const account = (email, purchases, referredBy) => ({
+    name: email, email, passwordHash, referredBy,
+    state: { ...createInitialState(), positionPurchases: purchases }
+  });
+  const active = 'active@example.com';
+  const inactive = 'inactive@example.com';
+  const users = {
+    'ericksanttos81@gmail.com': {
+      ...account('ericksanttos81@gmail.com', []), role: 'admin', adminAccessProvisioned: true
+    },
+    [active]: account(active, [purchase('active', 'aprovado')]),
+    [inactive]: account(inactive, [purchase('inactive')]),
+    'legacy-owner@example.com': account('legacy-owner@example.com', [purchase('legacy-own', 'rejeitado')]),
+    'off@example.com': account('off@example.com', [purchase('off1'), purchase('off2')], active),
+    'blocked@example.com': account('blocked@example.com', [purchase('blocked1'), purchase('blocked2')], inactive),
+    'eligible@example.com': account('eligible@example.com', [purchase('yes1', 'pendente', 10, 3), purchase('yes2')], active),
+    'legacy-child@example.com': account('legacy-child@example.com', [purchase('legacy-yes')], 'legacy-owner@example.com'),
+    'legacy-used@example.com': account('legacy-used@example.com', [purchase('legacy-before', 'rejeitado'), purchase('legacy-new')], active)
+  };
+  const cashPurchaseEntries = ['legacy-own', 'legacy-before'].map((purchase_id) => ({
+    id: purchase_id, type: 'entrada', amount_cents: 500, description: 'Compra anterior',
+    purchase_id, occurred_at: '2026-01-01T00:00:00.000Z', created_at: '2026-01-01T00:00:00.000Z'
+  }));
+  await fs.writeFile(usersFilePath, JSON.stringify({ users, cashPurchaseEntries }));
+  let server = createServer({ usersFilePath });
+  const start = () => new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const close = () => new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  await start();
+  context.after(async () => {
+    if (server.listening) await close();
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const base = () => `http://127.0.0.1:${server.address().port}`;
+  const login = async (email) => {
+    const response = await fetch(`${base()}/api/login`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password })
+    });
+    assert.equal(response.status, 200);
+    return response.headers.get('set-cookie').split(';', 1)[0];
+  };
+  let adminCookie = await login('ericksanttos81@gmail.com');
+  const call = (url, body, cookie = adminCookie) => fetch(`${base()}${url}`, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) })
+  });
+  const toggle = (enabled) => call('/api/admin/referral-bonus', { enabled });
+  const approve = (id, status = 'aprovado') => call(`/api/admin/purchases/${id}/status`, { status });
+  assert.deepEqual(await (await call('/api/admin/referral-bonus')).json(), { enabled: false });
+  const regularCookie = await login(active);
+  assert.equal((await call('/api/admin/referral-bonus', { enabled: true }, regularCookie)).status, 403);
+  assert.equal((await approve('off1')).status, 200);
+  assert.equal((await toggle(true)).status, 200);
+  assert.equal((await approve('off2')).status, 200);
+  assert.equal((await approve('blocked1')).status, 200);
+  assert.equal((await approve('inactive')).status, 200);
+  assert.equal((await approve('blocked2')).status, 200);
+  assert.equal((await approve('active', 'rejeitado')).status, 200);
+  assert.equal((await approve('yes1')).status, 200);
+  assert.equal((await approve('yes1')).status, 200);
+  assert.equal((await approve('yes2')).status, 200);
+  assert.equal((await approve('legacy-yes')).status, 200);
+  assert.equal((await approve('legacy-new')).status, 200);
+  let stored = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
+  let bonuses = stored.users[active].state.positionPurchases.filter((item) => item.source === 'referral_bonus');
+  assert.equal(bonuses.length, 1);
+  assert.equal(bonuses[0].unitValue, 5);
+  assert.equal(bonuses[0].quantity, 1);
+  assert.equal(stored.users[inactive].state.positionPurchases.filter((item) => item.source === 'referral_bonus').length, 0);
+  assert.equal(stored.users['legacy-owner@example.com'].state.positionPurchases.filter((item) => item.source === 'referral_bonus').length, 1);
+  const cash = await (await call('/api/admin/cash')).json();
+  assert.equal(cash.totalEntriesCents, '8000');
+  assert.equal(cash.totalExitsCents, '0');
+  const overview = await (await call('/api/admin/overview')).json();
+  assert.equal(overview.queueList[5].filter((entry) => entry.purchaseId === bonuses[0].id).length, 1);
+  assert.equal(overview.users.find((user) => user.email === active).purchases.some((item) => item.id === bonuses[0].id), false);
+  const cycle = await call('/api/admin/cycle-positions/approve', {
+    email: active, purchaseId: bonuses[0].id, positionIndex: 0, approvedAt: bonuses[0].approvedAt
+  });
+  assert.equal(cycle.status, 200);
+  assert.equal((await cycle.json()).balance, 5);
+  await close();
+  server = createServer({ usersFilePath });
+  await start();
+  adminCookie = await login('ericksanttos81@gmail.com');
+  assert.deepEqual(await (await call('/api/admin/referral-bonus')).json(), { enabled: true });
+  stored = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
+  bonuses = stored.users[active].state.positionPurchases.filter((item) => item.source === 'referral_bonus');
+  assert.equal(bonuses.length, 1);
+  assert.deepEqual(bonuses[0].cycleApprovals, [0]);
+});
+
 test('serve o logótipo Amigos de Fé como PNG', async (context) => {
   const server = createServer();
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
