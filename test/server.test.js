@@ -108,6 +108,236 @@ test('registra indicações, mascara os dados e mantém o vínculo após reinici
   assert.deepEqual(await (await referrals(restartedCookie)).json(), list);
 });
 
+test('exclusão pelo ADM permite recadastro limpo e preserva o Caixa', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-recadastro-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  const adminEmail = 'ericksanttos81@gmail.com';
+  const email = 'recadastro@example.com';
+  const password = 'senha-segura-123';
+  const salt = randomBytes(16);
+  const passwordHash = `${salt.toString('hex')}:${scryptSync(password, salt, 64).toString('hex')}`;
+  await fs.writeFile(usersFilePath, JSON.stringify({
+    users: {
+      [adminEmail]: {
+        name: 'Administrador', email: adminEmail, passwordHash, role: 'admin', adminAccessProvisioned: true,
+        referralCode: 'ADMIN', referrals: [{ email: 'RECADASTRO@example.com' }], state: createInitialState()
+      }
+    }
+  }));
+  let server = createServer({ usersFilePath, sendRecoveryEmail: null });
+  const start = () => new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const close = () => new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  await start();
+  context.after(async () => {
+    if (server.listening) await close();
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const base = () => `http://127.0.0.1:${server.address().port}`;
+  const post = (url, body, cookie) => fetch(`${base()}${url}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) },
+    body: JSON.stringify(body)
+  });
+  const login = async (account) => {
+    const response = await post('/api/login', { email: account, password });
+    assert.equal(response.status, 200);
+    return response.headers.get('set-cookie').split(';', 1)[0];
+  };
+  let adminCookie = await login(adminEmail);
+  const details = {
+    name: 'Pessoa Exemplo', email, cpf: cpfForTest(251), phone: '11912345678', password,
+    pixKeyType: 'cpf', pixKey: cpfForTest(251), referralCode: 'ADMIN'
+  };
+  const first = await post('/api/register', details);
+  assert.equal(first.status, 201);
+  const oldCookie = first.headers.get('set-cookie').split(';', 1)[0];
+  const referral = await (await fetch(`${base()}/api/referrals`, { headers: { Cookie: oldCookie } })).json();
+  const child = await post('/api/register', {
+    name: 'Pessoa Indicada', email: 'indicada@example.com', cpf: cpfForTest(252), phone: details.phone,
+    password, pixKeyType: 'cpf', pixKey: details.pixKey,
+    referralCode: new URL(referral.referralLink, base()).searchParams.get('ref')
+  });
+  assert.equal(child.status, 201);
+  const submitted = await post('/api/positions', { amount: 1, positionValue: 5, confirmationId: 'old-purchase' }, oldCookie);
+  assert.equal(submitted.status, 201);
+  assert.equal((await post('/api/admin/purchases/old-purchase/status', { status: 'aprovado' }, adminCookie)).status, 200);
+  const overview = await (await fetch(`${base()}/api/admin/overview`, { headers: { Cookie: adminCookie } })).json();
+  const queueEntry = overview.queueList[5].find((item) => item.email === email);
+  const cycle = await post('/api/admin/cycle-positions/approve', {
+    email, purchaseId: queueEntry.purchaseId, positionIndex: 0, approvedAt: queueEntry.approvedAt
+  }, adminCookie);
+  assert.equal(cycle.status, 200);
+  assert.equal((await cycle.json()).balance, 5);
+  const cashBefore = await (await fetch(`${base()}/api/admin/cash`, { headers: { Cookie: adminCookie } })).json();
+  assert.equal((await post('/api/forgot-password', { email })).status, 200);
+  assert.equal((await post('/api/admin/users/delete', { email }, adminCookie)).status, 200);
+  assert.equal((await fetch(`${base()}/api/state`, { headers: { Cookie: oldCookie } })).status, 401);
+  const second = await post('/api/register', details);
+  assert.equal(second.status, 201);
+  assert.equal((await post('/api/forgot-password', { email })).status, 200);
+  const newCookie = second.headers.get('set-cookie').split(';', 1)[0];
+  const state = await (await fetch(`${base()}/api/state`, { headers: { Cookie: newCookie } })).json();
+  assert.equal(state.balance, 0);
+  assert.deepEqual(state.positions, []);
+  assert.deepEqual(state.positionPurchases, []);
+  const newReferrals = await (await fetch(`${base()}/api/referrals`, { headers: { Cookie: newCookie } })).json();
+  assert.deepEqual(newReferrals.referrals, []);
+  const cashAfter = await (await fetch(`${base()}/api/admin/cash`, { headers: { Cookie: adminCookie } })).json();
+  assert.deepEqual(cashAfter.entries, cashBefore.entries);
+  const saved = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
+  assert.equal(saved.users['indicada@example.com'].referredBy, undefined);
+  assert.deepEqual(saved.users[adminEmail].referrals, []);
+  await close();
+  server = createServer({ usersFilePath });
+  await start();
+  adminCookie = await login(adminEmail);
+  const restartedCookie = await login(email);
+  const restartedState = await (await fetch(`${base()}/api/state`, { headers: { Cookie: restartedCookie } })).json();
+  assert.equal(restartedState.balance, 0);
+  assert.deepEqual(restartedState.positionPurchases, []);
+  const restartedCash = await (await fetch(`${base()}/api/admin/cash`, { headers: { Cookie: adminCookie } })).json();
+  assert.deepEqual(restartedCash.entries, cashBefore.entries);
+});
+
+test('exclusão no Supabase libera recadastro e não restaura usuários da cópia local antiga', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-delete-supabase-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  const adminEmail = 'ericksanttos81@gmail.com';
+  const email = 'supabase-recadastro@example.com';
+  const password = 'senha-segura-123';
+  const salt = randomBytes(16);
+  const passwordHash = `${salt.toString('hex')}:${scryptSync(password, salt, 64).toString('hex')}`;
+  const admin = {
+    name: 'Administrador', email: adminEmail, passwordHash, role: 'admin',
+    adminAccessProvisioned: true, referralCode: 'ADMIN', referrals: [], state: createInitialState()
+  };
+  const rows = new Map([[adminEmail, { email: adminEmail, name: admin.name, cpf: null, pix_key: null, user_data: admin }]]);
+  const settings = new Map();
+  const cash = [{ id: '00000000-0000-4000-8000-000000000001', type: 'entrada', amount_cents: 500,
+    description: 'Histórico mantido', occurred_at: '2026-01-01T00:00:00.000Z', created_at: '2026-01-01T00:00:00.000Z' }];
+  let deletionAvailable = false;
+  let loseDeleteResponse = false;
+  const fetchImpl = async (input, options) => {
+    const url = new URL(input);
+    const table = url.pathname.split('/').pop();
+    assert.equal(url.pathname.startsWith('/auth/'), false);
+    if (table === 'amigos_usuarios' && options.method === 'GET') {
+      return new Response(JSON.stringify([...rows.values()]), { headers: { 'Content-Type': 'application/json' } });
+    }
+    if (['amigos_configuracoes', 'amigos_pix_config'].includes(table) && options.method === 'GET') {
+      const key = (url.searchParams.get('setting_name') || '').replace(/^eq\./, '');
+      return new Response(JSON.stringify(settings.has(key) ? [{ setting_value: settings.get(key) }] : []));
+    }
+    if (table === 'amigos_usuarios' && options.method === 'POST') {
+      for (const row of JSON.parse(options.body)) {
+        if (row.cpf && [...rows.values()].some((existing) => existing.email !== row.email && existing.cpf === row.cpf)) {
+          return new Response('amigos_usuarios_cpf_unique', { status: 409 });
+        }
+        rows.set(row.email, row);
+      }
+      return new Response(null, { status: 201 });
+    }
+    if (table === 'amigos_excluir_conta' && options.method === 'POST') {
+      if (!deletionAvailable) return new Response('Função não instalada', { status: 404 });
+      const target = JSON.parse(options.body).p_email;
+      const deleted = rows.delete(target);
+      for (const row of rows.values()) {
+        if (row.user_data.referredBy === target) delete row.user_data.referredBy;
+        if (Array.isArray(row.user_data.referrals)) {
+          row.user_data.referrals = row.user_data.referrals.filter((item) =>
+            String(typeof item === 'string' ? item : item.email || '').trim().toLowerCase() !== target);
+        }
+      }
+      settings.set('users_store_initialized', { initialized: true });
+      if (loseDeleteResponse) {
+        loseDeleteResponse = false;
+        throw new Error('Resposta perdida após a exclusão no Supabase');
+      }
+      return new Response(JSON.stringify({ deleted }));
+    }
+    if (table === 'amigos_caixa_configuracao') return new Response(JSON.stringify([{ automatico: false }]));
+    if (table === 'amigos_caixa_resumo') return new Response(JSON.stringify({ totalEntriesCents: '500', totalExitsCents: '0' }));
+    if (table === 'amigos_caixa' && options.method === 'GET') return new Response(JSON.stringify(cash));
+    throw new Error(`Chamada Supabase inesperada: ${options.method} ${url.pathname}`);
+  };
+  const options = { usersFilePath, supabaseUrl: 'https://test.supabase.co', supabaseSecretKey: 'test-secret', fetchImpl };
+  let server = createServerWithOptions(options);
+  const start = () => new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const close = () => new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  await start();
+  context.after(async () => {
+    if (server.listening) await close();
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const base = () => `http://127.0.0.1:${server.address().port}`;
+  const post = (url, body, cookie) => fetch(`${base()}${url}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) },
+    body: JSON.stringify(body)
+  });
+  const login = async (account) => {
+    const response = await post('/api/login', { email: account, password });
+    assert.equal(response.status, 200);
+    return response.headers.get('set-cookie').split(';', 1)[0];
+  };
+  let adminCookie = await login(adminEmail);
+  const details = {
+    name: 'Pessoa Exemplo', email, cpf: cpfForTest(301), phone: '11912345678', password,
+    pixKeyType: 'email', pixKey: email
+  };
+  assert.equal((await post('/api/register', details)).status, 201);
+  const staleLocal = await fs.readFile(usersFilePath, 'utf8');
+  const failed = await post('/api/admin/users/delete', { email }, adminCookie);
+  assert.equal(failed.status, 503);
+  assert.equal(rows.has(email), true);
+  assert.equal((await post('/api/register', details)).status, 409);
+  deletionAvailable = true;
+  assert.equal((await post('/api/admin/users/delete', { email }, adminCookie)).status, 200);
+  assert.equal(rows.has(email), false);
+  const registered = await post('/api/register', details);
+  assert.equal(registered.status, 201);
+  const userCookie = registered.headers.get('set-cookie').split(';', 1)[0];
+  const state = await (await fetch(`${base()}/api/state`, { headers: { Cookie: userCookie } })).json();
+  assert.equal(state.balance, 0);
+  assert.deepEqual(state.positionPurchases, []);
+  const cashAfter = await (await fetch(`${base()}/api/admin/cash`, { headers: { Cookie: adminCookie } })).json();
+  assert.deepEqual(cashAfter.entries, cash);
+  loseDeleteResponse = true;
+  assert.equal((await post('/api/admin/users/delete', { email }, adminCookie)).status, 503);
+  assert.equal(rows.has(email), false);
+  await close();
+  server = createServerWithOptions(options);
+  await start();
+  adminCookie = await login(adminEmail);
+  assert.equal((await post('/api/register', details)).status, 201);
+  assert.equal((await login(email)).startsWith('sid='), true);
+  assert.deepEqual((await (await fetch(`${base()}/api/admin/cash`, { headers: { Cookie: adminCookie } })).json()).entries, cash);
+  await close();
+  rows.clear();
+  await fs.writeFile(usersFilePath, staleLocal);
+  server = createServerWithOptions(options);
+  await start();
+  assert.deepEqual(await (await fetch(`${base()}/api/session`)).json(), { authenticated: false });
+  assert.equal(rows.size, 0);
+});
+
+test('cadastros simultâneos não sobrescrevem uma conta com o mesmo e-mail', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-registration-race-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  const server = createServer({ usersFilePath });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const register = (cpf) => fetch(`http://127.0.0.1:${server.address().port}/api/register`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'Pessoa Exemplo', email: 'concorrente@example.com', cpf, password: 'senha-segura-123' })
+  });
+  const responses = await Promise.all([register(cpfForTest(401)), register(cpfForTest(402))]);
+  assert.deepEqual(responses.map((response) => response.status).sort(), [201, 409]);
+  const saved = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
+  assert.equal(Object.keys(saved.users).length, 1);
+});
+
 test('bônus de indicação respeita a primeira compra, a chave e a ativação do indicador', async (context) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-bonus-'));
   const usersFilePath = path.join(directory, 'users.json');

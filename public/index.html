@@ -2288,7 +2288,7 @@
         successMessage = 'Chave Pix atualizada.';
       } else if (action === 'delete-user') {
         const name = decodeURIComponent(button.dataset.userName);
-        if (!window.confirm(`Tem certeza que deseja excluir permanentemente a conta de ${name} (${targetEmail})? Esta ação não poderá ser desfeita.`)) return;
+        if (!window.confirm(`Tem certeza que deseja excluir permanentemente a conta de ${name} (${targetEmail})? O usuário poderá se cadastrar novamente; o histórico do Caixa será preservado. Esta ação não poderá ser desfeita.`)) return;
         endpoint = '/api/admin/users/delete';
         payload = { email: targetEmail };
         successMessage = 'Conta excluída permanentemente.';

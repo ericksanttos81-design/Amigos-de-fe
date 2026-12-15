@@ -512,6 +512,29 @@ function getReferralUsers(users, ownerEmail, owner) {
   return result;
 }
 
+function withoutDeletedUser(users, targetEmail) {
+  const remaining = {};
+  for (const [email, user] of Object.entries(users)) {
+    if (email === targetEmail) continue;
+    const clearReferrer = normalizeEmailAddress(user.referredBy) === targetEmail;
+    const referrals = Array.isArray(user.referrals)
+      ? user.referrals.filter((referral) => {
+        const value = typeof referral === 'string' ? referral : referral && referral.email;
+        return normalizeEmailAddress(value) !== targetEmail;
+      })
+      : null;
+    const referralsChanged = referrals && referrals.length !== user.referrals.length;
+    if (!clearReferrer && !referralsChanged) {
+      remaining[email] = user;
+      continue;
+    }
+    remaining[email] = { ...user };
+    if (clearReferrer) delete remaining[email].referredBy;
+    if (referralsChanged) remaining[email].referrals = referrals;
+  }
+  return remaining;
+}
+
 function getAdminUserOverview(email, user) {
   const state = user.state || createInitialState();
   const positionPurchases = Array.isArray(state.positionPurchases)
@@ -938,7 +961,17 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     }
 
     const localStore = await loadUsers(filePath);
-    if (Object.keys(localStore.users).length) await save(localStore, filePath);
+    if (!Object.keys(localStore.users).length) return localStore;
+
+    const initialized = await request('amigos_configuracoes', 'GET',
+      '?setting_name=eq.users_store_initialized&select=setting_value');
+    if (!Array.isArray(initialized) || initialized.length > 1 ||
+        (initialized.length && (!initialized[0].setting_value || initialized[0].setting_value.initialized !== true))) {
+      throw new Error('Configuração de inicialização das contas inválida no Supabase.');
+    }
+    if (initialized.length) return { users: {} };
+
+    await save(localStore, filePath);
     return localStore;
   }
 
@@ -1148,7 +1181,12 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
   }
 
   async function deleteUser(email) {
-    await request('amigos_usuarios', 'DELETE', `?email=eq.${encodeURIComponent(email)}`, null, 'return=minimal');
+    const result = await request('rpc/amigos_excluir_conta', 'POST', '', { p_email: email });
+    if (!result || typeof result.deleted !== 'boolean') {
+      const error = new Error('Resposta inválida da exclusão da conta no Supabase.');
+      error.status = 500;
+      throw error;
+    }
   }
 
   async function decideWithdrawal(email, withdrawalId, decision, entry, processedAt) {
@@ -1312,7 +1350,19 @@ function createServer(options = {}) {
   const queueEventClients = new Set();
   const accountEventClients = new Set();
   const registeringCpfs = new Set();
+  const pendingLocalUserDeletions = new Set();
   const recoveryRequests = new Map();
+  function clearDeletedAccountSessions(targetEmail) {
+    recoveryRequests.delete(targetEmail);
+    for (const [sessionId, sessionEmail] of authenticatedSessions) {
+      if (sessionEmail === targetEmail) authenticatedSessions.delete(sessionId);
+    }
+    for (const clients of [queueEventClients, accountEventClients]) {
+      for (const client of clients) {
+        if (!readSession(client.request, authenticatedSessions)) client.response.end();
+      }
+    }
+  }
   let adminRegistrationInProgress = false;
   const sendRecoveryEmail = Object.prototype.hasOwnProperty.call(options, 'sendRecoveryEmail')
     ? options.sendRecoveryEmail
@@ -1831,35 +1881,41 @@ function createServer(options = {}) {
 
           const salt = randomBytes(16);
           const derivedKey = await scryptAsync(password, salt, 64);
-          if (referralEntry && users.users[referralEntry[0]] !== referralEntry[1]) {
-            throw new HttpError(400, 'O link de indicação é inválido ou não está mais disponível.', 'INVALID_REFERRAL');
-          }
-          const user = {
-            name,
-            email,
-            cpf,
-            role: 'user',
-            referralCode: createReferralCode(users),
-            referrals: [],
-            passwordHash: `${salt.toString('hex')}:${derivedKey.toString('hex')}`,
-            state: createInitialState()
-          };
-          if (referralEntry) user.referredBy = referralEntry[0];
-          if (phone) user.phone = `+55${normalizeBrazilianPhone(phone)}`;
-          if (pixKey) {
-            user.pixKey = {
-              type: pixKeyType,
-              value: normalizePixKey(pixKeyType, pixKey)
+          const user = await withStoreWrite(async () => {
+            if (users.users[email]) {
+              throw new HttpError(409, 'Já existe uma conta com este e-mail.', 'EMAIL_IN_USE');
             };
-          }
-          users.users[email] = user;
-          try {
-            await persistUsers(users);
-          } catch (error) {
-            delete users.users[email];
-            throw getUserStoreWriteError(error, 'salvar a nova conta');
-          }
-          setSession(response, request, authenticatedSessions, email);
+            if (Object.values(users.users).some((existing) => getUserCpf(existing) === cpf)) {
+              throw new HttpError(409, 'Conta já existente', 'CPF_IN_USE');
+            }
+            if (referralEntry && users.users[referralEntry[0]] !== referralEntry[1]) {
+              throw new HttpError(400, 'O link de indicação é inválido ou não está mais disponível.', 'INVALID_REFERRAL');
+            }
+            const created = {
+              name,
+              email,
+              cpf,
+              role: 'user',
+              referralCode: createReferralCode(users),
+              referrals: [],
+              passwordHash: `${salt.toString('hex')}:${derivedKey.toString('hex')}`,
+              state: createInitialState()
+            };
+            if (referralEntry) created.referredBy = referralEntry[0];
+            if (phone) created.phone = `+55${normalizeBrazilianPhone(phone)}`;
+            if (pixKey) {
+              created.pixKey = { type: pixKeyType, value: normalizePixKey(pixKeyType, pixKey) };
+            }
+            users.users[email] = created;
+            try {
+              await writeUsers(users);
+            } catch (error) {
+              delete users.users[email];
+              throw getUserStoreWriteError(error, 'salvar a nova conta');
+            }
+            setSession(response, request, authenticatedSessions, email);
+            return created;
+          });
           sendJson(response, 201, {
             authenticated: true,
             user: {
@@ -3151,37 +3207,52 @@ function createServer(options = {}) {
 
         await withStoreWrite(async () => {
           const target = users.users[targetEmail];
+          if (!target && pendingLocalUserDeletions.has(targetEmail)) {
+            try {
+              await saveUsers(users, usersFilePath);
+              pendingLocalUserDeletions.delete(targetEmail);
+            } catch (error) {
+              console.error('Falha ao sincronizar a exclusão na cópia local:', error);
+              throw new HttpError(503, 'A conta foi excluída no Supabase, mas a cópia local não pôde ser atualizada. Corrija o armazenamento e tente novamente.', 'USER_DELETE_LOCAL_SYNC_FAILED');
+            }
+            return;
+          }
           if (!target) throw new HttpError(404, 'Usuário não encontrado.', 'USER_NOT_FOUND');
           if (targetEmail === email || target.role === 'admin' || isAuthorizedAdministrator(target, targetEmail)) {
             throw new HttpError(403, 'Contas de ADM não podem ser excluídas.', 'ADMIN_DELETE_FORBIDDEN');
           }
+          const remainingUsers = withoutDeletedUser(users.users, targetEmail);
           if (supabaseStore) {
             try {
               await supabaseStore.deleteUser(targetEmail);
             } catch (error) {
+              markUncertainSupabaseMutation(error);
               console.error('Falha ao excluir a conta no Supabase:', error);
-              throw new HttpError(503, 'Não foi possível excluir a conta. Verifique o armazenamento e tente novamente.', 'USER_DELETE_STORAGE_FAILED');
+              const detail = uncertainSupabaseMutation
+                ? 'O resultado da exclusão é incerto. Reinicie o servidor para sincronizar as contas.'
+                : 'Não foi possível excluir a conta. Verifique o armazenamento e execute supabase-exclusao-conta.sql.';
+              throw new HttpError(503, detail, 'USER_DELETE_STORAGE_FAILED');
             }
-            delete users.users[targetEmail];
+            users.users = remainingUsers;
+            clearDeletedAccountSessions(targetEmail);
             try {
               await saveUsers(users, usersFilePath);
             } catch (error) {
+              pendingLocalUserDeletions.add(targetEmail);
               console.error('A conta foi excluída no Supabase, mas a cópia local não pôde ser atualizada:', error);
+              throw new HttpError(503, 'A conta foi excluída no Supabase, mas a cópia local não pôde ser atualizada. Corrija o armazenamento e tente novamente.', 'USER_DELETE_LOCAL_SYNC_FAILED');
             }
             return;
           }
-          delete users.users[targetEmail];
           try {
-            await saveUsers(users, usersFilePath);
+            await saveUsers({ ...users, users: remainingUsers }, usersFilePath);
           } catch (error) {
-            users.users[targetEmail] = target;
             console.error('Falha ao excluir a conta no armazenamento local:', error);
             throw new HttpError(503, 'Não foi possível excluir a conta. Tente novamente.', 'USER_DELETE_STORAGE_FAILED');
           }
+          users.users = remainingUsers;
+          clearDeletedAccountSessions(targetEmail);
         });
-        for (const [sessionId, sessionEmail] of authenticatedSessions) {
-          if (sessionEmail === targetEmail) authenticatedSessions.delete(sessionId);
-        }
         for (const clients of [queueEventClients, accountEventClients]) {
           for (const client of clients) {
             if (!readSession(client.request, authenticatedSessions)) client.response.end();
