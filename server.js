@@ -529,7 +529,10 @@ function withoutDeletedUser(users, targetEmail) {
       continue;
     }
     remaining[email] = { ...user };
-    if (clearReferrer) delete remaining[email].referredBy;
+    if (clearReferrer) {
+      delete remaining[email].referredBy;
+      delete remaining[email].referredByGeneration;
+    }
     if (referralsChanged) remaining[email].referrals = referrals;
   }
   return remaining;
@@ -853,6 +856,11 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
       error.missingColumn = missingColumnMatch && missingColumnMatch[1];
       error.isCpfConflict = response.status === 409 &&
         responseBody.includes('amigos_usuarios_cpf_unique');
+      error.isEmailConflict = response.status === 409 &&
+        responseBody.includes('amigos_usuarios_pkey');
+      error.isStaleAccount = /Conta excluída ou dados desatualizados|Não é permitido substituir outra geração de conta|Conta sem identificação de geração|Referências de indicação desatualizadas|O link de indicação não está mais disponível/i
+        .test(responseBody);
+      error.isStaleReferral = /O link de indicação não está mais disponível/i.test(responseBody);
       throw error;
     }
     if (response.status === 204) return includeRange ? { data: null, range: null } : null;
@@ -861,19 +869,23 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     return includeRange ? { data, range: response.headers.get('content-range') } : data;
   }
 
-  async function save(store, filePath) {
-    const rows = Object.entries(store.users).map(([email, user]) => ({
+  function userRow(email, user) {
+    return {
       email: normalizeEmailAddress(user.email || email),
       name: typeof user.name === 'string' ? user.name : '',
       cpf: normalizeCpf(user.cpf) || null,
       pix_key: user.pixKey || null,
       user_data: user
-    }));
+    };
+  }
+
+  async function writeRows(rows, insertOnly = false) {
     if (rows.length) {
       let rowsToSave = rows;
       while (true) {
         try {
-          await request('amigos_usuarios', 'POST', '?on_conflict=email', rowsToSave, 'resolution=merge-duplicates,return=minimal');
+          await request('amigos_usuarios', 'POST', insertOnly ? '' : '?on_conflict=email', rowsToSave,
+            insertOnly ? 'return=minimal' : 'resolution=merge-duplicates,return=minimal');
           break;
         } catch (error) {
           const missingColumn = error.missingColumn;
@@ -897,10 +909,18 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
         }
       }
     }
+  }
+
+  async function save(store, filePath) {
+    await writeRows(Object.entries(store.users).map(([email, user]) => userRow(email, user)));
     await saveUsers(store, filePath);
   }
 
-  async function load(filePath) {
+  async function createUser(email, user) {
+    await writeRows([userRow(email, user)], true);
+  }
+
+  async function load(filePath, { migrateLocal = true } = {}) {
     let columns = ['email', 'name', 'cpf', 'pix_key', 'user_data'];
     let rows = [];
     while (true) {
@@ -960,6 +980,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
       return { users };
     }
 
+    if (!migrateLocal) return { users: {} };
     const localStore = await loadUsers(filePath);
     if (!Object.keys(localStore.users).length) return localStore;
 
@@ -971,6 +992,9 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     }
     if (initialized.length) return { users: {} };
 
+    for (const user of Object.values(localStore.users)) {
+      if (!user.accountGeneration) user.accountGeneration = randomUUID();
+    }
     await save(localStore, filePath);
     return localStore;
   }
@@ -1180,8 +1204,10 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
-  async function deleteUser(email) {
-    const result = await request('rpc/amigos_excluir_conta', 'POST', '', { p_email: email });
+  async function deleteUser(email, generation) {
+    const result = await request('rpc/amigos_excluir_conta', 'POST', '', {
+      p_email: email, p_generation: generation
+    });
     if (!result || typeof result.deleted !== 'boolean') {
       const error = new Error('Resposta inválida da exclusão da conta no Supabase.');
       error.status = 500;
@@ -1205,7 +1231,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
-  return { load, save, loadPaymentPlans, savePaymentPlans, loadCash, saveCash, setCashAutomatic, resetTestData, approvePurchase, getReferralBonus, setReferralBonus, approveReferredPurchase, processCashStep, approveCyclePosition, approveCycleRepurchase, approveCycleReentry, approveCycleStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteUser };
+  return { load, save, createUser, loadPaymentPlans, savePaymentPlans, loadCash, saveCash, setCashAutomatic, resetTestData, approvePurchase, getReferralBonus, setReferralBonus, approveReferredPurchase, processCashStep, approveCyclePosition, approveCycleRepurchase, approveCycleReentry, approveCycleStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteUser };
 }
 
 function createRecoveryEmailSender(env = process.env) {
@@ -1310,9 +1336,23 @@ function createServer(options = {}) {
         : process.env.SUPABASE_SECRET_KEY,
       fetchImpl: options.fetchImpl
     });
-  const writeUsers = (users) => supabaseStore
-    ? supabaseStore.save(users, usersFilePath)
-    : saveUsers(users, usersFilePath);
+  const writeUsers = async (users) => {
+    if (!supabaseStore) return saveUsers(users, usersFilePath);
+    try {
+      return await supabaseStore.save(users, usersFilePath);
+    } catch (error) {
+      if (error.isStaleAccount) {
+        try {
+          const current = await supabaseStore.load(usersFilePath, { migrateLocal: false });
+          synchronizeCachedUsers(users, current);
+          await saveUsers(users, usersFilePath);
+        } catch (syncError) {
+          console.error('Falha ao sincronizar contas desatualizadas:', syncError);
+        }
+      }
+      throw error;
+    }
+  };
   let pendingStoreWrite = Promise.resolve();
   let uncertainSupabaseMutation = false;
   function supabaseResetHint(error) {
@@ -1358,6 +1398,15 @@ function createServer(options = {}) {
   const registeringCpfs = new Set();
   const pendingLocalUserDeletions = new Set();
   const recoveryRequests = new Map();
+  async function loadCurrentUsers(users) {
+    if (!supabaseStore) return users;
+    try {
+      return await supabaseStore.load(usersFilePath, { migrateLocal: false });
+    } catch (error) {
+      console.error('Falha ao consultar as contas atuais no Supabase:', error);
+      throw new HttpError(503, 'Não foi possível consultar as contas no Supabase. Tente novamente.', 'USER_STORE_UNAVAILABLE');
+    }
+  }
   function clearDeletedAccountSessions(targetEmail) {
     recoveryRequests.delete(targetEmail);
     for (const [sessionId, sessionEmail] of authenticatedSessions) {
@@ -1366,6 +1415,21 @@ function createServer(options = {}) {
     for (const clients of [queueEventClients, accountEventClients]) {
       for (const client of clients) {
         if (!readSession(client.request, authenticatedSessions)) client.response.end();
+      }
+    }
+  }
+  function synchronizeCachedUsers(users, current) {
+    for (const [email, user] of Object.entries(users.users)) {
+      const stored = current.users[email];
+      if (!stored || stored.accountGeneration !== user.accountGeneration) {
+        clearDeletedAccountSessions(email);
+        if (stored) users.users[email] = stored;
+        else delete users.users[email];
+      } else {
+        for (const field of ['referredBy', 'referredByGeneration', 'referrals']) {
+          if (Object.hasOwn(stored, field)) user[field] = structuredClone(stored[field]);
+          else delete user[field];
+        }
       }
     }
   }
@@ -1588,8 +1652,14 @@ function createServer(options = {}) {
   });
 
   function getUserStoreWriteError(error, operation) {
+    if (error.isStaleReferral) {
+      return new HttpError(400, 'O link de indicação é inválido ou não está mais disponível.', 'INVALID_REFERRAL');
+    }
     if (error.isCpfConflict) {
-      return new HttpError(409, 'Conta já existente', 'CPF_IN_USE');
+      return new HttpError(409, 'CPF já cadastrado.', 'CPF_IN_USE');
+    }
+    if (error.isEmailConflict) {
+      return new HttpError(409, 'E-mail já cadastrado.', 'EMAIL_IN_USE');
     }
     console.error(`Falha ao ${operation} no armazenamento de contas:`, error);
     return new HttpError(
@@ -1620,6 +1690,7 @@ function createServer(options = {}) {
       const user = previousUser ? { ...previousUser } : {
         name: profile.name || 'Administrador',
         email,
+        accountGeneration: randomUUID(),
         referralCode: createReferralCode(users),
         referrals: [],
         state: createInitialState()
@@ -1844,27 +1915,30 @@ function createServer(options = {}) {
         if (!isValidPixKey(pixKeyType, pixKey)) {
           throw new HttpError(400, 'Confira o tipo e o formato da chave Pix informada.', 'INVALID_PIX_KEY');
         }
+        const latestUsers = supabaseStore
+          ? await withStoreWrite(() => loadCurrentUsers(users))
+          : users;
         const referralEntry = referralCode && referralCode.length <= 128
-          ? Object.entries(users.users).find(([, user]) => user.referralCode === referralCode)
+          ? Object.entries(latestUsers.users).find(([, user]) => user.referralCode === referralCode)
           : null;
         if (body.referralCode !== undefined && (typeof body.referralCode !== 'string' || !referralEntry)) {
           throw new HttpError(400, 'O link de indicação é inválido ou não está mais disponível.', 'INVALID_REFERRAL');
         }
-        if (users.users[email]) {
-          throw new HttpError(409, 'Já existe uma conta com este e-mail.', 'EMAIL_IN_USE');
+        if (latestUsers.users[email]) {
+          throw new HttpError(409, 'E-mail já cadastrado.', 'EMAIL_IN_USE');
         }
         if (
           registeringCpfs.has(cpf) ||
-          Object.values(users.users).some((user) => getUserCpf(user) === cpf)
+          Object.values(latestUsers.users).some((user) => getUserCpf(user) === cpf)
         ) {
-          throw new HttpError(409, 'Conta já existente', 'CPF_IN_USE');
+          throw new HttpError(409, 'CPF já cadastrado.', 'CPF_IN_USE');
         }
 
         registeringCpfs.add(cpf);
         try {
           if (
             email === ADMIN_EMAIL &&
-            !hasAuthorizedAdministrator(users) &&
+            !hasAuthorizedAdministrator(latestUsers) &&
             matchesAdminBootstrapPassword(password, adminBootstrapPassword)
           ) {
             const user = await provisionAdministrator(users, email, password, {
@@ -1888,13 +1962,17 @@ function createServer(options = {}) {
           const salt = randomBytes(16);
           const derivedKey = await scryptAsync(password, salt, 64);
           const user = await withStoreWrite(async () => {
-            if (users.users[email]) {
-              throw new HttpError(409, 'Já existe uma conta com este e-mail.', 'EMAIL_IN_USE');
-            };
-            if (Object.values(users.users).some((existing) => getUserCpf(existing) === cpf)) {
-              throw new HttpError(409, 'Conta já existente', 'CPF_IN_USE');
+            const current = await loadCurrentUsers(users);
+            if (current.users[email]) {
+              throw new HttpError(409, 'E-mail já cadastrado.', 'EMAIL_IN_USE');
             }
-            if (referralEntry && users.users[referralEntry[0]] !== referralEntry[1]) {
+            if (Object.values(current.users).some((existing) => getUserCpf(existing) === cpf)) {
+              throw new HttpError(409, 'CPF já cadastrado.', 'CPF_IN_USE');
+            }
+            const currentReferrer = referralEntry && current.users[referralEntry[0]];
+            if (referralEntry && (!currentReferrer || currentReferrer.referralCode !== referralCode ||
+                (referralEntry[1].accountGeneration &&
+                  currentReferrer.accountGeneration !== referralEntry[1].accountGeneration))) {
               throw new HttpError(400, 'O link de indicação é inválido ou não está mais disponível.', 'INVALID_REFERRAL');
             }
             const created = {
@@ -1902,22 +1980,47 @@ function createServer(options = {}) {
               email,
               cpf,
               role: 'user',
-              referralCode: createReferralCode(users),
+              accountGeneration: randomUUID(),
+              referralCode: createReferralCode(current),
               referrals: [],
               passwordHash: `${salt.toString('hex')}:${derivedKey.toString('hex')}`,
               state: createInitialState()
             };
-            if (referralEntry) created.referredBy = referralEntry[0];
+            if (referralEntry) {
+              created.referredBy = referralEntry[0];
+              if (currentReferrer.accountGeneration) {
+                created.referredByGeneration = currentReferrer.accountGeneration;
+              }
+            }
             if (phone) created.phone = `+55${normalizeBrazilianPhone(phone)}`;
             if (pixKey) {
               created.pixKey = { type: pixKeyType, value: normalizePixKey(pixKeyType, pixKey) };
             }
-            users.users[email] = created;
-            try {
-              await writeUsers(users);
-            } catch (error) {
-              delete users.users[email];
-              throw getUserStoreWriteError(error, 'salvar a nova conta');
+            if (supabaseStore) {
+              try {
+                await supabaseStore.createUser(email, created);
+              } catch (error) {
+                throw getUserStoreWriteError(error, 'salvar a nova conta');
+              }
+              synchronizeCachedUsers(users, current);
+              users.users[email] = created;
+              if (currentReferrer && !users.users[referralEntry[0]]) {
+                users.users[referralEntry[0]] = currentReferrer;
+              }
+              try {
+                await saveUsers(users, usersFilePath);
+              } catch (error) {
+                console.error('Conta criada no Supabase, mas a cópia local não pôde ser atualizada:', error);
+                throw new HttpError(503, 'A conta foi criada, mas a cópia local não pôde ser atualizada. Entre usando seus dados.', 'USER_CREATE_LOCAL_SYNC_FAILED');
+              }
+            } else {
+              users.users[email] = created;
+              try {
+                await writeUsers(users);
+              } catch (error) {
+                delete users.users[email];
+                throw getUserStoreWriteError(error, 'salvar a nova conta');
+              }
             }
             setSession(response, request, authenticatedSessions, email);
             return created;
@@ -3212,7 +3315,11 @@ function createServer(options = {}) {
         }
 
         await withStoreWrite(async () => {
-          const target = users.users[targetEmail];
+          const current = await loadCurrentUsers(users);
+          if (!isAuthorizedAdministrator(current.users[email], email)) {
+            throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
+          }
+          const target = current.users[targetEmail];
           if (!target && pendingLocalUserDeletions.has(targetEmail)) {
             try {
               await saveUsers(users, usersFilePath);
@@ -3230,7 +3337,7 @@ function createServer(options = {}) {
           const remainingUsers = withoutDeletedUser(users.users, targetEmail);
           if (supabaseStore) {
             try {
-              await supabaseStore.deleteUser(targetEmail);
+              await supabaseStore.deleteUser(targetEmail, target.accountGeneration);
             } catch (error) {
               markUncertainSupabaseMutation(error);
               console.error('Falha ao excluir a conta no Supabase:', error);
@@ -3245,6 +3352,7 @@ function createServer(options = {}) {
             clearDeletedAccountSessions(targetEmail);
             try {
               await saveUsers(users, usersFilePath);
+              pendingLocalUserDeletions.delete(targetEmail);
             } catch (error) {
               pendingLocalUserDeletions.add(targetEmail);
               console.error('A conta foi excluída no Supabase, mas a cópia local não pôde ser atualizada:', error);

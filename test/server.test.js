@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { randomBytes, scryptSync } = require('node:crypto');
+const { randomBytes, randomUUID, scryptSync } = require('node:crypto');
 const {
   createInitialState,
   createServer: createServerWithOptions,
@@ -208,20 +208,25 @@ test('exclusão no Supabase libera recadastro e não restaura usuários da cópi
   const passwordHash = `${salt.toString('hex')}:${scryptSync(password, salt, 64).toString('hex')}`;
   const admin = {
     name: 'Administrador', email: adminEmail, passwordHash, role: 'admin',
-    adminAccessProvisioned: true, referralCode: 'ADMIN', referrals: [], state: createInitialState()
+    adminAccessProvisioned: true, accountGeneration: '00000000-0000-4000-8000-000000000099',
+    referralCode: 'ADMIN', referrals: [{ email }], state: createInitialState()
   };
   const rows = new Map([[adminEmail, { email: adminEmail, name: admin.name, cpf: null, pix_key: null, user_data: admin }]]);
+  const deletedGenerations = new Set();
   const settings = new Map();
   const cash = [{ id: '00000000-0000-4000-8000-000000000001', type: 'entrada', amount_cents: 500,
     description: 'Histórico mantido', occurred_at: '2026-01-01T00:00:00.000Z', created_at: '2026-01-01T00:00:00.000Z' }];
   let deletionAvailable = false;
   let deletionNotConfirmed = false;
   let loseDeleteResponse = false;
+  let usersUnavailable = false;
+  let beforeNextInsert;
   const fetchImpl = async (input, options) => {
     const url = new URL(input);
     const table = url.pathname.split('/').pop();
     assert.equal(url.pathname.startsWith('/auth/'), false);
     if (table === 'amigos_usuarios' && options.method === 'GET') {
+      if (usersUnavailable) return new Response('Banco indisponível', { status: 503 });
       return new Response(JSON.stringify([...rows.values()]), { headers: { 'Content-Type': 'application/json' } });
     }
     if (['amigos_configuracoes', 'amigos_pix_config'].includes(table) && options.method === 'GET') {
@@ -229,21 +234,56 @@ test('exclusão no Supabase libera recadastro e não restaura usuários da cópi
       return new Response(JSON.stringify(settings.has(key) ? [{ setting_value: settings.get(key) }] : []));
     }
     if (table === 'amigos_usuarios' && options.method === 'POST') {
-      for (const row of JSON.parse(options.body)) {
+      const submitted = JSON.parse(options.body);
+      if (!url.searchParams.has('on_conflict') && beforeNextInsert) {
+        const insert = beforeNextInsert;
+        beforeNextInsert = null;
+        insert(submitted[0]);
+      }
+      for (const row of submitted) {
+        const existing = rows.get(row.email);
+        const referrer = rows.get(row.user_data.referredBy);
+        if (row.user_data.referredByGeneration &&
+            (!referrer || referrer.user_data.accountGeneration !== row.user_data.referredByGeneration)) {
+          return new Response('O link de indicação não está mais disponível', { status: 400 });
+        }
+        if (deletedGenerations.has(row.user_data.accountGeneration) ||
+            (existing && url.searchParams.has('on_conflict') &&
+              existing.user_data.accountGeneration !== row.user_data.accountGeneration)) {
+          return new Response('Conta excluída ou dados desatualizados', { status: 400 });
+        }
+        if (existing && ((row.user_data.referredBy &&
+            row.user_data.referredBy !== existing.user_data.referredBy) ||
+            (Array.isArray(row.user_data.referrals) && row.user_data.referrals.some((referral) =>
+              !(existing.user_data.referrals || []).some((old) => JSON.stringify(old) === JSON.stringify(referral)))))) {
+          return new Response('Referências de indicação desatualizadas', { status: 400 });
+        }
+        if (existing && !url.searchParams.has('on_conflict')) {
+          return new Response('amigos_usuarios_pkey', { status: 409 });
+        }
         if (row.cpf && [...rows.values()].some((existing) => existing.email !== row.email && existing.cpf === row.cpf)) {
           return new Response('amigos_usuarios_cpf_unique', { status: 409 });
         }
-        rows.set(row.email, row);
       }
+      for (const row of submitted) rows.set(row.email, structuredClone(row));
       return new Response(null, { status: 201 });
     }
     if (table === 'amigos_excluir_conta' && options.method === 'POST') {
       if (!deletionAvailable) return new Response('Função não instalada', { status: 404 });
       if (deletionNotConfirmed) return new Response(JSON.stringify({ deleted: false }));
-      const target = JSON.parse(options.body).p_email;
+      const body = JSON.parse(options.body);
+      const target = body.p_email;
+      const existing = rows.get(target);
+      if (existing && existing.user_data.accountGeneration !== body.p_generation) {
+        return new Response('Conta alterada', { status: 409 });
+      }
       const deleted = rows.delete(target);
+      if (deleted) deletedGenerations.add(existing.user_data.accountGeneration);
       for (const row of rows.values()) {
-        if (row.user_data.referredBy === target) delete row.user_data.referredBy;
+        if (row.user_data.referredBy === target) {
+          delete row.user_data.referredBy;
+          delete row.user_data.referredByGeneration;
+        }
         if (Array.isArray(row.user_data.referrals)) {
           row.user_data.referrals = row.user_data.referrals.filter((item) =>
             String(typeof item === 'string' ? item : item.email || '').trim().toLowerCase() !== target);
@@ -263,11 +303,15 @@ test('exclusão no Supabase libera recadastro e não restaura usuários da cópi
   };
   const options = { usersFilePath, supabaseUrl: 'https://test.supabase.co', supabaseSecretKey: 'test-secret', fetchImpl };
   let server = createServerWithOptions(options);
+  const otherServers = [];
   const start = () => new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const close = () => new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   await start();
   context.after(async () => {
     if (server.listening) await close();
+    for (const other of otherServers) {
+      if (other.listening) await new Promise((resolve) => other.close(resolve));
+    }
     await fs.rm(directory, { recursive: true, force: true });
   });
   const base = () => `http://127.0.0.1:${server.address().port}`;
@@ -286,6 +330,22 @@ test('exclusão no Supabase libera recadastro e não restaura usuários da cópi
     pixKeyType: 'email', pixKey: email
   };
   assert.equal((await post('/api/register', details)).status, 201);
+  assert.equal((await post('/api/register', {
+    ...details, email: 'indicada-supabase@example.com', cpf: cpfForTest(303),
+    referralCode: rows.get(email).user_data.referralCode
+  })).status, 201);
+  for (const name of ['other-users.json', 'stale-users.json']) {
+    const other = createServerWithOptions({ ...options, usersFilePath: path.join(directory, name) });
+    await new Promise((resolve) => other.listen(0, '127.0.0.1', resolve));
+    otherServers.push(other);
+    await fetch(`http://127.0.0.1:${other.address().port}/api/session`);
+  }
+  const postOther = (other, route, body) => fetch(`http://127.0.0.1:${other.address().port}${route}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+  });
+  const oldLogin = await postOther(otherServers[1], '/api/login', { email, password });
+  assert.equal(oldLogin.status, 200);
+  const oldCookie = oldLogin.headers.get('set-cookie').split(';', 1)[0];
   const staleLocal = await fs.readFile(usersFilePath, 'utf8');
   const failed = await post('/api/admin/users/delete', { email }, adminCookie);
   assert.equal(failed.status, 503);
@@ -301,12 +361,53 @@ test('exclusão no Supabase libera recadastro e não restaura usuários da cópi
   deletionNotConfirmed = false;
   assert.equal((await post('/api/admin/users/delete', { email }, adminCookie)).status, 200);
   assert.equal(rows.has(email), false);
-  const registered = await post('/api/register', details);
+  const registered = await postOther(otherServers[0], '/api/register', details);
   assert.equal(registered.status, 201);
+  const duplicateEmail = await post('/api/register', { ...details, cpf: cpfForTest(302) });
+  assert.equal(duplicateEmail.status, 409);
+  assert.equal((await duplicateEmail.json()).error, 'E-mail já cadastrado.');
+  const duplicateCpf = await post('/api/register', { ...details, email: 'outro@example.com' });
+  assert.equal(duplicateCpf.status, 409);
+  assert.equal((await duplicateCpf.json()).error, 'CPF já cadastrado.');
+  beforeNextInsert = (row) => {
+    rows.set(row.email, { ...structuredClone(row),
+      user_data: { ...structuredClone(row.user_data), accountGeneration: randomUUID() } });
+  };
+  const racedEmail = await post('/api/register', { ...details, email: 'concorrente@example.com', cpf: cpfForTest(304) });
+  assert.equal(racedEmail.status, 409);
+  assert.equal((await racedEmail.json()).error, 'E-mail já cadastrado.');
+  beforeNextInsert = (row) => {
+    const externalEmail = 'externo@example.com';
+    rows.set(externalEmail, { ...structuredClone(row), email: externalEmail,
+      user_data: { ...structuredClone(row.user_data), email: externalEmail, accountGeneration: randomUUID() } });
+  };
+  const racedCpf = await post('/api/register', { ...details, email: 'cpf-concorrente@example.com', cpf: cpfForTest(305) });
+  assert.equal(racedCpf.status, 409);
+  assert.equal((await racedCpf.json()).error, 'CPF já cadastrado.');
+  assert.equal(rows.has('cpf-concorrente@example.com'), false);
+  usersUnavailable = true;
+  const unavailable = await post('/api/register', { ...details, email: 'indisponivel@example.com', cpf: cpfForTest(306) });
+  assert.equal(unavailable.status, 503);
+  assert.equal((await unavailable.json()).code, 'USER_STORE_UNAVAILABLE');
+  assert.equal(rows.has('indisponivel@example.com'), false);
+  usersUnavailable = false;
   const userCookie = registered.headers.get('set-cookie').split(';', 1)[0];
-  const state = await (await fetch(`${base()}/api/state`, { headers: { Cookie: userCookie } })).json();
+  const otherBase = `http://127.0.0.1:${otherServers[0].address().port}`;
+  const state = await (await fetch(`${otherBase}/api/state`, { headers: { Cookie: userCookie } })).json();
   assert.equal(state.balance, 0);
   assert.deepEqual(state.positionPurchases, []);
+  const newGeneration = rows.get(email).user_data.accountGeneration;
+  const staleBase = `http://127.0.0.1:${otherServers[1].address().port}`;
+  const staleWrite = await fetch(`${staleBase}/api/state`, { headers: { Cookie: oldCookie } });
+  assert.ok(staleWrite.status >= 400);
+  assert.equal(rows.get(email).user_data.accountGeneration, newGeneration);
+  assert.equal((await (await fetch(`${staleBase}/api/session`, { headers: { Cookie: oldCookie } })).json()).authenticated, false);
+  const staleAdminLogin = await postOther(otherServers[1], '/api/login', { email: adminEmail, password });
+  const staleAdminCookie = staleAdminLogin.headers.get('set-cookie').split(';', 1)[0];
+  assert.equal((await fetch(`${staleBase}/api/state`, { headers: { Cookie: staleAdminCookie } })).status, 200);
+  assert.equal(rows.get('indicada-supabase@example.com').user_data.referredBy, undefined);
+  assert.equal(rows.get('indicada-supabase@example.com').user_data.referredByGeneration, undefined);
+  assert.deepEqual(rows.get(adminEmail).user_data.referrals, []);
   const cashAfter = await (await fetch(`${base()}/api/admin/cash`, { headers: { Cookie: adminCookie } })).json();
   assert.deepEqual(cashAfter.entries, cash);
   loseDeleteResponse = true;
@@ -982,7 +1083,7 @@ test('valida dados do cadastro e rejeita e-mail duplicado', async (context) => {
     })
   });
   assert.equal(duplicateCpf.status, 409);
-  assert.equal((await duplicateCpf.json()).error, 'Conta já existente');
+  assert.equal((await duplicateCpf.json()).error, 'CPF já cadastrado.');
   const persisted = JSON.parse(await fs.readFile(path.join(directory, 'users.json'), 'utf8'));
   assert.equal(persisted.users['pessoa@example.com'].cpf, '52998224725');
   assert.equal(persisted.users['outra-pessoa@example.com'], undefined);
@@ -1020,7 +1121,7 @@ test('impede reutilizar CPF armazenado como chave Pix em contas legadas', async 
     })
   });
   assert.equal(response.status, 409);
-  assert.equal((await response.json()).error, 'Conta já existente');
+  assert.equal((await response.json()).error, 'CPF já cadastrado.');
   const persisted = JSON.parse(await fs.readFile(usersFile, 'utf8'));
   assert.equal(persisted.users['outra@example.com'], undefined);
 });
@@ -1413,7 +1514,7 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
     })
   });
   assert.equal(duplicateCpfResponse.status, 409);
-  assert.equal((await duplicateCpfResponse.json()).error, 'Conta já existente');
+  assert.equal((await duplicateCpfResponse.json()).error, 'CPF já cadastrado.');
   assert.equal(supabaseRows.has('duplicate@example.com'), false);
 
   await new Promise((resolve, reject) => {
@@ -1694,7 +1795,7 @@ test('login e cadastro usam CPF em user_data se colunas opcionais e configuraç�
     })
   });
   assert.equal(duplicateCpf.status, 409);
-  assert.equal((await duplicateCpf.json()).error, 'Conta já existente');
+  assert.equal((await duplicateCpf.json()).error, 'CPF já cadastrado.');
 
   const planResponse = await fetch(`${baseUrl}/api/payment-plans/25`, {
     headers: { Cookie: registration.headers.get('set-cookie').split(';', 1)[0] }
@@ -1736,7 +1837,7 @@ test('login e cadastro usam CPF em user_data se colunas opcionais e configuraç�
     })
   });
   assert.equal(duplicateAfterRestart.status, 409);
-  assert.equal((await duplicateAfterRestart.json()).error, 'Conta já existente');
+  assert.equal((await duplicateAfterRestart.json()).error, 'CPF já cadastrado.');
 });
 
 test('login e cadastro retornam erro específico se o armazenamento de usuários estiver indisponível', async (context) => {
