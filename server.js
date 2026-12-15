@@ -1187,6 +1187,12 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
       error.status = 500;
       throw error;
     }
+    if (!result.deleted) {
+      const error = new Error('O Supabase não confirmou a exclusão da conta.');
+      error.status = 409;
+      error.code = 'USER_DELETE_NOT_CONFIRMED';
+      throw error;
+    }
   }
 
   async function decideWithdrawal(email, withdrawalId, decision, entry, processedAt) {
@@ -3230,7 +3236,9 @@ function createServer(options = {}) {
               console.error('Falha ao excluir a conta no Supabase:', error);
               const detail = uncertainSupabaseMutation
                 ? 'O resultado da exclusão é incerto. Reinicie o servidor para sincronizar as contas.'
-                : 'Não foi possível excluir a conta. Verifique o armazenamento e execute supabase-exclusao-conta.sql.';
+                : error.code === 'USER_DELETE_NOT_CONFIRMED'
+                  ? 'O Supabase não confirmou a exclusão. Sincronize as contas e tente novamente.'
+                  : 'Não foi possível excluir a conta. Verifique o armazenamento e execute supabase-exclusao-conta.sql.';
               throw new HttpError(503, detail, 'USER_DELETE_STORAGE_FAILED');
             }
             users.users = remainingUsers;

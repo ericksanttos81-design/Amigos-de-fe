@@ -215,6 +215,7 @@ test('exclusão no Supabase libera recadastro e não restaura usuários da cópi
   const cash = [{ id: '00000000-0000-4000-8000-000000000001', type: 'entrada', amount_cents: 500,
     description: 'Histórico mantido', occurred_at: '2026-01-01T00:00:00.000Z', created_at: '2026-01-01T00:00:00.000Z' }];
   let deletionAvailable = false;
+  let deletionNotConfirmed = false;
   let loseDeleteResponse = false;
   const fetchImpl = async (input, options) => {
     const url = new URL(input);
@@ -238,6 +239,7 @@ test('exclusão no Supabase libera recadastro e não restaura usuários da cópi
     }
     if (table === 'amigos_excluir_conta' && options.method === 'POST') {
       if (!deletionAvailable) return new Response('Função não instalada', { status: 404 });
+      if (deletionNotConfirmed) return new Response(JSON.stringify({ deleted: false }));
       const target = JSON.parse(options.body).p_email;
       const deleted = rows.delete(target);
       for (const row of rows.values()) {
@@ -290,6 +292,13 @@ test('exclusão no Supabase libera recadastro e não restaura usuários da cópi
   assert.equal(rows.has(email), true);
   assert.equal((await post('/api/register', details)).status, 409);
   deletionAvailable = true;
+  deletionNotConfirmed = true;
+  const notConfirmed = await post('/api/admin/users/delete', { email }, adminCookie);
+  assert.equal(notConfirmed.status, 503);
+  assert.equal((await notConfirmed.json()).error, 'O Supabase não confirmou a exclusão. Sincronize as contas e tente novamente.');
+  assert.equal(rows.has(email), true);
+  assert.equal((await login(email)).startsWith('sid='), true);
+  deletionNotConfirmed = false;
   assert.equal((await post('/api/admin/users/delete', { email }, adminCookie)).status, 200);
   assert.equal(rows.has(email), false);
   const registered = await post('/api/register', details);
