@@ -1500,8 +1500,11 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
     email: 'external@example.com',
     name: 'Conta externa',
     cpf: cpfForTest(38),
-    pix_key: null,
-    user_data: { email: 'external@example.com', cpf: cpfForTest(38) }
+    pix_key: { type: 'email', value: 'coluna@example.com' },
+    user_data: {
+      email: 'external@example.com', cpf: cpfForTest(38),
+      pixKey: { type: 'email', value: 'antiga@example.com' }
+    }
   });
   const duplicateCpfResponse = await fetch(`${firstUrl}/api/register`, {
     method: 'POST',
@@ -1517,6 +1520,7 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
   assert.equal((await duplicateCpfResponse.json()).error, 'CPF já cadastrado.');
   assert.equal(supabaseRows.has('duplicate@example.com'), false);
 
+  supabaseRows.get('legacy-pix@example.com').pix_key = null;
   await new Promise((resolve, reject) => {
     firstServer.close((error) => error ? reject(error) : resolve());
   });
@@ -1572,6 +1576,10 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
   assert.deepEqual(overview.users.find((user) => user.email === 'legacy-pix@example.com').pixKey, {
     type: 'email',
     value: 'legada@example.com'
+  });
+  assert.deepEqual(overview.users.find((user) => user.email === 'external@example.com').pixKey, {
+    type: 'email',
+    value: 'coluna@example.com'
   });
   const userLogin = await fetch(`${restartedUrl}/api/login`, {
     method: 'POST',

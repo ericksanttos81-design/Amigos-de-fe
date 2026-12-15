@@ -971,10 +971,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
         if (typeof row.name === 'string') user.name = row.name;
         const cpf = normalizeCpf(row.cpf || user.cpf);
         if (cpf) user.cpf = cpf;
-        if (Object.prototype.hasOwnProperty.call(row, 'pix_key')) {
-          if (row.pix_key == null) delete user.pixKey;
-          else user.pixKey = row.pix_key;
-        }
+        if (row.pix_key != null) user.pixKey = row.pix_key;
         users[email] = user;
       }
       return { users };
