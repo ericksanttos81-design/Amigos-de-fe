@@ -870,6 +870,7 @@
         <button class="admin-tab" type="button" role="tab" data-admin-tab="users" aria-selected="true" aria-controls="admin-section-users">Usuários</button>
         <button class="admin-tab" type="button" role="tab" data-admin-tab="purchases" aria-selected="false" aria-controls="admin-section-purchases">Comprar posições</button>
         <button class="admin-tab" type="button" role="tab" data-admin-tab="pix" aria-selected="false" aria-controls="admin-section-pix">Configuração de Pix</button>
+        <button class="admin-tab" type="button" role="tab" data-admin-tab="app" aria-selected="false" aria-controls="admin-section-app">Aplicativo</button>
         <button class="admin-tab" type="button" role="tab" data-admin-tab="positions" aria-selected="false" aria-controls="admin-section-positions">Total de posições</button>
         <button class="admin-tab" type="button" role="tab" data-admin-tab="queues" aria-selected="false" aria-controls="admin-section-queues">Filas</button>
         <button class="admin-tab" type="button" role="tab" data-admin-tab="withdrawals" aria-selected="false" aria-controls="admin-section-withdrawals">Saques</button>
@@ -952,6 +953,17 @@
           <button type="submit">Salvar configuração de Pix</button>
         </form>
         <p id="admin-pix-message" class="admin-message" role="status" aria-live="polite"></p>
+      </section>
+      <section id="admin-section-app" class="admin-section" role="tabpanel" data-admin-section="app" aria-labelledby="admin-title" hidden>
+        <h2>Aplicativo</h2>
+        <p class="admin-section-description">Informe o link de download do aplicativo (APK, Google Drive, MediaFire ou loja). Ao salvar, o botão "abaixar aplicativo" dos usuários passa a usar este link.</p>
+        <form id="admin-app-form" class="admin-pix-form">
+          <label class="field" for="admin-app-url">Link de download
+            <input id="admin-app-url" type="url" maxlength="2048" placeholder="https://..." required>
+          </label>
+          <button type="submit">Salvar link</button>
+        </form>
+        <p id="admin-app-message" class="admin-message" role="status" aria-live="polite"></p>
       </section>
       <section id="admin-section-positions" class="admin-section" role="tabpanel" data-admin-section="positions" aria-labelledby="admin-title" hidden>
         <h2>Total de posições</h2>
@@ -3500,6 +3512,56 @@
     cashDialog.addEventListener('close', () => selectAdminTab(previousAdminTab));
     cashForms.forEach((form) => form.addEventListener('submit', saveCashEntry));
     adminPixForm.addEventListener('submit', saveAdminPaymentPlans);
+    const adminAppForm = document.querySelector('#admin-app-form');
+    const adminAppUrl = document.querySelector('#admin-app-url');
+    const adminAppMessage = document.querySelector('#admin-app-message');
+    adminAppForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const value = adminAppUrl.value.trim();
+      adminAppMessage.dataset.status = '';
+      if (!/^https?:\/\/\S+$/i.test(value)) {
+        adminAppMessage.dataset.status = 'error';
+        adminAppMessage.textContent = 'Informe um link válido começando com http:// ou https://.';
+        return;
+      }
+      try {
+        const result = await request('/api/admin/app-download', {
+          method: 'POST',
+          body: JSON.stringify({ url: value })
+        });
+        adminAppUrl.value = result.url;
+        adminAppMessage.dataset.status = 'success';
+        adminAppMessage.textContent = 'Link do aplicativo salvo com sucesso.';
+      } catch (error) {
+        adminAppMessage.dataset.status = 'error';
+        adminAppMessage.textContent = error.message;
+      }
+    });
+    adminTabButtons.find((tab) => tab.dataset.adminTab === 'app').addEventListener('click', async () => {
+      try {
+        adminAppUrl.value = (await request('/api/app-download')).url || '';
+      } catch (error) {
+        adminAppMessage.dataset.status = 'error';
+        adminAppMessage.textContent = error.message;
+      }
+    });
+    document.querySelector('#download-app-menu-option').addEventListener('click', async () => {
+      // Abre a aba antes do fetch para o navegador não bloquear o pop-up.
+      const tab = window.open('', '_blank');
+      try {
+        const { url } = await request('/api/app-download');
+        if (!url) throw new Error('O link do aplicativo ainda não foi configurado.');
+        if (tab) {
+          tab.opener = null;
+          tab.location.href = url;
+        } else {
+          window.location.href = url;
+        }
+      } catch (error) {
+        if (tab) tab.close();
+        alert(error.message);
+      }
+    });
     adminPixForm.addEventListener('input', (event) => {
       const urlInput = event.target;
       if (!urlInput.matches('[data-pix-qr-url]')) return;
