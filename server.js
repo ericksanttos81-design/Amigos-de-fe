@@ -1083,7 +1083,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
       '?on_conflict=setting_name',
       [{
         setting_name: 'app_download_url',
-        setting_value: url,
+        setting_value: { url },
         updated_at: new Date().toISOString()
       }],
       'resolution=merge-duplicates,return=minimal'
