@@ -3545,22 +3545,10 @@
         adminAppMessage.textContent = error.message;
       }
     });
-    document.querySelector('#download-app-menu-option').addEventListener('click', async () => {
-      // Abre a aba antes do fetch para o navegador não bloquear o pop-up.
-      const tab = window.open('', '_blank');
-      try {
-        const { url } = await request('/api/app-download');
-        if (!url) throw new Error('O link do aplicativo ainda não foi configurado.');
-        if (tab) {
-          tab.opener = null;
-          tab.location.href = url;
-        } else {
-          window.location.href = url;
-        }
-      } catch (error) {
-        if (tab) tab.close();
-        alert(error.message);
-      }
+    document.querySelector('#download-app-menu-option').addEventListener('click', () => {
+      const url = 'https://www.mediafire.com/file/qifpa92l27kakui/4624_AmigosdeF+(1).apk/file';
+      const tab = window.open(url, '_blank', 'noopener,noreferrer');
+      if (!tab) window.location.href = url;
     });
     adminPixForm.addEventListener('input', (event) => {
       const urlInput = event.target;
