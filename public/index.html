@@ -1000,6 +1000,44 @@
       </section>
       <section id="admin-section-recommitments" class="admin-section" role="tabpanel" data-admin-section="recommitments" aria-labelledby="admin-title" hidden>
         <h2>Recompromisso</h2>
+        <form id="admin-recommitment-form" class="admin-pix-form">
+          <div class="admin-pix-card">
+            <label class="field">Dia da semana
+              <select id="admin-recommitment-weekday" required>
+                <option value="1">Segunda-feira</option><option value="2">Terça-feira</option>
+                <option value="3">Quarta-feira</option><option value="4">Quinta-feira</option>
+                <option value="5">Sexta-feira</option><option value="6">Sábado</option>
+                <option value="0">Domingo</option>
+              </select>
+            </label>
+            <div class="field admin-pix-upload">
+              <span>Imagem do QR Code Pix</span>
+              <input id="admin-recommitment-file" class="admin-pix-file-input" type="file" accept="image/*">
+              <label class="admin-pix-file-button" for="admin-recommitment-file">Escolher arquivo</label>
+              <span id="admin-recommitment-file-status" class="field-hint admin-pix-file-status">Nenhum arquivo escolhido.</span>
+            </div>
+            <img id="admin-recommitment-preview" class="admin-pix-preview" alt="Prévia do QR Code do recompromisso" hidden>
+            <label class="field">Pix Copia e Cola
+              <textarea id="admin-recommitment-code" class="admin-pix-copy-input" maxlength="2048" required></textarea>
+            </label>
+            <label class="field">Valor em reais (necessário se o Pix não tiver valor)
+              <input id="admin-recommitment-amount" type="text" inputmode="decimal" placeholder="Ex.: 10,00">
+            </label>
+            <p id="admin-recommitment-value" class="pix-help"></p>
+            <p class="pix-help">O valor do código Pix prevalece sobre o valor manual. Confira se a imagem corresponde ao código e ao valor: a imagem não é lida automaticamente.</p>
+            <p class="pix-help">Após o início de um ciclo, alterações passam a valer no próximo ciclo; solicitações anteriores mantêm seu valor.</p>
+          </div>
+          <button type="submit">Salvar recompromisso</button>
+        </form>
+        <p id="admin-recommitment-message" class="admin-message" role="status" aria-live="polite"></p>
+        <h3>Solicitações de pagamento</h3>
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead><tr><th>Usuário</th><th>Ciclo</th><th>Valor</th><th>Status</th><th>Ações</th></tr></thead>
+            <tbody id="admin-recommitment-requests"></tbody>
+          </table>
+        </div>
+        <p id="admin-recommitment-requests-empty" class="admin-empty" hidden>Nenhuma solicitação de pagamento.</p>
         <p class="admin-section-description">Etapas pendentes e registros de recompromisso por usuário.</p>
         <div class="admin-table-wrap">
           <table class="admin-table">
@@ -1081,6 +1119,25 @@
       <h3>Seus indicados</h3>
       <p id="referral-list-status" role="status" aria-live="polite"></p>
       <ul id="referral-list" class="referral-list"></ul>
+    </dialog>
+
+    <dialog id="recommitment-dialog" class="buy-dialog" aria-labelledby="recommitment-title">
+      <div class="buy-dialog-header">
+        <h2 id="recommitment-title" class="buy-dialog-title">Recompromisso</h2>
+        <button id="recommitment-close" class="buy-dialog-close" type="button">Fechar</button>
+      </div>
+      <p id="recommitment-schedule" class="buy-dialog-description"></p>
+      <p id="recommitment-countdown" class="position-payment-summary" aria-live="off"></p>
+      <div id="recommitment-payment" hidden>
+        <p id="recommitment-payment-message" class="position-payment-notice"></p>
+        <div class="pix-qr-area"><img id="recommitment-qr" class="pix-qr-image" alt="QR Code Pix do recompromisso"></div>
+        <label for="recommitment-code">Pix Copia e Cola</label>
+        <textarea id="recommitment-code" class="pix-copy-code" readonly></textarea>
+        <button id="recommitment-copy" type="button">Copiar Pix Copia e Cola</button>
+        <button id="recommitment-confirm" type="button">Confirmar pagamento</button>
+        <p id="recommitment-message" class="pix-copy-status" role="status" aria-live="polite"></p>
+        <button id="recommitment-logout" class="buy-dialog-close" type="button">Sair da conta</button>
+      </div>
     </dialog>
 
     <dialog id="buy-dialog" class="buy-dialog" aria-labelledby="buy-dialog-title">
@@ -1389,6 +1446,16 @@
     let manualFlowOpening = false;
     let depositRequirement = { unitValue: 5, quantity: 1, amount: 5 };
     let currentAccountIsAdmin = false;
+    const recommitmentDialog = document.querySelector('#recommitment-dialog');
+    let recommitmentState = { configured: false, blocked: false };
+    let recommitmentClockOrigin = 0;
+    let recommitmentChecking = false;
+    let recommitmentSyncing = false;
+    let recommitmentImage = '';
+    let recommitmentImageReading = false;
+    let recommitmentSequence = 0;
+    let recommitmentAppliedSequence = 0;
+    const recommitmentWeekdays = ['domingo', 'segunda-feira', 'terça-feira', 'quarta-feira', 'quinta-feira', 'sexta-feira', 'sábado'];
     const dailyPositionLimit = 15;
 
     document.querySelectorAll('[data-password-toggle]').forEach((button) => {
@@ -1575,7 +1642,7 @@
       document.querySelector('#queue-list').textContent = '';
       await refresh();
       startAccountEvents();
-      if (manualCycleLockActive) await openManualDepositFlow();
+      if (manualCycleLockActive && !recommitmentState.blocked) await openManualDepositFlow();
       menuContainer.hidden = false;
       quickActions.hidden = false;
       headerBalance.hidden = false;
@@ -2235,6 +2302,137 @@
       }
     }
 
+    async function loadAdminRecommitment({ updateForm = false } = {}) {
+      const message = document.querySelector('#admin-recommitment-message');
+      try {
+        const result = await request('/api/admin/recommitment');
+        if (!Array.isArray(result.records)) throw new Error('Registros de recompromisso inválidos.');
+        if (updateForm) {
+          const versions = result.config && result.config.versions;
+          const config = Array.isArray(versions) ? versions[versions.length - 1] : null;
+          document.querySelector('#admin-recommitment-weekday').value = String(config ? config.weekday : 1);
+          document.querySelector('#admin-recommitment-code').value = config ? config.copyPasteCode : '';
+          document.querySelector('#admin-recommitment-amount').value = config ? (config.amountCents / 100).toFixed(2).replace('.', ',') : '';
+          document.querySelector('#admin-recommitment-value').textContent = config ? `Valor configurado: ${formatRecommitmentAmount(config.amountCents)}.` : '';
+          recommitmentImage = config ? config.qrCodeSrc : '';
+          const preview = document.querySelector('#admin-recommitment-preview');
+          preview.hidden = !recommitmentImage;
+          if (recommitmentImage) preview.src = recommitmentImage;
+          else preview.removeAttribute('src');
+          document.querySelector('#admin-recommitment-file-status').textContent = recommitmentImage ? 'Imagem do QR Code salva.' : 'Nenhum arquivo escolhido.';
+        }
+        const rows = result.records.map((record) => [
+          `\u200b${record.name || ''} (${record.email})`,
+          new Date(record.cycle).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }),
+          formatRecommitmentAmount(record.amountCents),
+          { pendente: 'Pendente', aprovado: 'Aprovado', rejeitado: 'Rejeitado' }[record.status] || 'Inválido',
+          record.status === 'pendente'
+            ? `<div class="adm-compra-acoes"><button type="button" class="adm-btn-aprovar" data-recommitment-decision="aprovado" data-email="${escapeHtml(encodeURIComponent(record.email))}" data-id="${escapeHtml(encodeURIComponent(record.id))}">Aprovar</button><button type="button" class="adm-btn-rejeitar" data-recommitment-decision="rejeitado" data-email="${escapeHtml(encodeURIComponent(record.email))}" data-id="${escapeHtml(encodeURIComponent(record.id))}">Recusar</button></div>`
+            : '-'
+        ]);
+        renderAdminTable(document.querySelector('#admin-recommitment-requests'), document.querySelector('#admin-recommitment-requests-empty'), rows);
+        return true;
+      } catch (error) {
+        console.error('Falha ao carregar recompromissos:', error);
+        message.dataset.status = 'error';
+        message.textContent = `Não foi possível carregar o recompromisso: ${error.message}`;
+        return false;
+      }
+    }
+
+    document.querySelector('#admin-recommitment-file').addEventListener('change', async (event) => {
+      const file = event.target.files && event.target.files[0];
+      if (!file) return;
+      const status = document.querySelector('#admin-recommitment-file-status');
+      if (!file.type.startsWith('image/') || !file.size || file.size > 10 * 1024 * 1024) {
+        status.textContent = 'Escolha uma imagem válida de até 10 MB.';
+        status.dataset.status = 'error';
+        event.target.value = '';
+        return;
+      }
+      recommitmentImageReading = true;
+      event.target.disabled = true;
+      status.textContent = 'Lendo imagem...';
+      status.dataset.status = '';
+      try {
+        const data = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(new Error('Não foi possível ler a imagem.'));
+          reader.onabort = () => reject(new Error('A leitura da imagem foi cancelada.'));
+          reader.readAsDataURL(file);
+        });
+        recommitmentImage = await optimizeQrImage(data);
+        const preview = document.querySelector('#admin-recommitment-preview');
+        preview.src = recommitmentImage;
+        preview.hidden = false;
+        status.textContent = 'Imagem carregada e pronta para salvar.';
+      } catch (error) {
+        status.dataset.status = 'error';
+        status.textContent = error.message;
+      } finally {
+        recommitmentImageReading = false;
+        event.target.disabled = false;
+        event.target.value = '';
+      }
+    });
+
+    document.querySelector('#admin-recommitment-form').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const message = document.querySelector('#admin-recommitment-message');
+      if (recommitmentImageReading) {
+        message.textContent = 'Aguarde a leitura da imagem antes de salvar.';
+        return;
+      }
+      const button = event.currentTarget.querySelector('button[type="submit"]');
+      button.disabled = true;
+      try {
+        await request('/api/admin/recommitment', {
+          method: 'POST',
+          body: JSON.stringify({
+            weekday: Number(document.querySelector('#admin-recommitment-weekday').value),
+            qrCodeSrc: recommitmentImage,
+            copyPasteCode: document.querySelector('#admin-recommitment-code').value,
+            amount: document.querySelector('#admin-recommitment-amount').value
+          })
+        });
+        if (await loadAdminRecommitment({ updateForm: true })) {
+          message.dataset.status = 'success';
+          message.textContent = 'Configuração de recompromisso salva.';
+        }
+      } catch (error) {
+        message.dataset.status = 'error';
+        message.textContent = error.message;
+      } finally {
+        button.disabled = false;
+      }
+    });
+
+    document.querySelector('#admin-recommitment-requests').addEventListener('click', async (event) => {
+      const button = event.target.closest('[data-recommitment-decision]');
+      if (!button) return;
+      button.disabled = true;
+      const message = document.querySelector('#admin-recommitment-message');
+      try {
+        await request('/api/admin/recommitment/decision', {
+          method: 'POST',
+          body: JSON.stringify({
+            email: decodeURIComponent(button.dataset.email),
+            id: decodeURIComponent(button.dataset.id),
+            decision: button.dataset.recommitmentDecision
+          })
+        });
+        if (await loadAdminRecommitment()) {
+          message.dataset.status = 'success';
+          message.textContent = 'Decisão registrada.';
+        }
+      } catch (error) {
+        message.dataset.status = 'error';
+        message.textContent = error.message;
+        button.disabled = false;
+      }
+    });
+
     async function saveAdminPaymentPlans(event) {
       event.preventDefault();
       if (pendingPixQrReads > 0) {
@@ -2872,7 +3070,13 @@
     }
 
     async function refresh() {
+      const sequence = ++recommitmentSequence;
+      const accountEmail = withdrawalEmail;
       const state = await request('/api/state');
+      if (!authScreen.hidden || currentAccountIsAdmin || withdrawalEmail !== accountEmail ||
+          sequence < recommitmentAppliedSequence) return;
+      recommitmentAppliedSequence = sequence;
+      applyRecommitmentState(state.recommitment);
       currentBalance = String(state.balance);
       dailyPositionCount = Number(state.dailyPositionCount) || 0;
       depositLockActive = Boolean(state.depositLock && state.depositLock.active);
@@ -2900,6 +3104,64 @@
         positionPurchaseCooldownUntil = 0;
       }
       updateBalanceDisplay();
+    }
+
+    function formatRecommitmentAmount(cents) {
+      return (cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+    }
+
+    function applyRecommitmentState(state) {
+      if (!state || typeof state.blocked !== 'boolean') throw new Error('Estado de recompromisso inválido.');
+      const wasBlocked = recommitmentState.blocked;
+      recommitmentState = state;
+      recommitmentClockOrigin = performance.now();
+      recommitmentChecking = false;
+      if (state.blocked) {
+        setMenuOpen(false);
+        document.querySelectorAll('dialog[open]').forEach((dialog) => {
+          if (dialog !== recommitmentDialog) dialog.close();
+        });
+        if (!recommitmentDialog.open) recommitmentDialog.showModal();
+      } else if (wasBlocked && recommitmentDialog.open) {
+        recommitmentDialog.close();
+      }
+      renderRecommitment();
+    }
+
+    function renderRecommitment() {
+      const state = recommitmentState;
+      const locked = state.blocked || recommitmentChecking;
+      document.querySelector('#recommitment-close').hidden = locked;
+      document.querySelector('#recommitment-payment').hidden = !state.blocked || recommitmentChecking;
+      const schedule = document.querySelector('#recommitment-schedule');
+      const countdown = document.querySelector('#recommitment-countdown');
+      if (recommitmentChecking) {
+        schedule.textContent = 'Verificando o novo ciclo de recompromisso...';
+        countdown.textContent = '';
+        return;
+      }
+      if (!state.configured) {
+        schedule.textContent = 'O recompromisso ainda não foi configurado pelo ADM.';
+        countdown.textContent = '';
+        return;
+      }
+      schedule.textContent = `Próximo dia agendado: ${recommitmentWeekdays[state.nextWeekday]}.${state.paid ? ' Ciclo atual quitado.' : ''}`;
+      const remaining = Math.max(0, Math.ceil((state.nextDueAt - (state.serverNow + performance.now() - recommitmentClockOrigin)) / 1000));
+      const days = Math.floor(remaining / 86400);
+      const hours = Math.floor(remaining % 86400 / 3600);
+      const minutes = Math.floor(remaining % 3600 / 60);
+      const seconds = remaining % 60;
+      countdown.textContent = `Próximo ciclo em ${days} dias, ${hours} horas, ${minutes} minutos e ${seconds} segundos.`;
+      if (state.blocked) {
+        document.querySelector('#recommitment-payment-message').textContent =
+          `Faça seu recompromisso no valor de ${formatRecommitmentAmount(state.amountCents)}. Após pagar, confirme para análise do ADM.`;
+        document.querySelector('#recommitment-qr').src = state.qrCodeSrc;
+        document.querySelector('#recommitment-code').value = state.copyPasteCode;
+        document.querySelector('#recommitment-confirm').disabled = state.requestStatus === 'pendente';
+        document.querySelector('#recommitment-message').textContent = state.requestStatus === 'pendente'
+          ? 'Solicitação enviada. Aguarde a aprovação do ADM.'
+          : state.requestStatus === 'rejeitado' ? 'Solicitação recusada. Verifique o pagamento e envie novamente.' : '';
+      }
     }
 
     function clearPaymentWaitTimers() {
@@ -3505,6 +3767,7 @@
         } else {
           selectAdminTab(button.dataset.adminTab);
           if (button.dataset.adminTab === 'referrals') loadReferralBonus();
+          if (button.dataset.adminTab === 'recommitments') loadAdminRecommitment({ updateForm: true });
         }
       });
     });
@@ -3622,9 +3885,15 @@
       if (currentAccountIsAdmin || !authScreen.hidden) return;
       const previousManualId = manualCycleBlockId;
       const wasLocked = depositLockActive;
+      const wasRecommitmentBlocked = recommitmentState.blocked;
       try {
         await refresh();
         if (!authScreen.hidden || currentAccountIsAdmin) return;
+        if (recommitmentState.blocked || recommitmentChecking) return;
+        if (wasRecommitmentBlocked && depositLockActive && !manualCycleLockActive) {
+          openDepositFlow();
+          return;
+        }
         if (manualCycleLockActive) {
           if (!buyDialog.open || previousManualId !== manualCycleBlockId ||
               (!manualPixReady && !paymentWaitFlowActive && !positionConfirmationInProgress)) await openManualDepositFlow();
@@ -3651,6 +3920,10 @@
     }
 
     function dispatchMenuAction(action) {
+      if ((recommitmentState.blocked || recommitmentChecking) && !currentAccountIsAdmin) {
+        if (!recommitmentDialog.open) recommitmentDialog.showModal();
+        return;
+      }
       if (depositLockActive && !currentAccountIsAdmin) {
         if (manualCycleLockActive) openManualDepositFlow();
         else openDepositFlow();
@@ -3720,6 +3993,9 @@
         openWithdrawalScreen();
       } else if (event.detail.action === 'Link de indicação') {
         openReferrals();
+      } else if (event.detail.action === 'Recompromisso') {
+        renderRecommitment();
+        if (!recommitmentDialog.open) recommitmentDialog.showModal();
       }
     });
     menuDropdown.querySelectorAll('[data-menu-action]').forEach((option) => {
@@ -3796,6 +4072,10 @@
     queueDialog.addEventListener('close', showQueueSelection);
     window.addEventListener('pageshow', (event) => {
       if (event.persisted && queueDialog.open) queueDialog.close();
+      if (event.persisted) syncAccountLock();
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) syncAccountLock();
     });
     setInterval(() => {
       if (!queueDialog.open || queueRequestInProgress) return;
@@ -3803,6 +4083,65 @@
       if (selected) loadQueue(Number(selected.dataset.queueValue), { silent: true });
     }, 10000);
     setInterval(syncAccountLock, 10000);
+    setInterval(async () => {
+      if (!authScreen.hidden || currentAccountIsAdmin || !recommitmentState.configured) return;
+      if (recommitmentState.serverNow + performance.now() - recommitmentClockOrigin >= recommitmentState.nextDueAt) {
+        recommitmentChecking = true;
+        renderRecommitment();
+        if (!recommitmentDialog.open) recommitmentDialog.showModal();
+        if (!recommitmentSyncing) {
+          recommitmentSyncing = true;
+          try {
+            await syncAccountLock();
+          } finally {
+            recommitmentSyncing = false;
+          }
+        }
+      } else if (recommitmentDialog.open) {
+        renderRecommitment();
+      }
+    }, 1000);
+    recommitmentDialog.addEventListener('cancel', (event) => {
+      if (recommitmentState.blocked || recommitmentChecking) event.preventDefault();
+    });
+    document.querySelector('#recommitment-close').addEventListener('click', () => {
+      if (!recommitmentState.blocked && !recommitmentChecking) recommitmentDialog.close();
+    });
+    document.querySelector('#recommitment-logout').addEventListener('click', () => logoutButton.click());
+    document.querySelector('#recommitment-copy').addEventListener('click', async () => {
+      const code = document.querySelector('#recommitment-code');
+      const message = document.querySelector('#recommitment-message');
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          await navigator.clipboard.writeText(code.value);
+        } else {
+          code.focus();
+          code.select();
+          if (!document.execCommand('copy')) throw new Error('Cópia automática indisponível.');
+        }
+        message.textContent = 'Código Pix copiado.';
+      } catch (error) {
+        message.textContent = `Não foi possível copiar o código: ${error.message}`;
+      }
+    });
+    document.querySelector('#recommitment-confirm').addEventListener('click', async (event) => {
+      const button = event.currentTarget;
+      const message = document.querySelector('#recommitment-message');
+      const accountEmail = withdrawalEmail;
+      const sequence = ++recommitmentSequence;
+      button.disabled = true;
+      try {
+        const state = await request('/api/recommitment/request', { method: 'POST', body: '{}' });
+        if (!authScreen.hidden || withdrawalEmail !== accountEmail || sequence < recommitmentAppliedSequence) return;
+        recommitmentAppliedSequence = sequence;
+        applyRecommitmentState(state);
+      } catch (error) {
+        if (authScreen.hidden && withdrawalEmail === accountEmail) {
+          message.textContent = error.message;
+          button.disabled = false;
+        }
+      }
+    });
     buyDialog.querySelectorAll('[data-position-value]').forEach((button) => {
       button.addEventListener('click', () => {
         const positionValue = Number(button.dataset.positionValue);
@@ -3860,15 +4199,18 @@
       if (!menuContainer.contains(event.target)) setMenuOpen(false);
     });
     document.addEventListener('click', (event) => {
-      if (!depositLockActive || currentAccountIsAdmin) return;
+      if ((!depositLockActive && !recommitmentState.blocked && !recommitmentChecking) || currentAccountIsAdmin) return;
       const target = event.target instanceof Element ? event.target : null;
       if (!target) return;
-      if (target.closest('#buy-dialog, #logout-button')) return;
+      if (target.closest('#recommitment-dialog, #logout-button')) return;
+      if (!recommitmentState.blocked && !recommitmentChecking && target.closest('#buy-dialog')) return;
       const action = target.closest('button, a, [role="button"], input[type="submit"]');
       if (!action) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      if (manualCycleLockActive) openManualDepositFlow();
+      if (recommitmentState.blocked || recommitmentChecking) {
+        if (!recommitmentDialog.open) recommitmentDialog.showModal();
+      } else if (manualCycleLockActive) openManualDepositFlow();
       else openDepositFlow();
     }, true);
     document.addEventListener('keydown', (event) => {
@@ -3891,11 +4233,15 @@
         quickActions.hidden = true;
         withdrawalScreen.hidden = true;
         withdrawalEmail = '';
+        recommitmentAppliedSequence = ++recommitmentSequence;
         if (accountEvents) {
           accountEvents.close();
           accountEvents = null;
         }
         depositLockActive = false;
+        recommitmentState = { configured: false, blocked: false };
+        recommitmentChecking = false;
+        if (recommitmentDialog.open) recommitmentDialog.close();
         manualCycleLockActive = false;
         manualCycleBlockId = '';
         if (buyDialog.open) buyDialog.close();
@@ -3916,7 +4262,10 @@
       }
     });
     setInterval(() => {
-      if (!adminPanel.hidden && !document.hidden) loadAdminOverview({ silent: true });
+      if (!adminPanel.hidden && !document.hidden) {
+        loadAdminOverview({ silent: true });
+        if (!document.querySelector('#admin-section-recommitments').hidden) loadAdminRecommitment();
+      }
     }, 10000);
 
     request('/api/session').then((session) => {
