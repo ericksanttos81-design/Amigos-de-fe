@@ -100,6 +100,21 @@ function normalizeStoredPaymentPlans(value) {
   return paymentPlans;
 }
 
+function validateAppDownloadUrl(value) {
+  const raw = typeof value === 'string' ? value.trim() : '';
+  if (!raw) throw new HttpError(400, 'Informe o link de download do aplicativo.', 'APP_DOWNLOAD_URL_REQUIRED');
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new HttpError(400, 'Link inválido. Use um endereço completo, como https://...', 'APP_DOWNLOAD_URL_INVALID');
+  }
+  if (!['http:', 'https:'].includes(parsed.protocol) || raw.length > 2048) {
+    throw new HttpError(400, 'O link deve começar com http:// ou https:// e ter até 2048 caracteres.', 'APP_DOWNLOAD_URL_INVALID');
+  }
+  return parsed.href;
+}
+
 function hasConfiguredPaymentPlans(paymentPlans) {
   return Object.values(paymentPlans).some((plan) =>
     plan.qrCodeSrc || plan.copyPasteCode
@@ -1046,6 +1061,35 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     return createDefaultPaymentPlans();
   }
 
+  async function loadAppDownloadUrl() {
+    try {
+      const rows = await request(
+        paymentPlanStorageTable,
+        'GET',
+        '?setting_name=eq.app_download_url&select=setting_value'
+      );
+      const value = Array.isArray(rows) && rows[0] ? rows[0].setting_value : '';
+      return typeof value === 'string' ? value : (value && value.url) || '';
+    } catch (error) {
+      console.error('Falha ao carregar o link de download do aplicativo:', error);
+      return '';
+    }
+  }
+
+  async function saveAppDownloadUrl(url) {
+    await request(
+      paymentPlanStorageTable,
+      'POST',
+      '?on_conflict=setting_name',
+      [{
+        setting_name: 'app_download_url',
+        setting_value: url,
+        updated_at: new Date().toISOString()
+      }],
+      'resolution=merge-duplicates,return=minimal'
+    );
+  }
+
   async function savePaymentPlans(store) {
     await request(
       paymentPlanStorageTable,
@@ -1228,7 +1272,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
-  return { load, save, createUser, loadPaymentPlans, savePaymentPlans, loadCash, saveCash, setCashAutomatic, resetTestData, approvePurchase, getReferralBonus, setReferralBonus, approveReferredPurchase, processCashStep, approveCyclePosition, approveCycleRepurchase, approveCycleReentry, approveCycleStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteUser };
+  return { load, save, createUser, loadPaymentPlans, savePaymentPlans, loadAppDownloadUrl, saveAppDownloadUrl, loadCash, saveCash, setCashAutomatic, resetTestData, approvePurchase, getReferralBonus, setReferralBonus, approveReferredPurchase, processCashStep, approveCyclePosition, approveCycleRepurchase, approveCycleReentry, approveCycleStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteUser };
 }
 
 function createRecoveryEmailSender(env = process.env) {
@@ -1442,6 +1486,8 @@ function createServer(options = {}) {
       users.paymentPlans = supabaseStore
         ? await supabaseStore.loadPaymentPlans(usersFilePath)
         : normalizeStoredPaymentPlans(users.paymentPlans);
+      if (supabaseStore) users.appDownloadUrl = await supabaseStore.loadAppDownloadUrl();
+      else if (typeof users.appDownloadUrl !== 'string') users.appDownloadUrl = '';
       const idsBackfilled = backfillPurchaseIds(users);
       if (synchronizeAdministratorRoles(users) || idsBackfilled) {
         await persistUsers(users);
@@ -2105,6 +2151,39 @@ function createServer(options = {}) {
             }
           }
           : { authenticated: false });
+        return;
+      }
+
+      if (request.method === 'GET' && url.pathname === '/api/app-download') {
+        if (!email || !users.users[email]) {
+          throw new HttpError(401, 'Entre na sua conta para continuar.', 'AUTHENTICATION_REQUIRED');
+        }
+        sendJson(response, 200, { url: users.appDownloadUrl || '' });
+        return;
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/admin/app-download') {
+        if (!email || !users.users[email]) {
+          throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
+        }
+        if (!isAuthorizedAdministrator(users.users[email], email)) {
+          throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
+        }
+        const body = await readBody(request);
+        const downloadUrl = validateAppDownloadUrl(body.url);
+        await withStoreWrite(async () => {
+          const previousUrl = users.appDownloadUrl;
+          users.appDownloadUrl = downloadUrl;
+          try {
+            if (supabaseStore) await supabaseStore.saveAppDownloadUrl(downloadUrl);
+            else await saveUsers(users, usersFilePath);
+          } catch (error) {
+            users.appDownloadUrl = previousUrl;
+            console.error('Falha ao salvar o link de download do aplicativo:', error);
+            throw new HttpError(503, 'Não foi possível salvar o link do aplicativo. Tente novamente.', 'APP_DOWNLOAD_STORAGE_FAILED');
+          }
+        });
+        sendJson(response, 200, { url: downloadUrl });
         return;
       }
 
