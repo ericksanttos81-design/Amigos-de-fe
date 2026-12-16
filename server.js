@@ -5,6 +5,7 @@ const { randomBytes, randomInt, randomUUID, scrypt, timingSafeEqual } = require(
 const { promisify, isDeepStrictEqual } = require('node:util');
 require('dotenv').config({ path: path.join(__dirname, '.env') });
 const { SMTPClient } = require('emailjs');
+const recommitment = require('./recommitment');
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = '0.0.0.0';
@@ -55,6 +56,7 @@ function validatePaymentPlans(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new HttpError(400, 'Informe as configurações de Pix de todos os planos.', 'INVALID_PAYMENT_PLANS');
   }
+
   const paymentPlans = {};
   const amounts = new Set([...PAYMENT_PLAN_AMOUNTS, ...Object.keys(value).map(Number)]);
   for (const amount of amounts) {
@@ -78,6 +80,33 @@ function validatePaymentPlans(value) {
     paymentPlans[amount] = { qrCodeSrc, copyPasteCode };
   }
   return paymentPlans;
+}
+
+function validateRecommitmentSettings(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      !Number.isInteger(value.weekday) || value.weekday < 0 || value.weekday > 6) {
+    throw new HttpError(400, 'Escolha um dia válido para o recompromisso.', 'INVALID_RECOMMITMENT_CONFIG');
+  }
+  const qrCodeSrc = typeof value.qrCodeSrc === 'string' ? value.qrCodeSrc.trim() : '';
+  const copyPasteCode = typeof value.copyPasteCode === 'string' ? value.copyPasteCode.trim() : '';
+  if (!qrCodeSrc || !isValidQrCodeSource(qrCodeSrc) || !copyPasteCode ||
+      copyPasteCode.length > MAX_PIX_COPY_PASTE_LENGTH) {
+    throw new HttpError(400, 'Informe uma imagem de QR Code e o código Pix válidos.', 'INVALID_RECOMMITMENT_CONFIG');
+  }
+  let embeddedAmount;
+  try {
+    embeddedAmount = recommitment.pixAmountCents(copyPasteCode);
+  } catch (error) {
+    throw new HttpError(400, `Código Pix inválido: ${error.message}`, 'INVALID_RECOMMITMENT_PIX');
+  }
+  const manual = typeof value.amount === 'string' ? value.amount.trim() : '';
+  const match = /^(\d{1,7})(?:[.,](\d{1,2}))?$/.exec(manual);
+  const manualAmount = match ? Number(match[1]) * 100 + Number((match[2] || '').padEnd(2, '0')) : 0;
+  const amountCents = embeddedAmount === null ? manualAmount : embeddedAmount;
+  if (!Number.isSafeInteger(amountCents) || amountCents < 1 || amountCents > 999999999) {
+    throw new HttpError(400, 'Informe um valor válido para o recompromisso.', 'INVALID_RECOMMITMENT_AMOUNT');
+  }
+  return { weekday: value.weekday, qrCodeSrc, copyPasteCode, amountCents };
 }
 
 function normalizeStoredPaymentPlans(value) {
@@ -1104,6 +1133,26 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     );
   }
 
+  async function saveRecommitmentConfig(email, previous, config) {
+    return request('rpc/amigos_configurar_recompromisso', 'POST', '', {
+      p_email: email, p_previous: previous || null, p_config: config
+    });
+  }
+
+  async function saveRecommitmentRequest(email, generation, previous, records, config) {
+    return request('rpc/amigos_solicitar_recompromisso', 'POST', '', {
+      p_email: email, p_generation: generation || null, p_previous: previous,
+      p_records: records, p_config: config
+    });
+  }
+
+  async function decideRecommitment(email, generation, id, decision, entry) {
+    return request('rpc/amigos_decidir_recompromisso', 'POST', '', {
+      p_email: email, p_generation: generation || null, p_id: id,
+      p_decision: decision, p_entry: entry
+    });
+  }
+
   async function loadCash() {
     const [rows, totals, settings] = await Promise.all([
       request('amigos_caixa', 'GET',
@@ -1272,7 +1321,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
-  return { load, save, createUser, loadPaymentPlans, savePaymentPlans, loadAppDownloadUrl, saveAppDownloadUrl, loadCash, saveCash, setCashAutomatic, resetTestData, approvePurchase, getReferralBonus, setReferralBonus, approveReferredPurchase, processCashStep, approveCyclePosition, approveCycleRepurchase, approveCycleReentry, approveCycleStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteUser };
+  return { load, save, createUser, loadPaymentPlans, savePaymentPlans, loadAppDownloadUrl, saveAppDownloadUrl, saveRecommitmentConfig, saveRecommitmentRequest, decideRecommitment, loadCash, saveCash, setCashAutomatic, resetTestData, approvePurchase, getReferralBonus, setReferralBonus, approveReferredPurchase, processCashStep, approveCyclePosition, approveCycleRepurchase, approveCycleReentry, approveCycleStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteUser };
 }
 
 function createRecoveryEmailSender(env = process.env) {
@@ -1365,6 +1414,7 @@ function readBody(request) {
 
 function createServer(options = {}) {
   const usersFilePath = options.usersFilePath || USERS_FILE;
+  const recommitmentNow = typeof options.recommitmentNow === 'function' ? options.recommitmentNow : Date.now;
   const cashFilePath = options.cashFilePath || path.join(path.dirname(usersFilePath), 'caixa.json');
   const supabaseStore = options.supabaseEnabled === false
     ? null
@@ -1396,6 +1446,7 @@ function createServer(options = {}) {
   };
   let pendingStoreWrite = Promise.resolve();
   let uncertainSupabaseMutation = false;
+  let uncertainRecommitmentConfig = false;
   function supabaseResetHint(error) {
     if (!error || !error.status) return '';
     if (error.status === 404) return ' Função amigos_zerar_testes não encontrada: execute supabase-zerar-testes.sql no Supabase.';
@@ -2151,6 +2202,182 @@ function createServer(options = {}) {
             }
           }
           : { authenticated: false });
+        return;
+      }
+
+      const currentUser = email && users.users[email];
+      const administrator = currentUser && isAuthorizedAdministrator(currentUser, email);
+      const recommitmentConfig = users.users[ADMIN_EMAIL]?.recommitmentConfig || null;
+      const getRecommitmentStatus = (user) => recommitment.status(
+        users.users[ADMIN_EMAIL]?.recommitmentConfig || null,
+        (Array.isArray(user.recommitments) ? user.recommitments : []).filter((item) => item && item.kind === 'weekly'),
+        recommitmentNow()
+      );
+      if (currentUser && !administrator && uncertainRecommitmentConfig) {
+        throw new HttpError(503, 'Configuração de recompromisso incerta. Reinicie o servidor para sincronizar.',
+          'RECOMMITMENT_CONFIG_UNCERTAIN');
+      }
+      if (currentUser && !administrator &&
+          !['/api/state', '/api/account/events', '/api/recommitment', '/api/recommitment/request'].includes(url.pathname)) {
+        const current = getRecommitmentStatus(currentUser);
+        if (current.blocked) {
+          throw new HttpError(423, 'Recompromisso pendente. Confirme o pagamento para análise do ADM.',
+            'RECOMMITMENT_LOCKED', { recommitment: current });
+        }
+      }
+
+      if (url.pathname === '/api/admin/recommitment' && ['GET', 'POST'].includes(request.method)) {
+        if (!currentUser) throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
+        if (!administrator) throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
+        if (request.method === 'POST') {
+          const settings = validateRecommitmentSettings(await readBody(request));
+          const config = await withStoreWrite(async () => {
+            const previous = currentUser.recommitmentConfig || null;
+            const next = recommitment.scheduleConfiguration(previous, settings, recommitmentNow());
+            try {
+              if (supabaseStore) {
+                let saved;
+                try {
+                  saved = await supabaseStore.saveRecommitmentConfig(email, previous, next);
+                } catch (error) {
+                  if (!error.status || error.status >= 500) uncertainRecommitmentConfig = true;
+                  throw error;
+                }
+                if (!isDeepStrictEqual(saved, next)) {
+                  uncertainRecommitmentConfig = true;
+                  throw new Error('Configuração salva em formato inesperado.');
+                }
+                currentUser.recommitmentConfig = saved;
+              } else {
+                currentUser.recommitmentConfig = next;
+                await writeUsers(users);
+              }
+            } catch (error) {
+              if (previous) currentUser.recommitmentConfig = previous;
+              else delete currentUser.recommitmentConfig;
+              console.error('Falha ao salvar o recompromisso:', error);
+              throw new HttpError(503, 'Não foi possível salvar o recompromisso. Verifique o armazenamento e o schema.', 'RECOMMITMENT_STORAGE_FAILED');
+            }
+            return next;
+          });
+          for (const client of accountEventClients) client.response.write('data: recompromisso-atualizado\n\n');
+          sendJson(response, 200, { config });
+        } else {
+          const records = Object.entries(users.users).flatMap(([ownerEmail, owner]) =>
+            (Array.isArray(owner.recommitments) ? owner.recommitments : [])
+              .filter((record) => record && record.kind === 'weekly')
+              .map((record) => ({ ...record, email: ownerEmail, name: owner.name || '' })));
+          sendJson(response, 200, { config: recommitmentConfig, records });
+        }
+        return;
+      }
+
+      if (url.pathname === '/api/recommitment' && request.method === 'GET') {
+        if (!currentUser) throw new HttpError(401, 'Entre na conta para continuar.', 'AUTHENTICATION_REQUIRED');
+        sendJson(response, 200, getRecommitmentStatus(currentUser));
+        return;
+      }
+
+      if (url.pathname === '/api/recommitment/request' && request.method === 'POST') {
+        if (!currentUser) throw new HttpError(401, 'Entre na conta para continuar.', 'AUTHENTICATION_REQUIRED');
+        const result = await withStoreWrite(async () => {
+          const current = getRecommitmentStatus(currentUser);
+          if (!current.blocked) throw new HttpError(409, 'Não há recompromisso vencido para confirmar.', 'RECOMMITMENT_NOT_DUE');
+          if (current.requestStatus === 'pendente') return current;
+          const previous = currentUser.recommitments;
+          if (previous != null && !Array.isArray(previous)) throw new Error('Registros de recompromisso inválidos.');
+          const records = [...(previous || []), {
+            kind: 'weekly', id: randomUUID(), cycle: current.currentCycle,
+            amountCents: current.amountCents, status: 'pendente', createdAt: new Date().toISOString()
+          }];
+          try {
+            if (supabaseStore) {
+              let saved;
+              try {
+                saved = await supabaseStore.saveRecommitmentRequest(email, currentUser.accountGeneration, previous || [], records, users.users[ADMIN_EMAIL]?.recommitmentConfig || null);
+              } catch (error) {
+                markUncertainSupabaseMutation(error);
+                throw error;
+              }
+              if (!isDeepStrictEqual(saved, records)) {
+                uncertainSupabaseMutation = true;
+                throw new Error('Solicitação salva em formato inesperado.');
+              }
+            } else {
+              currentUser.recommitments = records;
+              await writeUsers(users);
+            }
+            currentUser.recommitments = records;
+          } catch (error) {
+            if (previous === undefined) delete currentUser.recommitments;
+            else currentUser.recommitments = previous;
+            console.error('Falha ao solicitar recompromisso:', error);
+            throw new HttpError(503, 'Não foi possível enviar a solicitação de recompromisso.', 'RECOMMITMENT_STORAGE_FAILED');
+          }
+          return getRecommitmentStatus(currentUser);
+        });
+        sendJson(response, 200, result);
+        return;
+      }
+
+      if (url.pathname === '/api/admin/recommitment/decision' && request.method === 'POST') {
+        if (!currentUser) throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
+        if (!administrator) throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
+        const body = await readBody(request);
+        const ownerEmail = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+        if (!['aprovado', 'rejeitado'].includes(body.decision) || typeof body.id !== 'string') {
+          throw new HttpError(400, 'Decisão de recompromisso inválida.', 'INVALID_RECOMMITMENT_DECISION');
+        }
+        const result = await withStoreWrite(async () => {
+          const owner = users.users[ownerEmail];
+          const records = owner && owner.recommitments;
+          const record = Array.isArray(records) && records.find((item) => item && item.kind === 'weekly' && item.id === body.id);
+          if (!record) throw new HttpError(404, 'Solicitação não encontrada.', 'RECOMMITMENT_NOT_FOUND');
+          if (record.status === body.decision) return { duplicate: true };
+          if (record.status !== 'pendente') throw new HttpError(409, 'Solicitação já foi decidida.', 'RECOMMITMENT_ALREADY_DECIDED');
+          if (!Number.isSafeInteger(record.amountCents) || record.amountCents < 1 || record.amountCents > 999999999) {
+            throw new Error('Valor de recompromisso inválido.');
+          }
+          const timestamp = new Date().toISOString();
+          const entry = {
+            id: randomUUID(), type: 'entrada', amount_cents: record.amountCents,
+            description: `Recompromisso - ${owner.name || 'Usuário'} (${ownerEmail})`.slice(0, 300),
+            occurred_at: timestamp, created_at: timestamp, purchase_id: `recommitment:${record.id}`
+          };
+          const updated = records.map((item) => item === record ? { ...record, status: body.decision, decidedAt: timestamp } : item);
+          const previousCash = users.cashPurchaseEntries;
+          try {
+            if (supabaseStore) {
+              let saved;
+              try {
+                saved = await supabaseStore.decideRecommitment(ownerEmail, owner.accountGeneration, record.id, body.decision, entry);
+              } catch (error) {
+                markUncertainSupabaseMutation(error);
+                throw error;
+              }
+              if (!saved || !Array.isArray(saved.records) || typeof saved.duplicate !== 'boolean') {
+                uncertainSupabaseMutation = true;
+                throw new Error('Resposta da decisão inválida.');
+              }
+              owner.recommitments = saved.records;
+              return { duplicate: saved.duplicate };
+            }
+            if (previousCash !== undefined && !Array.isArray(previousCash)) throw new Error('Lançamentos automáticos inválidos.');
+            owner.recommitments = updated;
+            if (body.decision === 'aprovado') users.cashPurchaseEntries = [...(previousCash || []), entry];
+            await writeUsers(users);
+            return { duplicate: false };
+          } catch (error) {
+            owner.recommitments = records;
+            if (previousCash === undefined) delete users.cashPurchaseEntries;
+            else users.cashPurchaseEntries = previousCash;
+            console.error('Falha ao decidir recompromisso e registrar no caixa:', error);
+            throw new HttpError(503, 'Não foi possível decidir o recompromisso e atualizar o caixa.', 'RECOMMITMENT_STORAGE_FAILED');
+          }
+        });
+        notifyAutomaticChange(ownerEmail);
+        if (!result.duplicate && body.decision === 'aprovado') requestAutomaticProcessing(users);
+        sendJson(response, 200, result);
         return;
       }
 
@@ -3735,6 +3962,7 @@ function createServer(options = {}) {
             dailyPositionLimit: 15,
             purchaseSummary: getPositionPurchaseSummary(currentState),
             depositLock: getDepositLock(currentState),
+            recommitment: getRecommitmentStatus(user),
             entryCredits: ENTRY_CREDITS,
             returnCredits: RETURN_CREDITS,
             disclaimer: 'Simulação educativa: créditos fictícios sem valor monetário.'
