@@ -247,10 +247,10 @@ test('reserva separada de R$ 10 começa zerada, protege o ciclo de R$ 5 e persis
   assert.equal((await post('/api/admin/cash/automatic-ten', { enabled: true })).status, 200);
   cash = await waitFor(async () => {
     const value = await get('/api/admin/cash');
-    return value.tenExitsCents === '1000' && value.automaticTenStatus.includes('Saldo insuficiente') && value;
+    return value.tenExitsCents === '2000' && value.automaticTenStatus.includes('Saldo insuficiente') && value;
   });
-  assert.equal(cash.totalExitsCents, '1500');
-  assert.equal(cash.entries.filter((entry) => entry.cycleUnitValue === 10 && entry.type === 'saida').length, 1);
+  assert.equal(cash.totalExitsCents, '2500');
+  assert.equal(cash.entries.filter((entry) => entry.cycleUnitValue === 10 && entry.type === 'saida').length, 2);
   assert.equal((await get('/api/admin/overview')).queueList[10][0].purchaseId, 'new-ten');
   await close();
   server = createServer({ usersFilePath, cashFilePath, supabaseEnabled: false });
@@ -260,8 +260,8 @@ test('reserva separada de R$ 10 começa zerada, protege o ciclo de R$ 5 e persis
   assert.equal(cash.tenSeparated, true);
   assert.equal(cash.tenAutomaticEnabled, true);
   assert.equal(cash.tenEntriesCents, '2000');
-  assert.equal(cash.tenExitsCents, '1000');
-  assert.equal(cash.totalExitsCents, '1500');
+  assert.equal(cash.tenExitsCents, '2000');
+  assert.equal(cash.totalExitsCents, '2500');
   assert.equal((await post('/api/admin/cash/automatic-ten', { enabled: false })).status, 200);
   assert.equal((await post('/api/admin/cash/reset-tests', { confirm: true })).status, 200);
   cash = await get('/api/admin/cash');
@@ -291,7 +291,9 @@ test('automático separado calcula as posições de R$ 10, R$ 20 e R$ 30', async
     state.positionPurchases = [{ id, unitValue: 10, quantity, status: 'pendente' }];
     users[email] = { name: id, email, passwordHash: users[userEmail].passwordHash, state };
   }
-  await fs.writeFile(usersFilePath, JSON.stringify({ users }));
+  await fs.writeFile(usersFilePath, JSON.stringify({
+    users, paymentPlans: { 10: { qrCodeSrc: 'https://example.com/qr10.png', copyPasteCode: 'pix-10' } }
+  }));
   const server = createServer({ usersFilePath, cashFilePath: path.join(directory, 'cash.json'), supabaseEnabled: false });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   context.after(async () => {
@@ -320,10 +322,10 @@ test('automático separado calcula as posições de R$ 10, R$ 20 e R$ 30', async
   assert.equal((await post('/api/admin/cash/automatic-ten', { enabled: true })).status, 200);
   let cash = await waitFor(async () => {
     const value = await get('/api/admin/cash');
-    return value.tenExitsCents === '5000' && value.automaticTenStatus.includes('Saldo insuficiente') && value;
+    return value.tenExitsCents === '6000' && value.automaticTenStatus.includes('Saldo insuficiente') && value;
   });
   assert.deepEqual(cash.entries.filter((entry) => entry.cycleUnitValue === 10 && entry.type === 'saida')
-    .map((entry) => entry.amount_cents).sort((a, b) => a - b), [1000, 2000, 2000]);
+    .map((entry) => entry.amount_cents).sort((a, b) => a - b), [1000, 1000, 1000, 1000, 1000, 1000]);
   assert.equal((await post('/api/admin/purchases/extra/status', { status: 'aprovado' })).status, 200);
   cash = await waitFor(async () => {
     const value = await get('/api/admin/cash');
@@ -332,7 +334,7 @@ test('automático separado calcula as posições de R$ 10, R$ 20 e R$ 30', async
   assert.equal(cash.tenEntriesCents, '9000');
   assert.equal(cash.totalEntriesCents, '9000');
   assert.equal(cash.totalExitsCents, '8000');
-  assert.ok(cash.entries.some((entry) => entry.cycleUnitValue === 10 && entry.type === 'saida' && entry.amount_cents === 3000));
+  assert.ok(cash.entries.some((entry) => entry.cycleUnitValue === 10 && entry.type === 'saida' && entry.amount_cents === 2000));
 });
 
 test('etapa 3 do automático de R$ 10 usa a própria reserva e registra o bloqueio', async (context) => {
@@ -391,7 +393,7 @@ test('automático separado de R$ 10 usa a transação específica do Supabase', 
   const users = makeUsers();
   const state = createInitialState();
   state.positionPurchases = [{
-    id: 'ten', unitValue: 10, quantity: 1, status: 'aprovado', approvedAt: 1, balanceCredited: false
+    id: 'ten', unitValue: 10, quantity: 3, status: 'aprovado', approvedAt: 1, balanceCredited: false
   }];
   users[userEmail].state = state;
   const rows = Object.entries(users).map(([email, user]) => ({
@@ -408,14 +410,14 @@ test('automático separado de R$ 10 usa a transação específica do Supabase', 
     if (resource === 'amigos_caixa_configuracao') return reply([{ automatico: false }]);
     if (resource === 'amigos_caixa' && options.method === 'GET') return reply([]);
     if (resource === 'amigos_caixa_resumo') return reply({
-      totalEntriesCents: '1000', totalExitsCents: String(exits), tenSeparated: true,
-      tenAutomaticEnabled: enabled, tenEntriesCents: '1000', tenExitsCents: String(exits)
+      totalEntriesCents: '3000', totalExitsCents: String(exits), tenSeparated: true,
+      tenAutomaticEnabled: enabled, tenEntriesCents: '3000', tenExitsCents: String(exits)
     });
     if (resource === 'amigos_configurar_caixa_dez') {
       enabled = JSON.parse(options.body).p_enabled;
       return reply({ tenSeparated: true, tenAutomaticEnabled: enabled });
     }
-    if (resource === 'amigos_caixa_separado_passo') {
+    if (resource === 'amigos_caixa_dez_passo_v2') {
       calls.push(JSON.parse(options.body));
       const updated = structuredClone(state);
       updated.balance = 10;
@@ -423,10 +425,11 @@ test('automático separado de R$ 10 usa a transação específica do Supabase', 
       updated.positionPurchases[0].cycleDepartures = [0];
       updated.cycleReentries = [{
         id: 'next', sourceType: 'purchase', sourceId: 'ten', sourcePositionIndex: 0,
-        unitValue: 10, quantity: 1, approvedAt: 2, cycleApproved: false
+        unitValue: 10, quantity: 3, approvedAt: 2, cycleApproved: false
       }];
       rows.find((row) => row.email === userEmail).user_data.state = updated;
       exits = 1000;
+      enabled = false;
       return reply({ status: 'processed', email: userEmail, state: updated });
     }
     throw new Error(`Chamada Supabase inesperada: ${resource} ${options.method}`);
@@ -444,12 +447,12 @@ test('automático separado de R$ 10 usa a transação específica do Supabase', 
   let cash;
   for (let attempt = 0; attempt < 120; attempt += 1) {
     cash = await (await fetch(`${url}/api/admin/cash`, { headers: { Cookie: cookie } })).json();
-    if (cash.tenExitsCents === '1000' && cash.automaticTenStatus.includes('Saldo insuficiente')) break;
+    if (cash.tenExitsCents === '1000' && !cash.tenAutomaticEnabled) break;
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   assert.equal(cash.tenExitsCents, '1000');
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].p_cycle, 10);
+  assert.equal(calls[0].p_manual, false);
   assert.equal(calls[0].p_id, 'ten');
   const toggle = await fetch(`${url}/api/admin/cash/automatic-ten`, {
     method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' },
@@ -457,6 +460,109 @@ test('automático separado de R$ 10 usa a transação específica do Supabase', 
   });
   assert.equal(toggle.status, 200);
   assert.equal((await toggle.json()).tenAutomaticEnabled, false);
+});
+
+test('ciclo de R$ 10 paga por vaga, bloqueia pelo valor inicial e retorna uma vaga após aprovação', async (context) => {
+  for (const quantity of [1, 2, 3]) {
+    await context.test(`${quantity} posição(ões)`, async (scenario) => {
+      const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-ten-v2-'));
+      const usersFilePath = path.join(directory, 'users.json');
+      const users = makeUsers();
+      const mainState = createInitialState();
+      mainState.positionPurchases = [{ id: 'main', unitValue: 10, quantity, status: 'pendente' }];
+      users[userEmail].state = mainState;
+      users[userEmail].pixKey = { type: 'email', value: userEmail };
+      for (const id of ['other', 'fund']) {
+        const email = `${id}@example.com`;
+        const state = createInitialState();
+        state.positionPurchases = [{ id, unitValue: 10, quantity: 3, status: 'pendente' }];
+        users[email] = { name: id, email, passwordHash: users[userEmail].passwordHash, state };
+      }
+      const plans = Object.fromEntries([10, 20, 30].map((amount) =>
+        [amount, { qrCodeSrc: `https://example.com/qr${amount}.png`, copyPasteCode: `pix-${amount}` }]));
+      await fs.writeFile(usersFilePath, JSON.stringify({ users, paymentPlans: plans }));
+      const server = createServer({ usersFilePath, cashFilePath: path.join(directory, 'cash.json'), supabaseEnabled: false });
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      scenario.after(async () => {
+        await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+        await fs.rm(directory, { recursive: true, force: true });
+      });
+      const url = `http://127.0.0.1:${server.address().port}`;
+      const adminCookie = await login(url, adminEmail);
+      const userCookie = await login(url, userEmail);
+      const get = async (cookie, route) => (await fetch(`${url}${route}`, { headers: { Cookie: cookie } })).json();
+      const post = (cookie, route, body) => fetch(`${url}${route}`, {
+        method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+      });
+      const adminPost = (route, body) => post(adminCookie, route, body);
+      const overview = () => get(adminCookie, '/api/admin/overview');
+      const approvePurchase = (id, status = 'aprovado') => adminPost(`/api/admin/purchases/${id}/status`, { status });
+      const approveRepurchase = (entry) => adminPost('/api/admin/cycle-repurchases/approve', {
+        email: entry.email, sourceType: entry.entryType, sourceId: entry.purchaseId,
+        positionIndex: entry.purchasePositionIndex, approvedAt: entry.approvedAt
+      });
+      assert.equal((await adminPost('/api/admin/cash/automatic-ten', { enabled: true })).status, 200);
+      assert.equal((await adminPost('/api/admin/cash/automatic-ten', { enabled: false })).status, 200);
+      assert.equal((await approvePurchase('main')).status, 200);
+      assert.equal((await get(userCookie, '/api/state')).balance, 0);
+      let data = await overview();
+      assert.equal(data.queueList[10].filter((entry) => entry.purchaseId === 'main').length, quantity);
+      if (quantity < 3) assert.equal((await approveRepurchase(data.queueList[10][0])).status, 409);
+      assert.equal((await approvePurchase('other')).status, 200);
+      data = await overview();
+      assert.equal((await approveRepurchase(data.queueList[10][1])).status, 409);
+      const firstSource = data.queueList[10][0];
+      let firstReentry;
+      for (let index = 0; index < quantity + 3; index += 1) {
+        data = await overview();
+        const head = data.queueList[10][0];
+        const response = await approveRepurchase(head);
+        assert.equal(response.status, 200);
+        const body = await response.json();
+        if (index === 0) firstReentry = body.entry;
+      }
+      assert.equal((await approveRepurchase(firstSource)).status, 200);
+      assert.equal((await get(userCookie, '/api/state')).balance, quantity * 10);
+      let cash = await get(adminCookie, '/api/admin/cash');
+      assert.equal(cash.tenEntriesCents, String((quantity + 3) * 1000));
+      assert.equal(cash.tenExitsCents, String((quantity + 3) * 1000));
+      const stage3 = { email: userEmail, entryId: firstReentry.id, approvedAt: firstReentry.approvedAt };
+      assert.equal((await adminPost('/api/admin/cycle-stage3/approve', stage3)).status, 409);
+      assert.equal((await approvePurchase('fund')).status, 200);
+      const approved = await adminPost('/api/admin/cycle-stage3/approve', stage3);
+      assert.equal(approved.status, 200);
+      assert.equal((await approved.json()).balance, quantity * 10 + 20);
+      assert.equal((await (await adminPost('/api/admin/cycle-stage3/approve', stage3)).json()).duplicate, true);
+      const lock = {
+        email: userEmail, active: true, sourceType: 'reentry', sourceId: firstReentry.id,
+        positionIndex: 0, approvedAt: firstReentry.approvedAt
+      };
+      assert.equal((await adminPost('/api/admin/cycle-block', lock)).status, 200);
+      let state = await get(userCookie, '/api/state');
+      assert.equal(state.depositLock.amount, quantity * 10);
+      assert.equal((await get(userCookie, `/api/payment-plans/${quantity * 10}`)).paymentPlan.copyPasteCode, `pix-${quantity * 10}`);
+      assert.equal((await post(userCookie, '/api/withdrawals', { amount: '30', requestId: 'locked' })).status, 423);
+      assert.equal((await post(userCookie, '/api/positions', {
+        amount: quantity, positionValue: 10, confirmationId: 'paid'
+      })).status, 201);
+      assert.equal((await approvePurchase('paid', 'rejeitado')).status, 200);
+      assert.equal((await get(userCookie, '/api/state')).depositLock.active, true);
+      const competing = await Promise.all([approvePurchase('paid'), approvePurchase('paid')]);
+      assert.deepEqual(competing.map((response) => response.status), [200, 200]);
+      state = await get(userCookie, '/api/state');
+      assert.equal(state.depositLock.active, false);
+      assert.equal(state.balance, quantity * 10 + 20);
+      data = await overview();
+      assert.equal(data.queueList[10].filter((entry) => entry.purchaseId === 'paid').length, 1);
+      assert.equal(data.queueList[10].at(-1).purchaseId, 'paid');
+      assert.equal(data.cycleQueueList[10].find((entry) => entry.purchaseId === firstReentry.id).deleted, true);
+      assert.ok(data.queueList[10].some((entry) => entry.email === 'other@example.com'));
+      cash = await get(adminCookie, '/api/admin/cash');
+      assert.equal(cash.tenEntriesCents, String((quantity * 2 + 6) * 1000));
+      assert.equal(cash.tenExitsCents, String((quantity + 5) * 1000));
+      assert.equal((await post(userCookie, '/api/withdrawals', { amount: '30', requestId: 'unlocked' })).status, 201);
+    });
+  }
 });
 
 test('Ciclos mantém a compra concluída e mostra a recompra com botões independentes', async () => {
@@ -1069,9 +1175,9 @@ test('aprova cada posição individualmente, sem crédito na compra nem duplica�
   assert.equal((await (await post(adminCookie, route, position(overview.queueList[5][2]))).json()).balance, 42.5);
   assert.equal((await (await post(adminCookie, route, position(overview.queueList[5][3]))).json()).balance, 57.5);
   assert.equal((await (await post(adminCookie, route, position(overview.queueList[5][4]))).json()).balance, 67.5);
-  assert.equal((await (await post(adminCookie, route, ten)).json()).balance, 87.5);
-  assert.equal((await (await post(adminCookie, route, position(overview.queueList[5][6]))).json()).balance, 92.5);
-  assert.equal((await (await post(adminCookie, route, position(overview.queueList[5][0]))).json()).balance, 92.5);
+  assert.equal((await post(adminCookie, route, ten)).status, 409);
+  assert.equal((await (await post(adminCookie, route, position(overview.queueList[5][6]))).json()).balance, 72.5);
+  assert.equal((await (await post(adminCookie, route, position(overview.queueList[5][0]))).json()).balance, 72.5);
   await close();
   server = createServer({ usersFilePath, supabaseEnabled: false });
   await start();
@@ -1079,11 +1185,11 @@ test('aprova cada posição individualmente, sem crédito na compra nem duplica�
   userCookie = await login(url(), userEmail);
   assert.equal((await (await post(adminCookie, route, five)).json()).duplicate, true);
   state = await (await fetch(`${url()}/api/state`, { headers: { Cookie: userCookie } })).json();
-  assert.equal(state.balance, 92.5);
+  assert.equal(state.balance, 72.5);
   const cash = await (await fetch(`${url()}/api/admin/cash`, { headers: { Cookie: adminCookie } })).json();
   assert.equal(cash.totalEntriesCents, '5000');
-  assert.equal(cash.totalExitsCents, '8000');
-  assert.equal(cash.entries.filter((item) => item.type === 'saida' && item.description.startsWith('Etapa 1')).length, 6);
+  assert.equal(cash.totalExitsCents, '6000');
+  assert.equal(cash.entries.filter((item) => item.type === 'saida' && item.description.startsWith('Etapa 1')).length, 5);
   const after = await (await fetch(`${url()}/api/admin/overview`, { headers: { Cookie: adminCookie } })).json();
   assert.deepEqual(after.queueList[5].map((entry) => [entry.purchaseId, entry.purchasePositionIndex, entry.position]), [
     ['legacy', 0, 1], ['two', 1, 2]
@@ -1180,7 +1286,7 @@ test('etapa 3 credita o dobro, remove só a vaga vinculada e mantém o históric
   const overview = () => fetch(`${url()}/api/admin/overview`, { headers: { Cookie: adminCookie } }).then((response) => response.json());
   const queues = () => fetch(`${url()}/api/queues`, { headers: { Cookie: userCookie } }).then((response) => response.json());
   const newEntries = [];
-  for (const [sourceId, approvedAt] of [['five', 1], ['two', 2], ['ten', 3]]) {
+  for (const [sourceId, approvedAt] of [['five', 1], ['two', 2]]) {
     const response = await post(adminCookie, '/api/admin/cycle-repurchases/approve', {
       email: userEmail, sourceType: 'purchase', sourceId, positionIndex: 0, approvedAt
     });
@@ -1215,13 +1321,12 @@ test('etapa 3 credita o dobro, remove só a vaga vinculada e mantém o históric
   assert.equal(history.stage3Approved, true);
   assert.equal(current.cycleQueueList[5].find((item) => item.purchaseId === 'five' && item.purchasePositionIndex === 0).repurchaseApproved, true);
   assert.equal((await (await post(adminCookie, route, approve(newEntries[1]))).json()).balance, 62.5);
-  assert.equal((await (await post(adminCookie, route, approve(newEntries[2]))).json()).balance, 82.5);
   const nextCycle = await (await post(adminCookie, '/api/admin/cycle-repurchases/approve', {
     email: userEmail, sourceType: 'reentry', sourceId: newEntries[0].id,
     positionIndex: 0, approvedAt: newEntries[0].approvedAt
   })).json();
   assert.equal(nextCycle.entry.quantity, 3);
-  assert.equal((await (await post(adminCookie, route, approve(nextCycle.entry))).json()).balance, 112.5);
+  assert.equal((await (await post(adminCookie, route, approve(nextCycle.entry))).json()).balance, 92.5);
   eventsController.abort();
   eventsController = null;
   await close();
@@ -1230,10 +1335,10 @@ test('etapa 3 credita o dobro, remove só a vaga vinculada e mantém o históric
   adminCookie = await login(url(), adminEmail);
   userCookie = await login(url(), userEmail);
   assert.equal((await (await post(adminCookie, route, approve(newEntries[0]))).json()).duplicate, true);
-  assert.equal((await (await fetch(`${url()}/api/state`, { headers: { Cookie: userCookie } })).json()).balance, 112.5);
+  assert.equal((await (await fetch(`${url()}/api/state`, { headers: { Cookie: userCookie } })).json()).balance, 92.5);
   const cash = await (await fetch(`${url()}/api/admin/cash`, { headers: { Cookie: adminCookie } })).json();
-  assert.equal(cash.totalExitsCents, '10000');
-  assert.equal(cash.entries.filter((item) => item.type === 'saida' && item.description.startsWith('Etapa 3')).length, 4);
+  assert.equal(cash.totalExitsCents, '8000');
+  assert.equal(cash.entries.filter((item) => item.type === 'saida' && item.description.startsWith('Etapa 3')).length, 3);
   current = await overview();
   assert.equal(current.cycleQueueList[5].find((item) => item.purchaseId === newEntries[0].id).stage3Approved, true);
   assert.equal(current.queueList[5].length, 5);
@@ -1357,11 +1462,9 @@ test('recompra adiciona uma vaga no fim da fila sem alterar saldo ou compra', as
 
   const tenSource = after.queueList[10][1];
   const tenRequest = { email: userEmail, sourceType: 'purchase', sourceId: tenSource.purchaseId, positionIndex: tenSource.purchasePositionIndex, approvedAt: tenSource.approvedAt };
-  assert.equal((await post(adminCookie, route, tenRequest)).status, 200);
+  assert.equal((await post(adminCookie, route, tenRequest)).status, 409);
   after = await overview();
-  assert.equal(after.queueList[10].length, 3);
-  assert.equal(after.queueList[10][2].entryType, 'reentry');
-  assert.equal(after.queueList[10][2].purchasedPositions, 2);
+  assert.equal(after.queueList[10].length, 2);
   assert.equal((await (await fetch(`${url()}/api/state`, { headers: { Cookie: userCookie } })).json()).balance, 12.5);
 
   const reentry = after.queueList[5][5];

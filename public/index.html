@@ -2773,10 +2773,11 @@
             item.append(`Fila ${position === null ? 'concluída' : position} (R$ ${amount}) — ${purchasedPositions} ${purchasedPositions === 1 ? 'posição' : 'posições'} • R$ ${amount * purchasedPositions} `);
             const approved = document.createElement('button');
             approved.type = 'button';
-            approved.className = cycleApproved ? 'cycle-approved' : 'adm-btn-aprovar';
-            approved.textContent = cycleApproved ? 'Aprovado' : 'Aprovar';
-            approved.disabled = cycleApproved || adminCyclesSaving;
-            if (!cycleApproved) {
+            const queueApproved = cycleApproved || amount === 10;
+            approved.className = queueApproved ? 'cycle-approved' : 'adm-btn-aprovar';
+            approved.textContent = queueApproved ? 'Aprovado' : 'Aprovar';
+            approved.disabled = queueApproved || adminCyclesSaving;
+            if (!queueApproved) {
               approved.addEventListener('click', () => {
                 if (entryType === 'reentry') {
                   approveCyclePurchase(purchaseId, { email: user.email, entryId: purchaseId, approvedAt }, 'reentry');
@@ -2797,7 +2798,8 @@
           button.type = 'button';
           button.className = repurchaseApproved ? 'cycle-approved' : 'adm-btn-aprovar';
           button.textContent = repurchaseApproved ? 'Aprovado' : 'Aprovar';
-          button.disabled = repurchaseApproved || adminCyclesSaving;
+          button.disabled = repurchaseApproved || adminCyclesSaving || (amount === 10 && entryType === 'reentry');
+          if (amount === 10 && entryType === 'reentry') button.title = 'Aprove esta vaga na Etapa 3.';
           button.setAttribute('aria-label', `${button.textContent} recompra da fila ${position === null ? 'concluída' : position} de R$ ${amount}`);
           if (!repurchaseApproved) {
             button.addEventListener('click', () => approveCyclePurchase(purchaseId, {
@@ -2820,7 +2822,7 @@
           }
           if (next) {
             const total = amount * purchasedPositions;
-            item.append(`Fila ${next.position === null ? 'concluída' : next.position} (R$ ${total}) — ${purchasedPositions} ${purchasedPositions === 1 ? 'posição' : 'posições'} • R$ ${total * 2} `);
+            item.append(`Fila ${next.position === null ? 'concluída' : next.position} (R$ ${total}) — ${purchasedPositions} ${purchasedPositions === 1 ? 'posição' : 'posições'} • R$ ${amount === 10 ? 20 : total * 2} `);
             const button = document.createElement('button');
             button.type = 'button';
             button.className = next.stage3Approved ? 'cycle-approved' : 'adm-btn-aprovar';

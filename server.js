@@ -344,6 +344,14 @@ function requireExistingCyclePosition(state, sourceType, sourceId, positionIndex
   }
 }
 
+function purchaseQueueSlots(purchase) {
+  if (purchase.singleCycleSlot !== undefined &&
+      (typeof purchase.singleCycleSlot !== 'boolean' || (purchase.singleCycleSlot && purchase.unitValue !== 10))) {
+    throw new Error('Quantidade de vagas do ciclo inválida.');
+  }
+  return purchase.singleCycleSlot ? 1 : purchase.quantity;
+}
+
 function buildQueues(users, cycleQueueList = null) {
   const approved = [];
   for (const [storedEmail, user] of Object.entries(users.users)) {
@@ -364,12 +372,12 @@ function buildQueues(users, cycleQueueList = null) {
       if (!Number.isInteger(purchase.quantity) || purchase.quantity < 1) continue;
       if (purchase.cycleApprovals !== undefined &&
           (!Array.isArray(purchase.cycleApprovals) || purchase.cycleApprovals.some((index) =>
-            !Number.isInteger(index) || index < 0 || index >= purchase.quantity))) {
+            !Number.isInteger(index) || index < 0 || index >= purchaseQueueSlots(purchase)))) {
         throw new Error('Aprovações de posições da compra inválidas.');
       }
       if (purchase.cycleDepartures !== undefined &&
           (!Array.isArray(purchase.cycleDepartures) || purchase.cycleDepartures.some((index) =>
-            !Number.isInteger(index) || index < 0 || index >= purchase.quantity ||
+            !Number.isInteger(index) || index < 0 || index >= purchaseQueueSlots(purchase) ||
             !(purchase.cycleApprovals || []).includes(index)))) {
         throw new Error('Saídas de posições da fila inválidas.');
       }
@@ -378,6 +386,7 @@ function buildQueues(users, cycleQueueList = null) {
         name,
         unitValue: purchase.unitValue,
         quantity: purchase.quantity,
+        queueSlots: purchaseQueueSlots(purchase),
         purchaseId: purchase.id,
         entryType: 'purchase',
         repurchased,
@@ -403,7 +412,7 @@ function buildQueues(users, cycleQueueList = null) {
   approved.sort((a, b) => a.approvedAt - b.approvedAt || a.order - b.order);
   const queues = { 5: [], 10: [] };
   for (const item of approved) {
-    const queueSlots = item.entryType === 'reentry' ? 1 : item.quantity;
+    const queueSlots = item.entryType === 'reentry' ? 1 : item.queueSlots;
     for (let index = 0; index < queueSlots; index += 1) {
       const list = queues[item.unitValue];
       const deleted = item.deletions.has(JSON.stringify([item.entryType, item.purchaseId, index, item.approvedAt]));
@@ -1268,12 +1277,14 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     }
   }
 
-  async function processCashStep(position, plan, cycle = null) {
-    return request(cycle === null ? 'rpc/amigos_caixa_automatico_passo' : 'rpc/amigos_caixa_separado_passo', 'POST', '', {
+  async function processCashStep(position, plan, cycle = null, manual = false) {
+    const rpc = cycle === 10 ? 'rpc/amigos_caixa_dez_passo_v2'
+      : cycle === null ? 'rpc/amigos_caixa_automatico_passo' : 'rpc/amigos_caixa_separado_passo';
+    return request(rpc, 'POST', '', {
       p_email: position.email, p_type: position.entryType, p_id: position.purchaseId,
       p_index: position.purchasePositionIndex, p_time: position.approvedAt,
       p_plan_table: paymentPlanStorageTable, p_plan: plan || null,
-      ...(cycle === null ? {} : { p_cycle: cycle })
+      ...(cycle === 10 ? { p_manual: manual } : cycle === null ? {} : { p_cycle: cycle })
     });
   }
 
@@ -1617,7 +1628,7 @@ function createServer(options = {}) {
     }
   }
 
-  async function processAutomaticStep(users, cycle = 5) {
+  async function processAutomaticStep(users, cycle = 5, manualPosition = null) {
     let enabled;
     let available;
     let ten;
@@ -1654,13 +1665,19 @@ function createServer(options = {}) {
         available -= reserve > 0n ? reserve : 0n;
       }
     }
-    if (!enabled) return { status: 'disabled' };
+    if (!enabled && !manualPosition) return { status: 'disabled' };
     const queues = buildQueues(users);
     const amounts = ten.tenSeparated ? [cycle] : [5, 10];
     const candidates = amounts.flatMap((amount) => queues[amount].map((entry) => ({ ...entry, unitValue: amount })));
     if (!candidates.length) return { status: 'empty' };
     candidates.sort((a, b) => a.approvedAt - b.approvedAt);
     const head = candidates[0];
+    if (cycle === 10 && candidates.length < 3) return { status: 'waiting' };
+    if (manualPosition && (head.email !== manualPosition.email ||
+        head.entryType !== manualPosition.entryType || head.purchaseId !== manualPosition.id ||
+        head.purchasePositionIndex !== manualPosition.index || head.approvedAt !== manualPosition.approvedAt)) {
+      return { status: 'attention', message: 'A posição deve ser a primeira da fila de R$ 10.' };
+    }
     if (candidates.some((entry) => entry.approvedAt === head.approvedAt &&
         (entry.email !== head.email || entry.entryType !== head.entryType || entry.purchaseId !== head.purchaseId))) {
       return { status: 'attention', message: 'Há posições com a mesma data de entrada; verifique a ordem da fila.' };
@@ -1680,7 +1697,7 @@ function createServer(options = {}) {
       }
       source = (state.positionPurchases || []).find((item) => item.id === head.purchaseId);
       if (!source || source.status !== 'aprovado') throw new Error('Compra da primeira posição inválida.');
-      required = head.unitValue * head.purchasedPositions * 100;
+      required = head.unitValue * (cycle === 10 ? 1 : head.purchasedPositions) * 100;
     } else {
       const entry = reentries.find((item) => item.id === head.purchaseId);
       if (!entry) throw new Error('Recompra da primeira posição não encontrada.');
@@ -1688,13 +1705,13 @@ function createServer(options = {}) {
         ? (state.positionPurchases || []).find((item) => item.id === entry.sourceId && item.status === 'aprovado')
         : reentries.find((item) => item.id === entry.sourceId);
       if (!source || source.unitValue !== entry.unitValue) throw new Error('Origem da recompra inválida.');
-      required = entry.unitValue * (source.quantity === undefined ? 1 : source.quantity) * 2 * 100;
+      required = entry.unitValue * (cycle === 10 ? 1 : (source.quantity === undefined ? 1 : source.quantity)) * 2 * 100;
     }
     if (!Number.isSafeInteger(required) || required < 1) throw new Error('Valor automático inválido.');
     if (available < BigInt(required)) return { status: 'insufficient' };
     const amount = head.unitValue * head.purchasedPositions;
     const plan = users.paymentPlans[amount];
-    if (head.entryType === 'reentry') {
+    if (head.entryType === 'reentry' && !manualPosition) {
       if (isAuthorizedAdministrator(owner, head.email)) {
         return { status: 'attention', message: 'O usuário da primeira posição não pode receber outro bloqueio.' };
       }
@@ -1705,12 +1722,12 @@ function createServer(options = {}) {
     if (supabaseStore) {
       let result;
       try {
-        result = await supabaseStore.processCashStep(head, plan, ten.tenSeparated ? cycle : null);
+        result = await supabaseStore.processCashStep(head, plan, ten.tenSeparated ? cycle : null, Boolean(manualPosition));
       } catch (error) {
         markUncertainSupabaseMutation(error);
         throw error;
       }
-      if (!result || !['processed', 'disabled', 'empty', 'insufficient', 'attention'].includes(result.status)) {
+      if (!result || !['processed', 'disabled', 'empty', 'insufficient', 'attention', 'waiting'].includes(result.status)) {
         uncertainSupabaseMutation = true;
         throw new Error('Resposta inválida do processamento automático.');
       }
@@ -1759,11 +1776,13 @@ function createServer(options = {}) {
       if (newReentry) state.cycleReentries = [...reentries, newReentry];
     } else {
       state.cycleReentries = reentries.map((item) => item.id === head.purchaseId ? { ...item, stage3Approved: true } : item);
-      state.manualCycleBlock = {
-        active: true, id: randomUUID(), sourceType: 'reentry', sourceId: head.purchaseId,
-        positionIndex: 0, approvedAt: head.approvedAt, unitValue: head.unitValue,
-        quantity: head.purchasedPositions, amount
-      };
+      if (!manualPosition) {
+        state.manualCycleBlock = {
+          active: true, id: randomUUID(), sourceType: 'reentry', sourceId: head.purchaseId,
+          positionIndex: 0, approvedAt: head.approvedAt, unitValue: head.unitValue,
+          quantity: head.purchasedPositions, amount
+        };
+      }
     }
     state.balance = newBalance / 100;
     users.cashPurchaseEntries = [...(previousCashEntries || []), cashEntry];
@@ -1776,6 +1795,21 @@ function createServer(options = {}) {
       throw error;
     }
     return { status: 'processed', email: head.email };
+  }
+
+  async function processManualTenStep(users, position) {
+    const result = await processAutomaticStep(users, 10, position);
+    if (result.status !== 'processed') {
+      const message = result.message || (result.status === 'waiting'
+        ? 'Aguarde duas posições posteriores na fila de R$ 10.'
+        : result.status === 'insufficient'
+          ? 'Saldo insuficiente na reserva do ciclo de R$ 10.'
+          : result.status === 'unseparated'
+            ? 'Ative a separação do caixa de R$ 10 primeiro.'
+            : 'A posição não está disponível para aprovação.');
+      throw new HttpError(409, message, 'CYCLE_TEN_STEP_UNAVAILABLE');
+    }
+    return users.users[position.email].state;
   }
 
   function requestAutomaticProcessing(users) {
@@ -1798,6 +1832,7 @@ function createServer(options = {}) {
         } while (result.status === 'processed');
         automaticTenStatus = result.status === 'attention' ? result.message
           : result.status === 'insufficient' ? 'Saldo insuficiente para a primeira posição de R$ 10.'
+            : result.status === 'waiting' ? 'Aguardando duas posições posteriores na fila de R$ 10.'
             : result.status === 'empty' ? 'Não há posições de R$ 10 pendentes.'
               : result.status === 'unseparated' ? 'Caixa de R$ 10 ainda não separado.' : 'Modo automático de R$ 10 desativado.';
       } while (automaticRequested);
@@ -2887,6 +2922,8 @@ function createServer(options = {}) {
           const previousBalanceCredited = found.balanceCredited;
           const previousNeedsNextCycle = owner.state.needsNextCycle;
           const previousManualBlock = owner.state.manualCycleBlock;
+          const previousCycleDeletions = owner.state.cycleDeletions;
+          const previousSingleCycleSlot = found.singleCycleSlot;
           const previousFirstActivation = found.referralFirstActivation;
           const previousEverApproved = found.everApproved;
           let bonusOwner;
@@ -2961,6 +2998,17 @@ function createServer(options = {}) {
               if (lock.active && lock.kind === 'manual' &&
                   found.unitValue === lock.unitValue && found.quantity === lock.quantity) {
                 owner.state.manualCycleBlock = { ...previousManualBlock, active: false };
+                if (found.unitValue === 10) {
+                  const deletion = {
+                    sourceType: previousManualBlock.sourceType, sourceId: previousManualBlock.sourceId,
+                    positionIndex: previousManualBlock.positionIndex, approvedAt: previousManualBlock.approvedAt
+                  };
+                  const deletions = getCycleDeletions(owner.state);
+                  if (!isCycleDeleted(owner.state, deletion.sourceType, deletion.sourceId, deletion.positionIndex, deletion.approvedAt)) {
+                    owner.state.cycleDeletions = [...deletions, deletion];
+                  }
+                  found.singleCycleSlot = true;
+                }
               }
               const now = new Date().toISOString();
               cashEntry = {
@@ -2997,7 +3045,8 @@ function createServer(options = {}) {
                 }
                 if (!saved || typeof saved.clearNextCycle !== 'boolean' ||
                     !isDeepStrictEqual(saved.block || null, owner.state.manualCycleBlock || null) ||
-                    saved.clearNextCycle !== (previousNeedsNextCycle === true && owner.state.needsNextCycle === false)) {
+                    saved.clearNextCycle !== (previousNeedsNextCycle === true && owner.state.needsNextCycle === false) ||
+                    (found.singleCycleSlot === true && !isDeepStrictEqual(saved.cycleDeletions, owner.state.cycleDeletions))) {
                   uncertainSupabaseMutation = true;
                   throw new Error('Resposta inválida da aprovação e desbloqueio.');
                 }
@@ -3044,6 +3093,10 @@ function createServer(options = {}) {
               owner.state.needsNextCycle = previousNeedsNextCycle;
               if (previousManualBlock === undefined) delete owner.state.manualCycleBlock;
               else owner.state.manualCycleBlock = previousManualBlock;
+              if (previousCycleDeletions === undefined) delete owner.state.cycleDeletions;
+              else owner.state.cycleDeletions = previousCycleDeletions;
+              if (previousSingleCycleSlot === undefined) delete found.singleCycleSlot;
+              else found.singleCycleSlot = previousSingleCycleSlot;
               found.status = previousStatus;
               if (previousApprovedAt === undefined) delete found.approvedAt;
               else found.approvedAt = previousApprovedAt;
@@ -3107,8 +3160,11 @@ function createServer(options = {}) {
             throw new HttpError(409, 'A posição da fila foi alterada. Atualize o painel.', 'CYCLE_POSITION_CHANGED');
           }
           if (![5, 10].includes(purchase.unitValue) || !Number.isSafeInteger(purchase.quantity) ||
-              body.positionIndex >= purchase.quantity) {
+              body.positionIndex >= purchaseQueueSlots(purchase)) {
             throw new HttpError(400, 'Posição ou valor da compra inválido.', 'INVALID_CYCLE_POSITION');
+          }
+          if (purchase.unitValue === 10) {
+            throw new HttpError(409, 'Aprove a recompra na Etapa 2 para creditar esta posição.', 'CYCLE_TEN_USE_REPURCHASE');
           }
           requireExistingCyclePosition(state, 'purchase', body.purchaseId, body.positionIndex, body.approvedAt);
           const approvals = purchase.cycleApprovals === undefined ? [] : purchase.cycleApprovals;
@@ -3219,7 +3275,7 @@ function createServer(options = {}) {
             : reentries.find((item) => item.id === body.sourceId);
           const quantity = body.sourceType === 'purchase' ? source && source.quantity
             : source && (source.quantity === undefined ? 1 : source.quantity);
-          const queueSlots = body.sourceType === 'purchase' ? quantity : 1;
+          const queueSlots = body.sourceType === 'purchase' && source ? purchaseQueueSlots(source) : 1;
           if (!source || (body.sourceType === 'purchase' && source.status !== 'aprovado') ||
               (Number(source.approvedAt) || 0) !== body.approvedAt ||
               ![5, 10].includes(source.unitValue) || !Number.isSafeInteger(quantity) || quantity < 1 ||
@@ -3230,6 +3286,19 @@ function createServer(options = {}) {
           const existing = reentries.find((item) => item.sourceType === body.sourceType &&
             item.sourceId === body.sourceId && item.sourcePositionIndex === body.positionIndex);
           if (existing) return { entry: existing, duplicate: true };
+          if (source.unitValue === 10) {
+            if (body.sourceType !== 'purchase') {
+              throw new HttpError(409, 'Aprove esta vaga na Etapa 3.', 'CYCLE_TEN_USE_STAGE3');
+            }
+            const updated = await processManualTenStep(users, {
+              email: ownerEmail, entryType: 'purchase', id: body.sourceId,
+              index: body.positionIndex, approvedAt: body.approvedAt
+            });
+            const entry = getCycleReentries(updated).find((item) => item.sourceType === body.sourceType &&
+              item.sourceId === body.sourceId && item.sourcePositionIndex === body.positionIndex);
+            if (!entry) throw new Error('Recompra automática não encontrada após aprovação.');
+            return { entry, duplicate: false };
+          }
           const cycleQueueList = { 5: [], 10: [] };
           buildQueues(users, cycleQueueList);
           const latest = [5, 10].reduce((maximum, amount) =>
@@ -3276,6 +3345,7 @@ function createServer(options = {}) {
           }
           return { entry, duplicate: false };
         });
+        if (result.entry && result.entry.unitValue === 10 && !result.duplicate) notifyAutomaticChange(ownerEmail);
         requestAutomaticProcessing(users);
         sendJson(response, 200, result);
         return;
@@ -3302,6 +3372,9 @@ function createServer(options = {}) {
           const entry = reentries.find((item) => item.id === body.entryId);
           if (!entry || entry.approvedAt !== body.approvedAt) {
             throw new HttpError(409, 'A posição da fila foi alterada. Atualize o painel.', 'CYCLE_POSITION_CHANGED');
+          }
+          if (entry.unitValue === 10) {
+            throw new HttpError(409, 'Aprove esta vaga na Etapa 3.', 'CYCLE_TEN_USE_STAGE3');
           }
           requireExistingCyclePosition(state, 'reentry', entry.id, 0, entry.approvedAt);
           if (entry.cycleApproved) return { balance: state.balance, duplicate: true };
@@ -3390,6 +3463,12 @@ function createServer(options = {}) {
           }
           requireExistingCyclePosition(state, 'reentry', entry.id, 0, entry.approvedAt);
           if (entry.stage3Approved) return { balance: state.balance, duplicate: true };
+          if (entry.unitValue === 10) {
+            const updated = await processManualTenStep(users, {
+              email: ownerEmail, entryType: 'reentry', id: entry.id, index: 0, approvedAt: entry.approvedAt
+            });
+            return { balance: updated.balance, duplicate: false, cycleUnitValue: 10 };
+          }
           const source = entry.sourceType === 'purchase'
             ? (Array.isArray(state.positionPurchases) && state.positionPurchases.find((item) => item.id === entry.sourceId))
             : reentries.find((item) => item.id === entry.sourceId);
@@ -3458,6 +3537,7 @@ function createServer(options = {}) {
           }
           return { balance: state.balance, duplicate: false };
         });
+        if (result.cycleUnitValue === 10 && !result.duplicate) notifyAutomaticChange(ownerEmail);
         for (const client of queueEventClients) {
           if (!readSession(client.request, authenticatedSessions)) {
             client.response.end();
@@ -3535,6 +3615,14 @@ function createServer(options = {}) {
                 item.purchaseId === body.sourceId && item.purchasePositionIndex === body.positionIndex &&
                 item.approvedAt === body.approvedAt && !item.deleted);
             if (!source) throw new HttpError(409, 'A posição da fila foi alterada. Atualize o painel.', 'CYCLE_POSITION_CHANGED');
+            if (source.unitValue === 10) {
+              const linked = getCycleReentries(owner.state).find((entry) => entry.sourceType === source.entryType &&
+                entry.sourceId === source.purchaseId && entry.sourcePositionIndex === source.purchasePositionIndex);
+              if ((source.entryType === 'reentry' && !source.stage3Approved) ||
+                  (source.entryType === 'purchase' && (!linked || !linked.stage3Approved))) {
+                throw new HttpError(409, 'Aprove a Etapa 3 antes de bloquear esta posição.', 'CYCLE_STAGE3_PENDING');
+              }
+            }
             const amount = source.unitValue * source.purchasedPositions;
             if (!Number.isSafeInteger(amount) || amount < 1 || amount > 9999999) {
               throw new HttpError(400, 'Valor da posição indisponível para pagamento.', 'INVALID_PAYMENT_PLAN');
