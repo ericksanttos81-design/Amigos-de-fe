@@ -3554,14 +3554,14 @@
       }
     }
 
-    async function confirmPositionPurchase() {
+   async function confirmPositionPurchase() {
       if (positionConfirmationInProgress || positionConfirmButton.disabled) return;
       const quantity = currentPositionQuantity;
       const positionValue = selectedPositionValue;
       if (
         !Number.isInteger(quantity) ||
         quantity < 1 ||
-        (!manualCycleLockActive && quantity > (positionValue === 5 ? 3 : 1)) ||
+        (!manualCycleLockActive && quantity > 3) ||
         (manualCycleLockActive && (!manualPixReady || quantity !== depositRequirement.quantity ||
           positionValue !== depositRequirement.unitValue)) ||
         ![5, 10].includes(positionValue) ||
