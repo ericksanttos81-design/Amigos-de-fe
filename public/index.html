@@ -914,6 +914,12 @@
         </div>
         <section id="admin-cycles" class="admin-cycles" aria-labelledby="admin-cycles-title" hidden>
           <h3 id="admin-cycles-title" class="admin-subtitle">Ciclos</h3>
+          <p class="admin-section-description">Escolha o ciclo que deseja visualizar.</p>
+          <div class="admin-tabs" role="group" aria-label="Escolha do ciclo">
+            <button type="button" class="admin-tab" data-cycle-choice="5" aria-pressed="false">Ciclo de R$ 5</button>
+            <button type="button" class="admin-tab" data-cycle-choice="10" aria-pressed="false">Ciclo de R$ 10</button>
+          </div>
+          <div id="admin-cycles-content" hidden>
           <p class="admin-section-description">A fila e as recompras são exibidas conforme os registros existentes. Cada vaga de recompra inicia uma nova posição na fila.</p>
           <p id="admin-cycles-message" class="admin-message" role="status" aria-live="polite"></p>
           <div class="admin-table-wrap">
@@ -923,6 +929,7 @@
             </table>
           </div>
           <p id="admin-cycles-empty" class="admin-empty" hidden>Nenhum usuário cadastrado.</p>
+          </div>
         </section>
         <section id="admin-purchase-cash" aria-labelledby="admin-purchase-cash-title" hidden>
           <h3 id="admin-purchase-cash-title" class="admin-subtitle">Caixa</h3>
@@ -932,8 +939,10 @@
             <article class="admin-plan-card"><h3>Total de Saídas (-)</h3><strong id="admin-cash-exits">Carregando...</strong></article>
           </div>
           <button id="admin-cash-automatic" class="admin-tab" type="button" aria-pressed="false" disabled>Modo Automático: DESATIVADO</button>
+          <button id="admin-cash-automatic-ten" class="admin-tab" type="button" aria-pressed="false" disabled>Separar automático de R$ 10</button>
           <button id="admin-cash-reset-tests" class="admin-cash-reset" type="button" disabled>Zerar testes (Caixa e Saldos)</button>
           <p id="admin-cash-automatic-status" role="status" aria-live="polite"></p>
+          <p id="admin-cash-automatic-ten-status" role="status" aria-live="polite"></p>
           <p>Saídas antigas não registradas no Caixa não estão incluídas. O histórico mostra até 100 movimentações recentes.</p>
           <p id="admin-cash-message" class="admin-message" role="status" aria-live="polite"></p>
           <div id="admin-cash-history-wrap" class="admin-table-wrap" hidden>
@@ -1091,6 +1100,7 @@
             <p class="admin-message" data-cash-message role="status" aria-live="polite"></p>
           </div>
         </div>
+        <p id="cash-general-totals" role="status" aria-live="polite"></p>
         <section class="admin-section cash-history" aria-labelledby="cash-history-title">
           <h2 id="cash-history-title">Últimos lançamentos</h2>
           <p class="admin-section-description">Os 100 lançamentos mais recentes.</p>
@@ -1150,7 +1160,7 @@
       <p class="buy-dialog-description">Escolha uma opção de posição.</p>
       <div class="buy-options">
         <button class="buy-option" type="button" data-position-value="5">Posições de R$ 5</button>
-        <button class="buy-option" type="button" data-position-value="10">Posição de R$ 10</button>
+        <button class="buy-option" type="button" data-position-value="10">Posições de R$ 10</button>
       </div>
       <button id="position-payment-logout" class="buy-dialog-close" type="button" hidden>Sair da conta</button>
       <section id="position-quantity-screen" class="position-quantity-screen" aria-labelledby="position-quantity-title" hidden>
@@ -1724,15 +1734,18 @@
     const purchaseCash = document.querySelector('#admin-purchase-cash');
     const purchaseCashTab = document.querySelector('#admin-purchase-cash-tab');
     const cashAutomatic = document.querySelector('#admin-cash-automatic');
+    const cashAutomaticTen = document.querySelector('#admin-cash-automatic-ten');
     const cashResetTests = document.querySelector('#admin-cash-reset-tests');
     const purchaseCashMessage = document.querySelector('#admin-cash-message');
     let purchaseCashLoading = false;
     let purchaseCashSaving = false;
+    let tenCashSeparated = false;
 
     async function loadPurchaseCash() {
       if (purchaseCashLoading || purchaseCashSaving) return;
       purchaseCashLoading = true;
       cashAutomatic.disabled = true;
+      cashAutomaticTen.disabled = true;
       cashResetTests.disabled = true;
       purchaseCashMessage.dataset.status = '';
       purchaseCashMessage.textContent = 'Carregando movimentações...';
@@ -1750,11 +1763,30 @@
         cashAutomatic.setAttribute('aria-pressed', String(cash.automaticEnabled));
         cashAutomatic.textContent = `Modo Automático: ${cash.automaticEnabled ? 'ATIVADO' : 'DESATIVADO'}`;
         document.querySelector('#admin-cash-automatic-status').textContent = cash.automaticStatus || '';
+        if (typeof cash.tenSupported !== 'boolean' || typeof cash.tenSeparated !== 'boolean' ||
+            typeof cash.tenAutomaticEnabled !== 'boolean' ||
+            !/^\d+$/.test(cash.tenEntriesCents) || !/^\d+$/.test(cash.tenExitsCents)) {
+          throw new Error('Dados do caixa de R$ 10 inválidos.');
+        }
+        tenCashSeparated = cash.tenSeparated;
+        cashAutomaticTen.setAttribute('aria-pressed', String(cash.tenAutomaticEnabled));
+        cashAutomaticTen.textContent = tenCashSeparated
+          ? `Automático de R$ 10: ${cash.tenAutomaticEnabled ? 'ATIVADO' : 'DESATIVADO'}`
+          : 'Separar e ativar automático de R$ 10';
+        const tenReserve = BigInt(cash.tenEntriesCents) - BigInt(cash.tenExitsCents);
+        const generalBalance = BigInt(cash.totalEntriesCents) - BigInt(cash.totalExitsCents);
+        const tenAvailable = tenReserve < generalBalance ? tenReserve : generalBalance;
+        document.querySelector('#admin-cash-automatic-ten-status').textContent = !cash.tenSupported
+          ? 'Execute a migração do caixa de R$ 10 no Supabase antes de ativar. Até a separação, o automático atual pode processar as duas filas.'
+          : !tenCashSeparated
+            ? 'Caixa de R$ 10 ainda não separado. O automático atual pode processar as duas filas.'
+            : `${cash.automaticTenStatus} Entradas: ${formatCashCents(cash.tenEntriesCents)}; saídas: ${formatCashCents(cash.tenExitsCents)}; reserva: ${formatCashCents(tenReserve)}; disponível: ${formatCashCents(tenAvailable > 0n ? tenAvailable : 0n)}.`;
         renderCashRows(document.querySelector('#admin-cash-history-body'), cash.entries);
         document.querySelector('#admin-cash-history-wrap').hidden = cash.entries.length === 0;
         document.querySelector('#admin-cash-empty').hidden = cash.entries.length !== 0;
         purchaseCashMessage.textContent = '';
         cashAutomatic.disabled = false;
+        cashAutomaticTen.disabled = !cash.tenSupported;
         cashResetTests.disabled = false;
         return true;
       } catch (error) {
@@ -1788,6 +1820,29 @@
         await loadPurchaseCash();
       } catch (error) {
         purchaseCashMessage.textContent = `Não foi possível salvar o modo automático: ${error.message}`;
+        cashAutomatic.disabled = false;
+        cashResetTests.disabled = false;
+      } finally {
+        purchaseCashSaving = false;
+      }
+    });
+    cashAutomaticTen.addEventListener('click', async () => {
+      if (purchaseCashSaving || purchaseCashLoading) return;
+      if (!tenCashSeparated && !confirm('Separar o caixa de R$ 10? A reserva começa em zero e receberá apenas compras aprovadas após esta ativação. A separação não poderá ser desfeita por este botão.')) return;
+      purchaseCashSaving = true;
+      cashAutomaticTen.disabled = true;
+      cashAutomatic.disabled = true;
+      cashResetTests.disabled = true;
+      try {
+        await request('/api/admin/cash/automatic-ten', {
+          method: 'POST',
+          body: JSON.stringify({ enabled: cashAutomaticTen.getAttribute('aria-pressed') !== 'true' })
+        });
+        purchaseCashSaving = false;
+        await loadPurchaseCash();
+      } catch (error) {
+        purchaseCashMessage.textContent = `Não foi possível salvar o automático de R$ 10: ${error.message}`;
+        cashAutomaticTen.disabled = false;
         cashAutomatic.disabled = false;
         cashResetTests.disabled = false;
       } finally {
@@ -1832,21 +1887,26 @@
     async function loadCashHistory() {
       cashHistoryMessage.textContent = 'Carregando lançamentos...';
       cashEntryTotal.value = 'Carregando...';
+      const generalTotals = document.querySelector('#cash-general-totals');
+      generalTotals.textContent = 'Carregando totais do Caixa...';
       cashHistoryWrap.hidden = true;
       cashHistoryEmpty.hidden = true;
       try {
-        const { entries, totalEntriesCents } = await request('/api/admin/cash');
-        if (typeof totalEntriesCents !== 'string' || !/^\d+$/.test(totalEntriesCents)) {
-          throw new Error('Total de entradas do caixa inválido.');
+        const { entries, totalEntriesCents, totalExitsCents } = await request('/api/admin/cash');
+        if (typeof totalEntriesCents !== 'string' || !/^\d+$/.test(totalEntriesCents) ||
+            typeof totalExitsCents !== 'string' || !/^\d+$/.test(totalExitsCents)) {
+          throw new Error('Totais do caixa inválidos.');
         }
         const cents = BigInt(totalEntriesCents);
         cashEntryTotal.value = `${(cents / 100n).toLocaleString('pt-BR')},${String(cents % 100n).padStart(2, '0')}`;
+        generalTotals.textContent = `Saldo: ${formatCashCents(cents - BigInt(totalExitsCents))} · Entradas: ${formatCashCents(cents)} · Saídas: ${formatCashCents(totalExitsCents)}`;
         renderCashRows(cashHistoryBody, entries);
         cashHistoryWrap.hidden = entries.length === 0;
         cashHistoryEmpty.hidden = entries.length !== 0;
         cashHistoryMessage.textContent = '';
       } catch (error) {
         cashEntryTotal.value = 'Indisponível';
+        generalTotals.textContent = 'Totais do Caixa indisponíveis.';
         cashHistoryMessage.textContent = error.message;
       }
     }
@@ -2603,6 +2663,21 @@
     let adminCyclesLoading = false;
     let adminCyclesSaving = false;
     let adminCyclesVersion = 0;
+    let adminSelectedCycle = null;
+
+    function selectedCycleOverview(overview) {
+      if (![5, 10].includes(adminSelectedCycle)) throw new Error('Selecione um ciclo.');
+      const other = adminSelectedCycle === 5 ? 10 : 5;
+      const cycleQueueList = { ...overview.cycleQueueList, [other]: [] };
+      const queueList = { ...overview.queueList, [other]: [] };
+      const emailKey = (email) => String(email || '').trim().toLowerCase();
+      const selectedEmails = new Set((cycleQueueList[adminSelectedCycle] || []).map((entry) => emailKey(entry.email)));
+      const otherEmails = new Set((overview.cycleQueueList[other] || []).map((entry) => emailKey(entry.email)));
+      return {
+        ...overview, cycleQueueList, queueList,
+        users: overview.users.filter((user) => selectedEmails.has(emailKey(user.email)) || !otherEmails.has(emailKey(user.email)))
+      };
+    }
 
     function renderAdminCycles(overview) {
       if (!Array.isArray(overview.users) || !overview.queueList || !overview.cycleQueueList ||
@@ -2842,13 +2917,13 @@
     }
 
     async function loadAdminCycles() {
-      if (adminCyclesLoading || adminCyclesSaving || adminCycles.hidden || adminPanel.hidden) return;
+      if (adminCyclesLoading || adminCyclesSaving || adminCycles.hidden || adminPanel.hidden || adminSelectedCycle === null) return;
       adminCyclesLoading = true;
       const version = ++adminCyclesVersion;
       try {
         const overview = await request('/api/admin/overview');
         if (version !== adminCyclesVersion || adminCycles.hidden || adminPanel.hidden) return;
-        renderAdminCycles(overview);
+        renderAdminCycles(selectedCycleOverview(overview));
         adminCyclesMessage.textContent = '';
       } catch (error) {
         if (version === adminCyclesVersion && !adminCycles.hidden && !adminPanel.hidden) {
@@ -2878,7 +2953,7 @@
         if (!adminCyclesLoading) {
           try {
             const overview = await request('/api/admin/overview');
-            renderAdminCycles(overview);
+            renderAdminCycles(selectedCycleOverview(overview));
           } catch (refreshError) {
             console.error('Falha ao atualizar a tabela de ciclos:', refreshError);
             adminCyclesMessage.textContent += ` Não foi possível atualizar a tabela: ${refreshError.message}`;
@@ -2905,7 +2980,7 @@
         if (!adminCyclesLoading) {
           try {
             const overview = await request('/api/admin/overview');
-            renderAdminCycles(overview);
+            renderAdminCycles(selectedCycleOverview(overview));
           } catch (refreshError) {
             console.error('Falha ao atualizar a tabela de ciclos:', refreshError);
             adminCyclesMessage.textContent += ` Não foi possível atualizar a tabela: ${refreshError.message}`;
@@ -2950,7 +3025,20 @@
       adminCycles.hidden = !adminCycles.hidden;
       adminCyclesTab.setAttribute('aria-expanded', String(!adminCycles.hidden));
       adminCyclesVersion += 1;
-      if (!adminCycles.hidden) loadAdminCycles();
+      adminSelectedCycle = null;
+      document.querySelector('#admin-cycles-content').hidden = true;
+      document.querySelectorAll('[data-cycle-choice]').forEach((button) => button.setAttribute('aria-pressed', 'false'));
+    });
+    document.querySelectorAll('[data-cycle-choice]').forEach((button) => {
+      button.addEventListener('click', () => {
+        adminSelectedCycle = Number(button.dataset.cycleChoice);
+        adminCyclesVersion += 1;
+        document.querySelectorAll('[data-cycle-choice]').forEach((option) => {
+          option.setAttribute('aria-pressed', String(option === button));
+        });
+        document.querySelector('#admin-cycles-content').hidden = false;
+        loadAdminCycles();
+      });
     });
     setInterval(() => {
       if (!document.hidden && document.querySelector('[data-admin-section="purchases"]:not([hidden])')) {
@@ -4145,13 +4233,7 @@
     buyDialog.querySelectorAll('[data-position-value]').forEach((button) => {
       button.addEventListener('click', () => {
         const positionValue = Number(button.dataset.positionValue);
-        const remainingPositions = Math.max(0, dailyPositionLimit - dailyPositionCount);
-        if (positionValue === 5 || remainingPositions === 0) {
-          showPositionQuantity(positionValue);
-          return;
-        }
-        selectedPositionValue = positionValue;
-        openPixPaymentScreen(1);
+        showPositionQuantity(positionValue);
       });
     });
     positionQuantityChoices.forEach((button) => {
@@ -4175,7 +4257,7 @@
     positionPaymentBackButton.addEventListener('click', () => {
       if (manualCycleLockActive) return;
       const positionValue = selectedPositionValue;
-      if (positionValue === 5) {
+      if (positionValue === 5 || positionValue === 10) {
         returnToPositionQuantity();
       } else {
         returnToPositionOptions();

@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
 const { randomBytes, scryptSync } = require('node:crypto');
-const { createServer, createInitialState } = require('../server');
+const { createServer, createInitialState, startPosition } = require('../server');
 
 const adminEmail = 'ericksanttos81@gmail.com';
 const userEmail = 'ciclos@example.com';
@@ -35,6 +35,429 @@ async function login(url, email) {
   assert.equal(response.status, 200);
   return response.headers.get('set-cookie').split(';', 1)[0];
 }
+
+test('seletores de compra e ciclos mantêm as filas de R$ 5 e R$ 10 separadas', async () => {
+  const html = await fs.readFile(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+  const clickStart = html.indexOf("    buyDialog.querySelectorAll('[data-position-value]').forEach");
+  const clickEnd = html.indexOf('    positionQuantityChoices.forEach', clickStart);
+  assert.ok(clickStart !== -1 && clickEnd !== -1);
+  const choices = [5, 10].map((value) => ({
+    dataset: { positionValue: String(value) },
+    addEventListener(event, callback) { this.click = callback; }
+  }));
+  const opened = [];
+  vm.runInNewContext(html.slice(clickStart, clickEnd), {
+    buyDialog: { querySelectorAll: () => choices },
+    showPositionQuantity: (value) => opened.push(value)
+  });
+  choices.forEach((choice) => choice.click());
+  assert.deepEqual(opened, [5, 10]);
+
+  const filterStart = html.indexOf('    function selectedCycleOverview(overview) {');
+  const filterEnd = html.indexOf('    function renderAdminCycles(overview) {', filterStart);
+  assert.ok(filterStart !== -1 && filterEnd !== -1);
+  const makeFilter = vm.runInNewContext(`(adminSelectedCycle) => { ${html.slice(filterStart, filterEnd)}; return selectedCycleOverview; }`);
+  const overview = {
+    users: [{ email: 'five@example.com' }, { email: 'ten@example.com' }, { email: 'both@example.com' }],
+    queueList: { 5: [{ email: 'five@example.com' }], 10: [{ email: 'ten@example.com' }] },
+    cycleQueueList: {
+      5: [{ email: 'FIVE@example.com' }, { email: 'both@example.com' }],
+      10: [{ email: 'ten@example.com' }, { email: 'both@example.com' }]
+    }
+  };
+  const five = makeFilter(5)(overview);
+  const ten = makeFilter(10)(overview);
+  assert.deepEqual(Array.from(five.users, (user) => user.email), ['five@example.com', 'both@example.com']);
+  assert.deepEqual(Array.from(ten.users, (user) => user.email), ['ten@example.com', 'both@example.com']);
+  assert.equal(five.cycleQueueList[10].length, 0);
+  assert.equal(ten.cycleQueueList[5].length, 0);
+  assert.equal(overview.cycleQueueList[5].length, 2);
+  assert.equal(overview.cycleQueueList[10].length, 2);
+});
+
+test('compras de R$ 10 aceitam uma a três posições e Pix de R$ 30 persiste', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-ten-purchases-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  const cashFilePath = path.join(directory, 'cash.json');
+  const users = makeUsers();
+  for (const quantity of [1, 2, 3]) {
+    const email = `ten-${quantity}@example.com`;
+    const state = createInitialState();
+    startPosition(state, new Date(), quantity, 10, `ten-${quantity}`);
+    users[email] = { name: email, email, passwordHash: users[userEmail].passwordHash, state };
+  }
+  await fs.writeFile(usersFilePath, JSON.stringify({ users }));
+  let server = createServer({ usersFilePath, cashFilePath, supabaseEnabled: false });
+  const start = () => new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const close = () => new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  await start();
+  context.after(async () => {
+    if (server.listening) await close();
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const url = () => `http://127.0.0.1:${server.address().port}`;
+  let adminCookie = await login(url(), adminEmail);
+  const userCookie = await login(url(), 'ten-1@example.com');
+  const get = (route, cookie) => fetch(`${url()}${route}`, { headers: { Cookie: cookie } });
+  const post = (route, body) => fetch(`${url()}${route}`, {
+    method: 'POST', headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  let overview = await (await get('/api/admin/overview', adminCookie)).json();
+  assert.ok(overview.extraPaymentPlans.some((plan) => plan.unitValue === 30));
+  assert.deepEqual((await (await get('/api/payment-plans/30', userCookie)).json()).paymentPlan,
+    { amount: 30, qrCodeSrc: '', copyPasteCode: '' });
+  const plans = Object.fromEntries([5, 10, 15, 20, 25, 30].map((amount) =>
+    [amount, { qrCodeSrc: `https://example.com/${amount}.png`, copyPasteCode: `pix-${amount}` }]));
+  assert.equal((await post('/api/admin/payment-plans', { paymentPlans: plans })).status, 200);
+  const oldPlans = { ...plans };
+  delete oldPlans[30];
+  assert.equal((await post('/api/admin/payment-plans', { paymentPlans: oldPlans })).status, 200);
+  for (const quantity of [1, 2, 3]) {
+    assert.equal((await post(`/api/admin/purchases/ten-${quantity}/status`, { status: 'aprovado' })).status, 200);
+  }
+  const queues = await (await get('/api/queues', userCookie)).json();
+  assert.deepEqual(queues[10].map((entry) => entry.purchasedPositions), [1, 2, 2, 3, 3, 3]);
+  assert.equal(queues[5].length, 1);
+  const cash = await (await get('/api/admin/cash', adminCookie)).json();
+  assert.deepEqual(cash.entries.filter((entry) => entry.type === 'entrada').map((entry) => entry.amount_cents).sort((a, b) => a - b),
+    [1000, 2000, 3000]);
+  overview = await (await get('/api/admin/overview', adminCookie)).json();
+  assert.equal(overview.queueList[10].length, 6);
+  await close();
+  server = createServer({ usersFilePath, cashFilePath, supabaseEnabled: false });
+  await start();
+  adminCookie = await login(url(), adminEmail);
+  const newUserCookie = await login(url(), 'ten-1@example.com');
+  assert.deepEqual((await (await get('/api/payment-plans/30', newUserCookie)).json()).paymentPlan,
+    { amount: 30, ...plans[30] });
+  assert.equal((await (await get('/api/admin/overview', adminCookie)).json()).queueList[10].length, 6);
+});
+
+test('controle do automático de R$ 10 funciona independentemente do botão de R$ 5', async () => {
+  const html = await fs.readFile(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+  const start = html.indexOf("    cashAutomatic.addEventListener('click'");
+  const end = html.indexOf("    cashResetTests.addEventListener('click'", start);
+  assert.ok(start !== -1 && end !== -1);
+  const button = () => ({
+    listeners: {}, disabled: false, pressed: 'false',
+    addEventListener(event, callback) { this.listeners[event] = callback; },
+    getAttribute() { return this.pressed; }
+  });
+  const five = button();
+  const ten = button();
+  const calls = [];
+  let confirmed = false;
+  const context = {
+    cashAutomatic: five, cashAutomaticTen: ten, cashResetTests: button(),
+    purchaseCashSaving: false, purchaseCashLoading: false, tenCashSeparated: false,
+    purchaseCashMessage: {}, confirm: () => confirmed,
+    request: async (...args) => { calls.push(args); }, loadPurchaseCash: async () => true
+  };
+  vm.runInNewContext(html.slice(start, end), context);
+  assert.equal(typeof ten.listeners.click, 'function');
+  await ten.listeners.click();
+  assert.equal(calls.length, 0);
+  confirmed = true;
+  await ten.listeners.click();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], '/api/admin/cash/automatic-ten');
+  assert.deepEqual(JSON.parse(calls[0][1].body), { enabled: true });
+});
+
+test('Caixa Geral apresenta saldo, entradas, saídas e histórico do automático', async () => {
+  const html = await fs.readFile(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+  const start = html.indexOf('    async function loadCashHistory() {');
+  const end = html.indexOf('    async function saveCashEntry(', start);
+  assert.ok(start !== -1 && end !== -1);
+  const totals = {};
+  const history = [];
+  const entries = [{ type: 'saida', amount_cents: 1000, description: 'Ciclo de R$ 10' }];
+  const context = {
+    cashHistoryMessage: {}, cashEntryTotal: {}, cashHistoryWrap: {}, cashHistoryEmpty: {}, cashHistoryBody: {},
+    document: { querySelector: () => totals },
+    request: async () => ({ entries, totalEntriesCents: '3000', totalExitsCents: '1000' }),
+    renderCashRows: (body, rows) => history.push(...rows),
+    formatCashCents: (value) => `${value} centavos`
+  };
+  const load = vm.runInNewContext(`(${html.slice(start, end).trim()})`, context);
+  await load();
+  assert.match(totals.textContent, /Saldo: 2000 centavos/);
+  assert.match(totals.textContent, /Entradas: 3000 centavos/);
+  assert.match(totals.textContent, /Saídas: 1000 centavos/);
+  assert.equal(history[0].description, 'Ciclo de R$ 10');
+});
+
+test('reserva separada de R$ 10 começa zerada, protege o ciclo de R$ 5 e persiste', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-ten-cash-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  const cashFilePath = path.join(directory, 'cash.json');
+  const users = makeUsers();
+  users[userEmail].state = createInitialState();
+  users[userEmail].state.positionPurchases = [
+    { id: 'five-active', unitValue: 5, quantity: 1, status: 'aprovado', approvedAt: 1, balanceCredited: false }
+  ];
+  const tenEmail = 'ten-cash@example.com';
+  const tenState = createInitialState();
+  tenState.positionPurchases = [
+    { id: 'old-ten', unitValue: 10, quantity: 1, status: 'aprovado', approvedAt: 2, balanceCredited: false },
+    { id: 'new-ten', unitValue: 10, quantity: 2, status: 'pendente' }
+  ];
+  users[tenEmail] = { name: 'Dez', email: tenEmail, passwordHash: users[userEmail].passwordHash, state: tenState };
+  await fs.writeFile(usersFilePath, JSON.stringify({
+    users, cashPurchaseEntries: [{ id: 'historical-ten', type: 'entrada', amount_cents: 1000,
+      cycleUnitValue: 10, description: 'Compra antiga', occurred_at: '2026-01-01T00:00:00.000Z', created_at: '2026-01-01T00:00:00.000Z' }]
+  }));
+  let server = createServer({ usersFilePath, cashFilePath, supabaseEnabled: false });
+  const start = () => new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const close = () => new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  await start();
+  context.after(async () => {
+    if (server.listening) await close();
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const url = () => `http://127.0.0.1:${server.address().port}`;
+  let cookie = await login(url(), adminEmail);
+  const get = (route) => fetch(`${url()}${route}`, { headers: { Cookie: cookie } }).then((response) => response.json());
+  const post = (route, body) => fetch(`${url()}${route}`, {
+    method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+  });
+  const waitFor = async (check) => {
+    for (let attempt = 0; attempt < 120; attempt += 1) {
+      const value = await check();
+      if (value) return value;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.fail('A automação não atingiu o estado esperado.');
+  };
+  assert.equal((await post('/api/admin/cash/automatic-ten', { enabled: true })).status, 200);
+  assert.equal((await post('/api/admin/cash/automatic-ten', { enabled: false })).status, 200);
+  assert.equal((await post('/api/admin/cash/automatic', { enabled: true })).status, 200);
+  await waitFor(async () => (await get('/api/admin/cash')).totalExitsCents === '500');
+  assert.equal((await post('/api/admin/purchases/new-ten/status', { status: 'aprovado' })).status, 200);
+  assert.equal((await post('/api/admin/purchases/new-ten/status', { status: 'aprovado' })).status, 200);
+  let cash = await waitFor(async () => {
+    const value = await get('/api/admin/cash');
+    return value.tenEntriesCents === '2000' && value.automaticStatus.includes('Saldo insuficiente') && value;
+  });
+  assert.equal(cash.tenExitsCents, '0');
+  assert.equal(cash.totalEntriesCents, '3000');
+  assert.equal(cash.totalExitsCents, '500');
+  assert.equal(cash.entries.filter((entry) => entry.cycleUnitValue === 10 && entry.type === 'entrada').length, 2);
+  assert.equal((await post('/api/admin/cash/automatic-ten', { enabled: true })).status, 200);
+  cash = await waitFor(async () => {
+    const value = await get('/api/admin/cash');
+    return value.tenExitsCents === '1000' && value.automaticTenStatus.includes('Saldo insuficiente') && value;
+  });
+  assert.equal(cash.totalExitsCents, '1500');
+  assert.equal(cash.entries.filter((entry) => entry.cycleUnitValue === 10 && entry.type === 'saida').length, 1);
+  assert.equal((await get('/api/admin/overview')).queueList[10][0].purchaseId, 'new-ten');
+  await close();
+  server = createServer({ usersFilePath, cashFilePath, supabaseEnabled: false });
+  await start();
+  cookie = await login(url(), adminEmail);
+  cash = await get('/api/admin/cash');
+  assert.equal(cash.tenSeparated, true);
+  assert.equal(cash.tenAutomaticEnabled, true);
+  assert.equal(cash.tenEntriesCents, '2000');
+  assert.equal(cash.tenExitsCents, '1000');
+  assert.equal(cash.totalExitsCents, '1500');
+  assert.equal((await post('/api/admin/cash/automatic-ten', { enabled: false })).status, 200);
+  assert.equal((await post('/api/admin/cash/reset-tests', { confirm: true })).status, 200);
+  cash = await get('/api/admin/cash');
+  assert.equal(cash.tenSeparated, true);
+  assert.equal(cash.tenEntriesCents, '0');
+  assert.equal(cash.tenExitsCents, '0');
+  const tenCookie = await login(url(), tenEmail);
+  const purchase = await fetch(`${url()}/api/positions`, {
+    method: 'POST', headers: { Cookie: tenCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ amount: 1, positionValue: 10, confirmationId: 'after-reset' })
+  });
+  assert.equal(purchase.status, 201);
+  assert.equal((await post('/api/admin/purchases/after-reset/status', { status: 'aprovado' })).status, 200);
+  cash = await get('/api/admin/cash');
+  assert.equal(cash.tenEntriesCents, '1000');
+  assert.equal(cash.tenExitsCents, '0');
+});
+
+test('automático separado calcula as posições de R$ 10, R$ 20 e R$ 30', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-ten-values-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  const users = makeUsers();
+  users[userEmail].state = createInitialState();
+  for (const [id, quantity] of [['one', 1], ['two', 2], ['three', 3], ['extra', 3]]) {
+    const email = `${id}@example.com`;
+    const state = createInitialState();
+    state.positionPurchases = [{ id, unitValue: 10, quantity, status: 'pendente' }];
+    users[email] = { name: id, email, passwordHash: users[userEmail].passwordHash, state };
+  }
+  await fs.writeFile(usersFilePath, JSON.stringify({ users }));
+  const server = createServer({ usersFilePath, cashFilePath: path.join(directory, 'cash.json'), supabaseEnabled: false });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const cookie = await login(url, adminEmail);
+  const get = (route) => fetch(`${url}${route}`, { headers: { Cookie: cookie } }).then((response) => response.json());
+  const post = (route, body) => fetch(`${url}${route}`, {
+    method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+  });
+  const waitFor = async (check) => {
+    for (let attempt = 0; attempt < 120; attempt += 1) {
+      const value = await check();
+      if (value) return value;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.fail('A automação não atingiu o estado esperado.');
+  };
+  assert.equal((await post('/api/admin/cash/automatic-ten', { enabled: true })).status, 200);
+  assert.equal((await post('/api/admin/cash/automatic-ten', { enabled: false })).status, 200);
+  for (const id of ['one', 'two', 'three']) {
+    assert.equal((await post(`/api/admin/purchases/${id}/status`, { status: 'aprovado' })).status, 200);
+  }
+  assert.equal((await post('/api/admin/cash/automatic-ten', { enabled: true })).status, 200);
+  let cash = await waitFor(async () => {
+    const value = await get('/api/admin/cash');
+    return value.tenExitsCents === '5000' && value.automaticTenStatus.includes('Saldo insuficiente') && value;
+  });
+  assert.deepEqual(cash.entries.filter((entry) => entry.cycleUnitValue === 10 && entry.type === 'saida')
+    .map((entry) => entry.amount_cents).sort((a, b) => a - b), [1000, 2000, 2000]);
+  assert.equal((await post('/api/admin/purchases/extra/status', { status: 'aprovado' })).status, 200);
+  cash = await waitFor(async () => {
+    const value = await get('/api/admin/cash');
+    return value.tenExitsCents === '8000' && value.automaticTenStatus.includes('Saldo insuficiente') && value;
+  });
+  assert.equal(cash.tenEntriesCents, '9000');
+  assert.equal(cash.totalEntriesCents, '9000');
+  assert.equal(cash.totalExitsCents, '8000');
+  assert.ok(cash.entries.some((entry) => entry.cycleUnitValue === 10 && entry.type === 'saida' && entry.amount_cents === 3000));
+});
+
+test('etapa 3 do automático de R$ 10 usa a própria reserva e registra o bloqueio', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-ten-stage3-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  const users = makeUsers();
+  const state = createInitialState();
+  state.positionPurchases = [{
+    id: 'source', unitValue: 10, quantity: 1, status: 'aprovado', approvedAt: 1,
+    balanceCredited: false, cycleApprovals: [0], cycleDepartures: [0]
+  }];
+  state.cycleReentries = [{
+    id: 'reentry-ten', sourceType: 'purchase', sourceId: 'source', sourcePositionIndex: 0,
+    unitValue: 10, quantity: 1, approvedAt: 2, cycleApproved: false
+  }];
+  users[userEmail].state = state;
+  const fundState = createInitialState();
+  fundState.positionPurchases = [{ id: 'fund', unitValue: 10, quantity: 2, status: 'pendente' }];
+  users['fund@example.com'] = { name: 'Entrada', email: 'fund@example.com', passwordHash: users[userEmail].passwordHash, state: fundState };
+  await fs.writeFile(usersFilePath, JSON.stringify({
+    users, paymentPlans: { 10: { qrCodeSrc: 'https://example.com/qr10.png', copyPasteCode: 'pix-10' } }
+  }));
+  const server = createServer({ usersFilePath, cashFilePath: path.join(directory, 'cash.json'), supabaseEnabled: false });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const cookie = await login(url, adminEmail);
+  const get = (route) => fetch(`${url}${route}`, { headers: { Cookie: cookie } }).then((response) => response.json());
+  const post = (route, body) => fetch(`${url}${route}`, {
+    method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+  });
+  assert.equal((await post('/api/admin/cash/automatic-ten', { enabled: true })).status, 200);
+  assert.equal((await post('/api/admin/purchases/fund/status', { status: 'aprovado' })).status, 200);
+  let cash;
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    cash = await get('/api/admin/cash');
+    if (cash.tenExitsCents === '2000') break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(cash.tenEntriesCents, '2000');
+  assert.equal(cash.tenExitsCents, '2000');
+  assert.equal(cash.totalExitsCents, '2000');
+  assert.equal(cash.entries.filter((entry) => entry.cycleUnitValue === 10 && entry.type === 'saida').length, 1);
+  const overview = await get('/api/admin/overview');
+  assert.equal(overview.users.find((user) => user.email === userEmail).manualCycleBlock.active, true);
+  const saved = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
+  assert.equal(saved.users[userEmail].state.balance, 20);
+});
+
+test('automático separado de R$ 10 usa a transação específica do Supabase', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-ten-supabase-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  const users = makeUsers();
+  const state = createInitialState();
+  state.positionPurchases = [{
+    id: 'ten', unitValue: 10, quantity: 1, status: 'aprovado', approvedAt: 1, balanceCredited: false
+  }];
+  users[userEmail].state = state;
+  const rows = Object.entries(users).map(([email, user]) => ({
+    email, name: user.name, cpf: null, pix_key: null, user_data: user
+  }));
+  let enabled = true;
+  let exits = 0;
+  const calls = [];
+  const reply = (value) => new Response(JSON.stringify(value), { status: 200 });
+  const fetchImpl = async (input, options) => {
+    const resource = new URL(input).pathname.split('/').pop();
+    if (resource === 'amigos_usuarios' && options.method === 'GET') return reply(rows);
+    if (['amigos_pix_config', 'amigos_configuracoes'].includes(resource) && options.method === 'GET') return reply([]);
+    if (resource === 'amigos_caixa_configuracao') return reply([{ automatico: false }]);
+    if (resource === 'amigos_caixa' && options.method === 'GET') return reply([]);
+    if (resource === 'amigos_caixa_resumo') return reply({
+      totalEntriesCents: '1000', totalExitsCents: String(exits), tenSeparated: true,
+      tenAutomaticEnabled: enabled, tenEntriesCents: '1000', tenExitsCents: String(exits)
+    });
+    if (resource === 'amigos_configurar_caixa_dez') {
+      enabled = JSON.parse(options.body).p_enabled;
+      return reply({ tenSeparated: true, tenAutomaticEnabled: enabled });
+    }
+    if (resource === 'amigos_caixa_separado_passo') {
+      calls.push(JSON.parse(options.body));
+      const updated = structuredClone(state);
+      updated.balance = 10;
+      updated.positionPurchases[0].cycleApprovals = [0];
+      updated.positionPurchases[0].cycleDepartures = [0];
+      updated.cycleReentries = [{
+        id: 'next', sourceType: 'purchase', sourceId: 'ten', sourcePositionIndex: 0,
+        unitValue: 10, quantity: 1, approvedAt: 2, cycleApproved: false
+      }];
+      rows.find((row) => row.email === userEmail).user_data.state = updated;
+      exits = 1000;
+      return reply({ status: 'processed', email: userEmail, state: updated });
+    }
+    throw new Error(`Chamada Supabase inesperada: ${resource} ${options.method}`);
+  };
+  const server = createServer({
+    usersFilePath, supabaseUrl: 'https://test.supabase.co', supabaseSecretKey: 'test-secret-key', fetchImpl
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const cookie = await login(url, adminEmail);
+  let cash;
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    cash = await (await fetch(`${url}/api/admin/cash`, { headers: { Cookie: cookie } })).json();
+    if (cash.tenExitsCents === '1000' && cash.automaticTenStatus.includes('Saldo insuficiente')) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(cash.tenExitsCents, '1000');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].p_cycle, 10);
+  assert.equal(calls[0].p_id, 'ten');
+  const toggle = await fetch(`${url}/api/admin/cash/automatic-ten`, {
+    method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled: false })
+  });
+  assert.equal(toggle.status, 200);
+  assert.equal((await toggle.json()).tenAutomaticEnabled, false);
+});
 
 test('Ciclos mantém a compra concluída e mostra a recompra com botões independentes', async () => {
   const html = await fs.readFile(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');

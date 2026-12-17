@@ -151,7 +151,7 @@ function hasConfiguredPaymentPlans(paymentPlans) {
 }
 
 function getExtraPaymentPlans(users, cycleQueueList) {
-  const amounts = new Set(Object.keys(users.paymentPlans).map(Number));
+  const amounts = new Set([30, ...Object.keys(users.paymentPlans).map(Number)]);
   for (const unitValue of [5, 10]) {
     for (const entry of cycleQueueList[unitValue]) {
       const amount = unitValue * entry.purchasedPositions;
@@ -819,6 +819,37 @@ function createCycleCashEntry(owner, email, stage, amountCents) {
   };
 }
 
+function getLocalTenCash(users, entries = users.cashPurchaseEntries || []) {
+  const config = users.cashTen;
+  if (config === undefined) {
+    return { tenSupported: true, tenSeparated: false, tenAutomaticEnabled: false,
+      tenEntriesCents: '0', tenExitsCents: '0' };
+  }
+  if (!config || typeof config !== 'object' || Array.isArray(config) ||
+      typeof config.enabled !== 'boolean' || !Array.isArray(entries) ||
+      !Number.isSafeInteger(config.startIndex) || config.startIndex < 0 || config.startIndex > entries.length) {
+    throw new Error('Configuração do caixa de R$ 10 inválida.');
+  }
+  const totals = entries.slice(config.startIndex).reduce((result, entry) => {
+    if (entry.cycleUnitValue !== 10) return result;
+    if (!Number.isSafeInteger(entry.amount_cents) || entry.amount_cents < 1 ||
+        !['entrada', 'saida'].includes(entry.type)) throw new Error('Lançamento do ciclo de R$ 10 inválido.');
+    result[entry.type] += BigInt(entry.amount_cents);
+    return result;
+  }, { entrada: 0n, saida: 0n });
+  return { tenSupported: true, tenSeparated: true, tenAutomaticEnabled: config.enabled,
+    tenEntriesCents: totals.entrada.toString(), tenExitsCents: totals.saida.toString() };
+}
+
+function tagLocalTenCash(users, entry, unitValue) {
+  if (users.cashTen !== undefined && unitValue === 10) {
+    getLocalTenCash(users);
+    entry.cycleUnitValue = 10;
+    entry.description = `${entry.description.slice(0, 280)} — Ciclo de R$ 10`;
+  }
+  return entry;
+}
+
 function validateWithdrawal(body) {
   const amount = body && typeof body.amount === 'string' ? body.amount.trim() : '';
   const match = /^(\d{1,3})(?:[.,](\d{1,2}))?$/.exec(amount);
@@ -1166,7 +1197,18 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
         !Array.isArray(settings) || settings.length !== 1 || typeof settings[0].automatico !== 'boolean') {
       throw new Error('Totais ou configuração do caixa inválidos.');
     }
-    return { entries: rows, ...totals, automaticEnabled: settings[0].automatico };
+    const tenSupported = Object.hasOwn(totals, 'tenSeparated');
+    if (tenSupported && (typeof totals.tenSeparated !== 'boolean' ||
+        typeof totals.tenAutomaticEnabled !== 'boolean' ||
+        typeof totals.tenEntriesCents !== 'string' || !/^\d+$/.test(totals.tenEntriesCents) ||
+        typeof totals.tenExitsCents !== 'string' || !/^\d+$/.test(totals.tenExitsCents))) {
+      throw new Error('Configuração ou totais do caixa de R$ 10 inválidos.');
+    }
+    return { entries: rows, ...totals, automaticEnabled: settings[0].automatico,
+      tenSupported, tenSeparated: tenSupported && totals.tenSeparated,
+      tenAutomaticEnabled: tenSupported && totals.tenAutomaticEnabled,
+      tenEntriesCents: tenSupported ? totals.tenEntriesCents : '0',
+      tenExitsCents: tenSupported ? totals.tenExitsCents : '0' };
   }
 
   async function saveCash(entry) {
@@ -1219,11 +1261,19 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
-  async function processCashStep(position, plan) {
-    return request('rpc/amigos_caixa_automatico_passo', 'POST', '', {
+  async function setTenCashAutomatic(enabled) {
+    const result = await request('rpc/amigos_configurar_caixa_dez', 'POST', '', { p_enabled: enabled });
+    if (!result || result.tenSeparated !== true || result.tenAutomaticEnabled !== enabled) {
+      throw new Error('Configuração do caixa de R$ 10 não foi salva.');
+    }
+  }
+
+  async function processCashStep(position, plan, cycle = null) {
+    return request(cycle === null ? 'rpc/amigos_caixa_automatico_passo' : 'rpc/amigos_caixa_separado_passo', 'POST', '', {
       p_email: position.email, p_type: position.entryType, p_id: position.purchaseId,
       p_index: position.purchasePositionIndex, p_time: position.approvedAt,
-      p_plan_table: paymentPlanStorageTable, p_plan: plan || null
+      p_plan_table: paymentPlanStorageTable, p_plan: plan || null,
+      ...(cycle === null ? {} : { p_cycle: cycle })
     });
   }
 
@@ -1321,7 +1371,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
-  return { load, save, createUser, loadPaymentPlans, savePaymentPlans, loadAppDownloadUrl, saveAppDownloadUrl, saveRecommitmentConfig, saveRecommitmentRequest, decideRecommitment, loadCash, saveCash, setCashAutomatic, resetTestData, approvePurchase, getReferralBonus, setReferralBonus, approveReferredPurchase, processCashStep, approveCyclePosition, approveCycleRepurchase, approveCycleReentry, approveCycleStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteUser };
+  return { load, save, createUser, loadPaymentPlans, savePaymentPlans, loadAppDownloadUrl, saveAppDownloadUrl, saveRecommitmentConfig, saveRecommitmentRequest, decideRecommitment, loadCash, saveCash, setCashAutomatic, setTenCashAutomatic, resetTestData, approvePurchase, getReferralBonus, setReferralBonus, approveReferredPurchase, processCashStep, approveCyclePosition, approveCycleRepurchase, approveCycleReentry, approveCycleStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteUser };
 }
 
 function createRecoveryEmailSender(env = process.env) {
@@ -1551,6 +1601,7 @@ function createServer(options = {}) {
     });
 
   let automaticStatus = 'Modo automático desativado.';
+  let automaticTenStatus = 'Caixa de R$ 10 ainda não separado.';
   let automaticTask = null;
   let automaticRequested = false;
 
@@ -1566,21 +1617,23 @@ function createServer(options = {}) {
     }
   }
 
-  async function processAutomaticStep(users) {
+  async function processAutomaticStep(users, cycle = 5) {
     let enabled;
     let available;
+    let ten;
     if (supabaseStore) {
       const cash = await supabaseStore.loadCash();
       enabled = cash.automaticEnabled;
       available = BigInt(cash.totalEntriesCents) - BigInt(cash.totalExitsCents);
+      ten = cash;
     } else {
       if (users.cashAutomaticEnabled !== undefined && typeof users.cashAutomaticEnabled !== 'boolean') {
         throw new Error('Configuração do modo automático inválida.');
       }
       enabled = users.cashAutomaticEnabled === true;
-      if (!enabled) return { status: 'disabled' };
       const automaticEntries = users.cashPurchaseEntries || [];
       if (!Array.isArray(automaticEntries)) throw new Error('Lançamentos automáticos inválidos.');
+      ten = getLocalTenCash(users, automaticEntries);
       if (users.cashHistoryInUsers !== undefined && typeof users.cashHistoryInUsers !== 'boolean') {
         throw new Error('Configuração do histórico do caixa inválida.');
       }
@@ -1591,9 +1644,20 @@ function createServer(options = {}) {
         return sum + BigInt(entry.amount_cents) * (entry.type === 'entrada' ? 1n : -1n);
       }, 0n);
     }
+    if (cycle === 10 && !ten.tenSeparated) return { status: 'unseparated' };
+    if (ten.tenSeparated) {
+      const reserve = BigInt(ten.tenEntriesCents) - BigInt(ten.tenExitsCents);
+      if (cycle === 10) {
+        enabled = ten.tenAutomaticEnabled;
+        if (reserve < available) available = reserve;
+      } else {
+        available -= reserve > 0n ? reserve : 0n;
+      }
+    }
     if (!enabled) return { status: 'disabled' };
     const queues = buildQueues(users);
-    const candidates = [5, 10].flatMap((amount) => queues[amount].map((entry) => ({ ...entry, unitValue: amount })));
+    const amounts = ten.tenSeparated ? [cycle] : [5, 10];
+    const candidates = amounts.flatMap((amount) => queues[amount].map((entry) => ({ ...entry, unitValue: amount })));
     if (!candidates.length) return { status: 'empty' };
     candidates.sort((a, b) => a.approvedAt - b.approvedAt);
     const head = candidates[0];
@@ -1641,7 +1705,7 @@ function createServer(options = {}) {
     if (supabaseStore) {
       let result;
       try {
-        result = await supabaseStore.processCashStep(head, plan);
+        result = await supabaseStore.processCashStep(head, plan, ten.tenSeparated ? cycle : null);
       } catch (error) {
         markUncertainSupabaseMutation(error);
         throw error;
@@ -1672,8 +1736,8 @@ function createServer(options = {}) {
     }
     const newBalance = balanceInCents(state.balance) + required;
     if (!Number.isSafeInteger(newBalance)) throw new Error('Saldo do usuário inválido.');
-    const cashEntry = createCycleCashEntry(owner, head.email,
-      head.entryType === 'purchase' ? 'Automático — Etapa 1' : 'Automático — Etapa 3', required);
+    const cashEntry = tagLocalTenCash(users, createCycleCashEntry(owner, head.email,
+      head.entryType === 'purchase' ? 'Automático — Etapa 1' : 'Automático — Etapa 3', required), head.unitValue);
     let newReentry;
     if (head.entryType === 'purchase' && !head.repurchaseApproved) {
       const allCycles = { 5: [], 10: [] };
@@ -1728,11 +1792,20 @@ function createServer(options = {}) {
         automaticStatus = result.status === 'attention' ? result.message
           : result.status === 'insufficient' ? 'Saldo insuficiente para a primeira posição.'
             : result.status === 'empty' ? 'Não há posições pendentes.' : 'Modo automático desativado.';
+        do {
+          result = await withStoreWrite(() => processAutomaticStep(users, 10));
+          if (result.status === 'processed') notifyAutomaticChange(result.email);
+        } while (result.status === 'processed');
+        automaticTenStatus = result.status === 'attention' ? result.message
+          : result.status === 'insufficient' ? 'Saldo insuficiente para a primeira posição de R$ 10.'
+            : result.status === 'empty' ? 'Não há posições de R$ 10 pendentes.'
+              : result.status === 'unseparated' ? 'Caixa de R$ 10 ainda não separado.' : 'Modo automático de R$ 10 desativado.';
       } while (automaticRequested);
     })().catch((error) => {
       automaticStatus = uncertainSupabaseMutation
         ? 'Resultado financeiro incerto. Reinicie o servidor para sincronizar o Supabase.'
         : 'Processamento interrompido. Verifique o armazenamento e a fila.';
+      automaticTenStatus = automaticStatus;
       console.error('Falha no processamento automático do caixa:', error);
     }).finally(() => {
       automaticTask = null;
@@ -2494,10 +2567,10 @@ function createServer(options = {}) {
             }
             const entries = allEntries.sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, 100);
             return { entries, totalEntriesCents: totals.entries.toString(), totalExitsCents: totals.exits.toString(),
-              automaticEnabled: users.cashAutomaticEnabled === true };
+              automaticEnabled: users.cashAutomaticEnabled === true, ...getLocalTenCash(users, automaticEntries) };
           });
           if (entry) requestAutomaticProcessing(users);
-          sendJson(response, entry ? 201 : 200, entry ? { entry } : { ...cash, automaticStatus });
+          sendJson(response, entry ? 201 : 200, entry ? { entry } : { ...cash, automaticStatus, automaticTenStatus });
         } catch (error) {
           console.error('Falha ao acessar o armazenamento do caixa:', error);
           throw new HttpError(503, 'Não foi possível acessar o caixa. Verifique o armazenamento e tente novamente.', 'CASH_STORAGE_FAILED');
@@ -2553,10 +2626,13 @@ function createServer(options = {}) {
               const nextUsers = Object.fromEntries(Object.entries(users.users).map(([userEmail, user]) =>
                 [userEmail, { ...user, state: nextStates[userEmail] }]
               ));
-              await saveUsers({ ...users, users: nextUsers, cashPurchaseEntries: [], cashHistoryInUsers: true }, usersFilePath);
+              const nextTenCash = users.cashTen === undefined ? undefined : { ...users.cashTen, startIndex: 0 };
+              await saveUsers({ ...users, users: nextUsers, cashPurchaseEntries: [], cashHistoryInUsers: true,
+                ...(nextTenCash ? { cashTen: nextTenCash } : {}) }, usersFilePath);
               for (const [userEmail, state] of Object.entries(nextStates)) users.users[userEmail].state = state;
               users.cashPurchaseEntries = [];
               users.cashHistoryInUsers = true;
+              if (nextTenCash) users.cashTen = nextTenCash;
               resetCommitted = true;
             }
             const temporaryPath = `${cashFilePath}.tmp`;
@@ -2625,6 +2701,55 @@ function createServer(options = {}) {
         return;
       }
 
+      if (request.method === 'POST' && url.pathname === '/api/admin/cash/automatic-ten') {
+        if (!email || !users.users[email]) {
+          throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
+        }
+        if (!isAuthorizedAdministrator(users.users[email], email)) {
+          throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
+        }
+        const body = await readBody(request);
+        if (!body || typeof body.enabled !== 'boolean') {
+          throw new HttpError(400, 'Configuração do modo automático de R$ 10 inválida.', 'INVALID_CASH_AUTOMATIC');
+        }
+        try {
+          await withStoreWrite(async () => {
+            if (supabaseStore) {
+              try {
+                await supabaseStore.setTenCashAutomatic(body.enabled);
+              } catch (error) {
+                markUncertainSupabaseMutation(error);
+                throw error;
+              }
+            } else {
+              getLocalTenCash(users);
+              if (!body.enabled && users.cashTen === undefined) {
+                throw new HttpError(400, 'Ative a separação antes de desativar o automático.', 'TEN_CASH_NOT_SEPARATED');
+              }
+              const previous = users.cashTen;
+              users.cashTen = {
+                enabled: body.enabled,
+                startIndex: previous ? previous.startIndex : (users.cashPurchaseEntries || []).length
+              };
+              try {
+                await writeUsers(users);
+              } catch (error) {
+                if (previous === undefined) delete users.cashTen;
+                else users.cashTen = previous;
+                throw error;
+              }
+            }
+          });
+        } catch (error) {
+          if (error instanceof HttpError) throw error;
+          console.error('Falha ao salvar o modo automático de R$ 10:', error);
+          throw new HttpError(503, 'Não foi possível salvar o automático de R$ 10. Verifique a migração e o armazenamento.', 'CASH_TEN_STORAGE_FAILED');
+        }
+        requestAutomaticProcessing(users);
+        sendJson(response, 200, { tenSeparated: true, tenAutomaticEnabled: body.enabled });
+        return;
+      }
+
       if (['GET', 'POST'].includes(request.method) && url.pathname === '/api/admin/referral-bonus') {
         if (!email || !users.users[email]) {
           throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
@@ -2677,6 +2802,9 @@ function createServer(options = {}) {
         const body = await readBody(request);
         const paymentPlans = validatePaymentPlans(body.paymentPlans);
         await withStoreWrite(async () => {
+          if (!Object.hasOwn(paymentPlans, 30) && users.paymentPlans[30]) {
+            paymentPlans[30] = users.paymentPlans[30];
+          }
           for (const user of Object.values(users.users)) {
             const lock = getDepositLock(user.state);
             if (lock.active && lock.kind === 'manual' &&
@@ -2751,6 +2879,7 @@ function createServer(options = {}) {
             throw new HttpError(400, 'A posição bônus não é uma compra.', 'INVALID_PURCHASE_STATUS');
           }
           const previousStatus = found.status || 'pendente';
+          if (!supabaseStore && users.cashTen !== undefined) getLocalTenCash(users);
           const newStatus = body.status;
           const purchaseTotal = found.unitValue * found.quantity;
           const previousBalance = owner.state.balance;
@@ -2843,6 +2972,7 @@ function createServer(options = {}) {
                 created_at: now,
                 purchase_id: purchaseId
               };
+              if (!supabaseStore) tagLocalTenCash(users, cashEntry, found.unitValue);
             } else if (previousStatus === 'aprovado') {
               found.everApproved = true;
               if (found.balanceCredited !== false) owner.state.balance = currentBalance - purchaseTotal;
@@ -3039,7 +3169,7 @@ function createServer(options = {}) {
           if (previousCashEntries !== undefined && !Array.isArray(previousCashEntries)) {
             throw new Error('Lançamentos automáticos inválidos.');
           }
-          const cashEntry = createCycleCashEntry(owner, ownerEmail, 'Etapa 1', creditCents);
+          const cashEntry = tagLocalTenCash(users, createCycleCashEntry(owner, ownerEmail, 'Etapa 1', creditCents), purchase.unitValue);
           state.balance = (balanceCents + creditCents) / 100;
           purchase.cycleApprovals = [...approvals, body.positionIndex];
           purchase.cycleDepartures = [...departures, body.positionIndex];
@@ -3215,7 +3345,7 @@ function createServer(options = {}) {
           if (previousCashEntries !== undefined && !Array.isArray(previousCashEntries)) {
             throw new Error('Lançamentos automáticos inválidos.');
           }
-          const cashEntry = createCycleCashEntry(owner, ownerEmail, 'Etapa 1', creditCents);
+          const cashEntry = tagLocalTenCash(users, createCycleCashEntry(owner, ownerEmail, 'Etapa 1', creditCents), entry.unitValue);
           state.balance = newCents / 100;
           state.cycleReentries = reentries.map((item) => item.id === entry.id ? { ...item, cycleApproved: true } : item);
           users.cashPurchaseEntries = [...(previousCashEntries || []), cashEntry];
@@ -3312,7 +3442,7 @@ function createServer(options = {}) {
           if (previousCashEntries !== undefined && !Array.isArray(previousCashEntries)) {
             throw new Error('Lançamentos automáticos inválidos.');
           }
-          const cashEntry = createCycleCashEntry(owner, ownerEmail, 'Etapa 3', creditCents);
+          const cashEntry = tagLocalTenCash(users, createCycleCashEntry(owner, ownerEmail, 'Etapa 3', creditCents), entry.unitValue);
           state.balance = newCents / 100;
           state.cycleReentries = reentries.map((item) => item.id === entry.id ? { ...item, stage3Approved: true } : item);
           users.cashPurchaseEntries = [...(previousCashEntries || []), cashEntry];
@@ -3937,13 +4067,13 @@ function createServer(options = {}) {
         if (depositLock.active && depositLock.kind === 'manual' && amount !== depositLock.amount) {
           throw new HttpError(423, 'Apenas o Pix correspondente ao bloqueio está disponível.', 'ACCOUNT_DEPOSIT_LOCKED', { depositLock });
         }
-        if (!Number.isSafeInteger(amount) || !Object.hasOwn(users.paymentPlans, amount)) {
+        if (!Number.isSafeInteger(amount) || (amount !== 30 && !Object.hasOwn(users.paymentPlans, amount))) {
           throw new HttpError(404, 'Configuração Pix não encontrada para este valor.', 'PAYMENT_PLAN_NOT_FOUND');
         }
         sendJson(response, 200, {
           paymentPlan: {
             amount,
-            ...users.paymentPlans[amount]
+            ...(users.paymentPlans[amount] || { qrCodeSrc: '', copyPasteCode: '' })
           }
         });
         return;
