@@ -656,12 +656,6 @@
       .admin-tab { flex: 1 1 calc(50% - 6px); padding: 8px; }
       .admin-plan-grid { grid-template-columns: 1fr; }
     }
-.buy-option.is-locked { opacity: 0.55; }
-    .buy-lock-message { color: #a12c2c; font-weight: 700; margin: 12px 0 0; }
-    .admin-position-locks { display: flex; flex-wrap: wrap; gap: 10px; margin: 0 0 14px; }
-    .admin-lock-toggle { padding: 9px 14px; border: none; border-radius: 8px; background: var(--royal); color: #fff; font-weight: 700; cursor: pointer; }
-    .admin-lock-toggle[data-locked="false"] { background: #a12c2c; }
-    .admin-lock-toggle:disabled { opacity: 0.6; cursor: default; }
   </style>
 </head>
 <body>
@@ -872,7 +866,6 @@
         <p>Visão administrativa da plataforma e dos registros disponíveis.</p>
       </div>
       <p id="admin-message" class="admin-message" role="alert" aria-live="polite"></p>
-      <div id="admin-position-locks" class="admin-position-locks"></div>
       <div class="admin-tabs" role="tablist" aria-label="Áreas administrativas">
         <button class="admin-tab" type="button" role="tab" data-admin-tab="users" aria-selected="true" aria-controls="admin-section-users">Usuários</button>
         <button class="admin-tab" type="button" role="tab" data-admin-tab="purchases" aria-selected="false" aria-controls="admin-section-purchases">Comprar posições</button>
@@ -2360,7 +2353,6 @@
       try {
         const overview = await request('/api/admin/overview');
         renderAdminOverview(overview, { renderPix: !silent });
-        renderPositionLocks(overview.positionLocks);
         if (!silent) adminMessage.textContent = '';
       } catch (error) {
         if (!silent) {
@@ -3092,56 +3084,6 @@
       list.append(ol);
     }
 
-    async function fetchPositionLocks() {
-      try {
-        return await request('/api/position-locks');
-      } catch {
-        return null;
-      }
-    }
-
-    function showBuyLockMessage(text) {
-      let message = document.querySelector('#buy-lock-message');
-      if (!message) {
-        message = document.createElement('p');
-        message.id = 'buy-lock-message';
-        message.className = 'buy-lock-message';
-        message.setAttribute('role', 'alert');
-        buyDialog.querySelector('[data-position-value]').parentElement.append(message);
-      }
-      message.textContent = text;
-    }
-
-    async function refreshBuyLocks() {
-      const locks = await fetchPositionLocks();
-      if (!locks) return;
-      buyDialog.querySelectorAll('[data-position-value]').forEach((button) => {
-        const value = Number(button.dataset.positionValue);
-        if (!button.dataset.label) button.dataset.label = button.textContent.trim();
-        const locked = Boolean(locks[value]);
-        button.classList.toggle('is-locked', locked);
-        button.textContent = locked ? `${button.dataset.label} (bloqueada)` : button.dataset.label;
-        button.setAttribute('aria-disabled', String(locked));
-      });
-    }
-
-    function renderPositionLocks(locks) {
-      const box = document.querySelector('#admin-position-locks');
-      if (!box || !locks) return;
-      box.replaceChildren();
-      [5, 10].forEach((value) => {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.className = 'admin-lock-toggle';
-        button.dataset.unitValue = String(value);
-        button.dataset.locked = String(Boolean(locks[value]));
-        button.textContent = locks[value]
-          ? `Desbloquear posições de R$ ${value}`
-          : `Bloquear posições de R$ ${value}`;
-        box.append(button);
-      });
-    }
-
     async function loadQueue(amount, { silent = false } = {}) {
       const list = document.querySelector('#queue-list');
       const requestVersion = ++queueRequestVersion;
@@ -3612,14 +3554,14 @@
       }
     }
 
-   async function confirmPositionPurchase() {
+    async function confirmPositionPurchase() {
       if (positionConfirmationInProgress || positionConfirmButton.disabled) return;
       const quantity = currentPositionQuantity;
       const positionValue = selectedPositionValue;
       if (
         !Number.isInteger(quantity) ||
         quantity < 1 ||
-        (!manualCycleLockActive && quantity > 3) ||
+        (!manualCycleLockActive && quantity > (positionValue === 5 ? 3 : 1)) ||
         (manualCycleLockActive && (!manualPixReady || quantity !== depositRequirement.quantity ||
           positionValue !== depositRequirement.unitValue)) ||
         ![5, 10].includes(positionValue) ||
@@ -4226,32 +4168,6 @@
       if (!document.hidden) syncAccountLock();
     });
     setInterval(() => {
-      if (buyDialog.open && !document.hidden) refreshBuyLocks();
-    }, 5000);
-
-    document.querySelector('#admin-position-locks').addEventListener('click', async (event) => {
-      const button = event.target.closest('.admin-lock-toggle');
-      if (!button) return;
-      button.disabled = true;
-      try {
-        const result = await request('/api/admin/position-locks', {
-          method: 'POST',
-          body: JSON.stringify({
-            unitValue: Number(button.dataset.unitValue),
-            locked: button.dataset.locked !== 'true'
-          })
-        });
-        renderPositionLocks(result.positionLocks);
-        adminMessage.dataset.status = 'success';
-        adminMessage.textContent = 'Bloqueio de posições atualizado.';
-      } catch (error) {
-        button.disabled = false;
-        adminMessage.dataset.status = 'error';
-        adminMessage.textContent = error.message;
-      }
-    });
-
-    setInterval(() => {
       if (!queueDialog.open || queueRequestInProgress) return;
       const selected = queueOptionButtons.find((button) => button.getAttribute('aria-pressed') === 'true');
       if (selected) loadQueue(Number(selected.dataset.queueValue), { silent: true });
@@ -4317,14 +4233,8 @@
       }
     });
     buyDialog.querySelectorAll('[data-position-value]').forEach((button) => {
-      button.addEventListener('click', async () => {
+      button.addEventListener('click', () => {
         const positionValue = Number(button.dataset.positionValue);
-        const locks = await fetchPositionLocks();
-        if (locks && locks[positionValue]) {
-          showBuyLockMessage(`Posição de R$ ${positionValue} bloqueada no momento.`);
-          return;
-        }
-        showBuyLockMessage('');
         showPositionQuantity(positionValue);
       });
     });

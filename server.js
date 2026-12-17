@@ -519,6 +519,16 @@ function backfillPurchaseIds(users) {
   return changed;
 }
 
+function normalizePositionLocks(value) {
+  const locks = { 5: false, 10: false };
+  if (value && typeof value === 'object') {
+    for (const unitValue of [5, 10]) {
+      locks[unitValue] = value[unitValue] === true || value[String(unitValue)] === true;
+    }
+  }
+  return locks;
+}
+
 function createReferralCode(users) {
   let referralCode;
   do {
@@ -1193,6 +1203,21 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
+  async function loadPositionLocks() {
+    const rows = await request('amigos_configuracoes', 'GET', '?setting_name=eq.position_locks&select=setting_value');
+    return Array.isArray(rows) && rows.length ? rows[0].setting_value : null;
+  }
+
+  async function savePositionLocks(locks) {
+    await request(
+      'amigos_configuracoes',
+      'POST',
+      '?on_conflict=setting_name',
+      [{ setting_name: 'position_locks', setting_value: locks, updated_at: new Date().toISOString() }],
+      'resolution=merge-duplicates,return=minimal'
+    );
+  }
+
   async function loadCash() {
     const [rows, totals, settings] = await Promise.all([
       request('amigos_caixa', 'GET',
@@ -1382,7 +1407,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
-  return { load, save, createUser, loadPaymentPlans, savePaymentPlans, loadAppDownloadUrl, saveAppDownloadUrl, saveRecommitmentConfig, saveRecommitmentRequest, decideRecommitment, loadCash, saveCash, setCashAutomatic, setTenCashAutomatic, resetTestData, approvePurchase, getReferralBonus, setReferralBonus, approveReferredPurchase, processCashStep, approveCyclePosition, approveCycleRepurchase, approveCycleReentry, approveCycleStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteUser };
+  return { load, save, createUser, loadPaymentPlans, savePaymentPlans, loadPositionLocks, savePositionLocks, loadAppDownloadUrl, saveAppDownloadUrl, saveRecommitmentConfig, saveRecommitmentRequest, decideRecommitment, loadCash, saveCash, setCashAutomatic, setTenCashAutomatic, resetTestData, approvePurchase, getReferralBonus, setReferralBonus, approveReferredPurchase, processCashStep, approveCyclePosition, approveCycleRepurchase, approveCycleReentry, approveCycleStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteUser };
 }
 
 function createRecoveryEmailSender(env = process.env) {
@@ -1590,6 +1615,7 @@ function createServer(options = {}) {
   const sendRecoveryEmail = Object.prototype.hasOwnProperty.call(options, 'sendRecoveryEmail')
     ? options.sendRecoveryEmail
     : createRecoveryEmailSender();
+  let positionLocks = normalizePositionLocks(null);
   const loadPersistentUsers = supabaseStore
     ? supabaseStore.load(usersFilePath)
     : loadUsers(usersFilePath);
@@ -1600,6 +1626,12 @@ function createServer(options = {}) {
         : normalizeStoredPaymentPlans(users.paymentPlans);
       if (supabaseStore) users.appDownloadUrl = await supabaseStore.loadAppDownloadUrl();
       else if (typeof users.appDownloadUrl !== 'string') users.appDownloadUrl = '';
+      positionLocks = normalizePositionLocks(supabaseStore
+        ? await supabaseStore.loadPositionLocks().catch((error) => {
+          console.error('Falha ao carregar bloqueios de posições:', error);
+          return null;
+        })
+        : users.positionLocks);
       const idsBackfilled = backfillPurchaseIds(users);
       if (synchronizeAdministratorRoles(users) || idsBackfilled) {
         await persistUsers(users);
@@ -3993,6 +4025,35 @@ function createServer(options = {}) {
         return;
       }
 
+      if (request.method === 'POST' && url.pathname === '/api/admin/position-locks') {
+        if (!email || !users.users[email]) {
+          throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
+        }
+        if (!isAuthorizedAdministrator(users.users[email], email)) {
+          throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
+        }
+        const body = await readBody(request);
+        if (![5, 10].includes(body.unitValue) || typeof body.locked !== 'boolean') {
+          throw new HttpError(400, 'Informe o valor da posição e se ela deve ser bloqueada.', 'INVALID_POSITION_LOCK');
+        }
+        const next = normalizePositionLocks(positionLocks);
+        next[body.unitValue] = body.locked;
+        try {
+          if (supabaseStore) {
+            await supabaseStore.savePositionLocks(next);
+          } else {
+            users.positionLocks = next;
+            await writeUsers(users);
+          }
+        } catch (error) {
+          console.error('Falha ao salvar bloqueio de posições:', error);
+          throw new HttpError(503, 'Não foi possível salvar o bloqueio de posições.', 'POSITION_LOCK_STORAGE_FAILED');
+        }
+        positionLocks = next;
+        sendJson(response, 200, { positionLocks: next });
+        return;
+      }
+
       if (request.method === 'GET' && url.pathname === '/api/admin/overview') {
         if (!email || !users.users[email]) {
           throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
@@ -4013,6 +4074,7 @@ function createServer(options = {}) {
         const queueList = buildQueues(users, cycleQueueList);
         sendJson(response, 200, {
           queueList,
+          positionLocks: normalizePositionLocks(positionLocks),
           cycleQueueList,
           extraPaymentPlans: getExtraPaymentPlans(users, cycleQueueList),
           users: Object.entries(users.users).map(([userEmail, user]) => ({
@@ -4137,6 +4199,11 @@ function createServer(options = {}) {
         return;
       }
 
+      if (request.method === 'GET' && url.pathname === '/api/position-locks') {
+        sendJson(response, 200, normalizePositionLocks(positionLocks));
+        return;
+      }
+
       if (request.method === 'GET' && url.pathname === '/api/queues') {
         const queues = buildQueues(users);
         const toView = (list) => list.map((entry) => ({
@@ -4235,6 +4302,9 @@ function createServer(options = {}) {
                 positionPurchaseCooldownUntil: activeCooldown.until
               }
             );
+          }
+          if ([5, 10].includes(positionValue) && normalizePositionLocks(positionLocks)[positionValue]) {
+            throw new HttpError(403, `Posição de R$ ${positionValue} bloqueada no momento.`, 'POSITION_VALUE_LOCKED');
           }
           startPosition(currentState, now, amount, positionValue, confirmationId);
           currentState.positionPurchaseCooldownStartedAt = now.getTime() + POSITION_PURCHASE_PENDING_MS;
