@@ -2674,7 +2674,7 @@ function createServer(options = {}) {
         return;
       }
 
-      const manualResetRoute = url.pathname.match(/^\/api\/admin\/password-resets(?:\/([\w-]+)\/(mark-sent|regenerate))?$/);
+      const manualResetRoute = url.pathname.match(/^\/api\/admin\/password-resets(?:\/([\w-]+)(?:\/(mark-sent|regenerate))?)?$/);
       if (manualResetRoute) {
         if (!email || !users.users[email]) {
           throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
@@ -2704,7 +2704,18 @@ function createServer(options = {}) {
           sendJson(response, 200, { resets: resets.slice().reverse().map(publicReset) });
           return;
         }
-        if (resetId && request.method === 'POST') {
+        if (resetId && !action && request.method === 'DELETE') {
+          await withStoreWrite(async () => {
+            const resets = await loadManualResets();
+            const index = resets.findIndex((entry) => entry.id === resetId);
+            if (index === -1) throw new HttpError(404, 'Pedido não encontrado.', 'PASSWORD_RESET_NOT_FOUND');
+            resets.splice(index, 1);
+            await saveManualResets(resets);
+          });
+          sendJson(response, 200, { deleted: true });
+          return;
+        }
+        if (resetId && action && request.method === 'POST') {
           const item = await withStoreWrite(async () => {
             const resets = await loadManualResets();
             const found = resets.find((entry) => entry.id === resetId);

@@ -4136,7 +4136,7 @@
             + `<td>${active ? `<button type="button" data-reset-action="copy" data-reset-id="${escapeHtml(item.id)}">Copiar mensagem</button> `
               + `<button type="button" data-reset-action="whatsapp" data-reset-id="${escapeHtml(item.id)}"${item.phone ? '' : ' disabled'}>Abrir WhatsApp</button> `
               + `<button type="button" data-reset-action="regenerate" data-reset-id="${escapeHtml(item.id)}">Gerar novo código</button> `
-              + `<button type="button" data-reset-action="mark-sent" data-reset-id="${escapeHtml(item.id)}">Marcar como enviado</button>` : '-'}</td></tr>`;
+              + `<button type="button" data-reset-action="mark-sent" data-reset-id="${escapeHtml(item.id)}">Marcar como enviado</button> ` : ''}<button type="button" data-reset-action="delete" data-reset-id="${escapeHtml(item.id)}">Excluir</button></td></tr>`;
         }).join('') : '<tr><td colspan="6">Nenhum pedido de recuperação.</td></tr>';
       } catch (error) {
         adminPasswordsMessage.textContent = error.message;
@@ -4155,6 +4155,10 @@
           adminPasswordsMessage.textContent = 'Mensagem copiada.';
         } else if (action === 'whatsapp') {
           window.open(`https://wa.me/${item.phone}?text=${encodeURIComponent(passwordResetText(item))}`, '_blank', 'noopener');
+        } else if (action === 'delete') {
+          if (!window.confirm('Excluir definitivamente este pedido de recuperação? A conta do usuário não será afetada.')) return;
+          await request(`/api/admin/password-resets/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+          await loadPasswordResets();
         } else {
           await request(`/api/admin/password-resets/${encodeURIComponent(item.id)}/${action}`, { method: 'POST', body: '{}' });
           await loadPasswordResets();
