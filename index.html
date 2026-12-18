@@ -265,6 +265,9 @@
       box-shadow: 0 -6px 20px rgb(10 31 68 / 10%);
     }
     .quick-actions[hidden] { display: none; }
+    .support-whatsapp { position: fixed; z-index: 11; right: 16px; bottom: 86px; display: flex; align-items: center; gap: 8px; padding: 11px 15px; border-radius: 999px; background: #128c4b; color: #fff; font-weight: 700; text-decoration: none; box-shadow: 0 4px 14px rgb(0 0 0 / 22%); }
+    .support-whatsapp:hover { background: #0c713b; }
+    .support-whatsapp[hidden] { display: none; }
     .quick-action {
       min-width: 0;
       border: 1px solid transparent;
@@ -658,16 +661,6 @@
     }
 .buy-option.is-locked { opacity: 0.55; }
     .buy-lock-message { color: #a12c2c; font-weight: 700; margin: 12px 0 0; }
-    .admin-position-locks { display: flex; flex-wrap: wrap; gap: 10px; margin: 0 0 14px; }
-    .admin-lock-toggle { padding: 9px 14px; border: none; border-radius: 8px; background: var(--royal); color: #fff; font-weight: 700; cursor: pointer; }
-    .admin-lock-toggle[data-locked="false"] { background: #a12c2c; }
-    .admin-lock-toggle:disabled { opacity: 0.6; cursor: default; }
-.support-whatsapp-fab { position: fixed; right: 16px; bottom: 16px; z-index: 50; width: 56px; height: 56px; border-radius: 50%; background: #25d366; display: flex; align-items: center; justify-content: center; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25); }
-    .support-whatsapp-fab svg { width: 30px; height: 30px; fill: #fff; }
-    .admin-support-whatsapp { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; margin: 0 0 14px; }
-    .admin-support-whatsapp label { width: 100%; font-weight: 700; }
-    .admin-support-whatsapp input { padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px; min-width: 220px; }
-    .admin-support-whatsapp button { padding: 9px 14px; border: none; border-radius: 8px; background: var(--royal); color: #fff; font-weight: 700; cursor: pointer; }
   </style>
 </head>
 <body>
@@ -866,6 +859,10 @@
       </div>
     </section>
 
+    <a id="support-whatsapp" class="support-whatsapp" href="#" target="_blank" rel="noopener noreferrer" hidden>
+      <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2Zm0 18a8 8 0 0 1-4.1-1.1l-.3-.2-3 .8.8-2.9-.2-.3A8 8 0 1 1 12 20Zm4.4-6c-.2-.1-1.4-.7-1.6-.8s-.4-.1-.6.1l-.7.8c-.1.2-.3.2-.5.1-1.3-.6-2.2-1.4-2.9-2.7-.2-.3.2-.4.5-1 .1-.2 0-.4 0-.5l-.7-1.6c-.2-.4-.3-.4-.6-.4h-.5c-.2 0-.5.1-.7.3-.3.3-.9.9-.9 2.1s.9 2.3 1 2.4c.1.2 1.8 2.8 4.4 3.9 1.6.7 2.2.7 3 .6.5-.1 1.4-.6 1.6-1.1.2-.6.2-1 .1-1.1-.1-.1-.3-.2-.5-.3Z"/></svg>
+      WhatsApp Suporte
+    </a>
     <nav id="quick-actions" class="quick-actions" aria-label="Ações rápidas" hidden>
       <button class="quick-action" type="button" data-menu-action="Comprar posições">Comprar posições</button>
       <button class="quick-action" type="button" data-menu-action="Total de posições">Total de posições</button>
@@ -878,17 +875,12 @@
         <p>Visão administrativa da plataforma e dos registros disponíveis.</p>
       </div>
       <p id="admin-message" class="admin-message" role="alert" aria-live="polite"></p>
-      <div id="admin-position-locks" class="admin-position-locks"></div>
-      <div class="admin-support-whatsapp">
-        <label for="admin-support-whatsapp-input">WhatsApp do suporte (com DDD, ex.: 98984844097)</label>
-        <input id="admin-support-whatsapp-input" type="tel" inputmode="tel" placeholder="98984844097">
-        <button id="admin-support-whatsapp-save" type="button">Salvar WhatsApp do suporte</button>
-      </div>
       <div class="admin-tabs" role="tablist" aria-label="Áreas administrativas">
         <button class="admin-tab" type="button" role="tab" data-admin-tab="users" aria-selected="true" aria-controls="admin-section-users">Usuários</button>
         <button class="admin-tab" type="button" role="tab" data-admin-tab="purchases" aria-selected="false" aria-controls="admin-section-purchases">Comprar posições</button>
         <button class="admin-tab" type="button" role="tab" data-admin-tab="pix" aria-selected="false" aria-controls="admin-section-pix">Configuração de Pix</button>
         <button class="admin-tab" type="button" role="tab" data-admin-tab="app" aria-selected="false" aria-controls="admin-section-app">Aplicativo</button>
+        <button class="admin-tab" type="button" role="tab" data-admin-tab="support" aria-selected="false" aria-controls="admin-section-support">Suporte WhatsApp</button>
         <button class="admin-tab" type="button" role="tab" data-admin-tab="positions" aria-selected="false" aria-controls="admin-section-positions">Total de posições</button>
         <button class="admin-tab" type="button" role="tab" data-admin-tab="queues" aria-selected="false" aria-controls="admin-section-queues">Filas</button>
         <button class="admin-tab" type="button" role="tab" data-admin-tab="withdrawals" aria-selected="false" aria-controls="admin-section-withdrawals">Saques</button>
@@ -991,6 +983,18 @@
           <button type="submit">Salvar link</button>
         </form>
         <p id="admin-app-message" class="admin-message" role="status" aria-live="polite"></p>
+      </section>
+      <section id="admin-section-support" class="admin-section" role="tabpanel" data-admin-section="support" aria-labelledby="admin-title" hidden>
+        <h2>Suporte WhatsApp</h2>
+        <p class="admin-section-description">Informe o número com DDI e DDD para atendimento aos usuários.</p>
+        <p id="admin-support-current">Número atual: não configurado.</p>
+        <form id="admin-support-form" class="admin-pix-form">
+          <label class="field" for="admin-support-number">Número do WhatsApp
+            <input id="admin-support-number" type="tel" maxlength="40" placeholder="5599999999999" required>
+          </label>
+          <button type="submit">Salvar WhatsApp</button>
+        </form>
+        <p id="admin-support-message" class="admin-message" role="status" aria-live="polite"></p>
       </section>
       <section id="admin-section-positions" class="admin-section" role="tabpanel" data-admin-section="positions" aria-labelledby="admin-title" hidden>
         <h2>Total de posições</h2>
@@ -1640,6 +1644,9 @@
     }
 
     async function showAccount(user) {
+      supportAccountActive = false;
+      supportWhatsapp.hidden = true;
+      supportLoadVersion++;
       if (queueDialog.open) queueDialog.close();
       withdrawalScreen.hidden = true;
       withdrawalEmail = user.email || '';
@@ -1674,6 +1681,8 @@
       menuContainer.hidden = false;
       quickActions.hidden = false;
       headerBalance.hidden = false;
+      supportAccountActive = true;
+      loadSupportWhatsapp();
     }
 
     function selectAdminTab(tabName) {
@@ -2371,8 +2380,6 @@
       try {
         const overview = await request('/api/admin/overview');
         renderAdminOverview(overview, { renderPix: !silent });
-        renderPositionLocks(overview.positionLocks);
-        renderAdminSupportWhatsapp(overview.supportWhatsapp);
         if (!silent) adminMessage.textContent = '';
       } catch (error) {
         if (!silent) {
@@ -3134,23 +3141,6 @@
         button.classList.toggle('is-locked', locked);
         button.textContent = locked ? `${button.dataset.label} (bloqueada)` : button.dataset.label;
         button.setAttribute('aria-disabled', String(locked));
-      });
-    }
-
-    function renderPositionLocks(locks) {
-      const box = document.querySelector('#admin-position-locks');
-      if (!box || !locks) return;
-      box.replaceChildren();
-      [5, 10].forEach((value) => {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.className = 'admin-lock-toggle';
-        button.dataset.unitValue = String(value);
-        button.dataset.locked = String(Boolean(locks[value]));
-        button.textContent = locks[value]
-          ? `Desbloquear posições de R$ ${value}`
-          : `Bloquear posições de R$ ${value}`;
-        box.append(button);
       });
     }
 
@@ -3935,6 +3925,75 @@
     cashDialog.addEventListener('close', () => selectAdminTab(previousAdminTab));
     cashForms.forEach((form) => form.addEventListener('submit', saveCashEntry));
     adminPixForm.addEventListener('submit', saveAdminPaymentPlans);
+    const supportWhatsapp = document.querySelector('#support-whatsapp');
+    const adminSupportForm = document.querySelector('#admin-support-form');
+    const adminSupportNumber = document.querySelector('#admin-support-number');
+    const adminSupportCurrent = document.querySelector('#admin-support-current');
+    const adminSupportMessage = document.querySelector('#admin-support-message');
+    const adminSupportSubmit = adminSupportForm.querySelector('button[type="submit"]');
+    let supportAccountActive = false;
+    let supportLoadVersion = 0;
+    let adminSupportLoadVersion = 0;
+    let adminSupportSaving = false;
+    async function loadSupportWhatsapp() {
+      const version = ++supportLoadVersion;
+      try {
+        const { number } = await request('/api/support-whatsapp');
+        if (version !== supportLoadVersion || !supportAccountActive) return;
+        supportWhatsapp.hidden = !number;
+        if (number) supportWhatsapp.href = `https://wa.me/${number}`;
+      } catch (error) {
+        if (version !== supportLoadVersion) return;
+        supportWhatsapp.hidden = true;
+        console.error('Não foi possível carregar o WhatsApp de suporte:', error);
+      }
+    }
+    window.addEventListener('focus', () => {
+      if (supportAccountActive) loadSupportWhatsapp();
+    });
+    adminTabButtons.find((tab) => tab.dataset.adminTab === 'support').addEventListener('click', async () => {
+      if (adminSupportSaving) return;
+      const version = ++adminSupportLoadVersion;
+      adminSupportMessage.textContent = '';
+      adminSupportNumber.disabled = true;
+      adminSupportSubmit.disabled = true;
+      try {
+        const { number } = await request('/api/support-whatsapp');
+        if (version !== adminSupportLoadVersion) return;
+        adminSupportNumber.value = number;
+        adminSupportCurrent.textContent = `Número atual: ${number || 'não configurado'}.`;
+      } catch (error) {
+        if (version !== adminSupportLoadVersion) return;
+        adminSupportMessage.dataset.status = 'error';
+        adminSupportMessage.textContent = error.message;
+      } finally {
+        if (version === adminSupportLoadVersion) {
+          adminSupportNumber.disabled = false;
+          adminSupportSubmit.disabled = false;
+        }
+      }
+    });
+    adminSupportForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      adminSupportSaving = true;
+      adminSupportSubmit.disabled = true;
+      try {
+        const { number } = await request('/api/admin/support-whatsapp', {
+          method: 'POST',
+          body: JSON.stringify({ number: adminSupportNumber.value })
+        });
+        adminSupportNumber.value = number;
+        adminSupportCurrent.textContent = `Número atual: ${number}.`;
+        adminSupportMessage.dataset.status = 'success';
+        adminSupportMessage.textContent = 'WhatsApp de suporte salvo com sucesso.';
+      } catch (error) {
+        adminSupportMessage.dataset.status = 'error';
+        adminSupportMessage.textContent = error.message;
+      } finally {
+        adminSupportSaving = false;
+        adminSupportSubmit.disabled = false;
+      }
+    });
     const adminAppForm = document.querySelector('#admin-app-form');
     const adminAppUrl = document.querySelector('#admin-app-url');
     const adminAppMessage = document.querySelector('#admin-app-message');
@@ -4237,89 +4296,7 @@
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) syncAccountLock();
     });
-    setInterval(() => {
-      if (buyDialog.open && !document.hidden) refreshBuyLocks();
-    }, 5000);
 
-    const WHATSAPP_ICON = '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 3C8.8 3 3 8.7 3 15.8c0 2.3.6 4.5 1.8 6.5L3 29l6.9-1.8c1.9 1 4.1 1.6 6.1 1.6 7.2 0 13-5.7 13-12.8S23.2 3 16 3zm0 23.4c-1.9 0-3.8-.5-5.4-1.5l-.4-.2-4 1.1 1.1-3.9-.3-.4c-1.1-1.7-1.6-3.6-1.6-5.6C5.4 10.2 10.2 5.4 16 5.4s10.6 4.8 10.6 10.4S21.8 26.4 16 26.4zm5.8-7.9c-.3-.2-1.9-.9-2.2-1-.3-.1-.5-.2-.7.2-.2.3-.8 1-.9 1.2-.2.2-.3.2-.6.1-1.9-.9-3.1-1.7-4.4-3.9-.3-.5.3-.5.9-1.6.1-.2 0-.4 0-.5l-1-2.4c-.3-.6-.5-.5-.7-.5h-.6c-.2 0-.5.1-.8.4-.3.3-1 1-1 2.5s1.1 2.9 1.2 3.1c.1.2 2.1 3.2 5.1 4.5 2.5 1 3 .8 3.6.7.6-.1 1.9-.8 2.2-1.5.3-.7.3-1.3.2-1.5-.1-.1-.3-.2-.6-.4z"/></svg>';
-
-    function renderSupportWhatsapp(number) {
-      let fab = document.querySelector('#support-whatsapp-fab');
-      if (!number) {
-        if (fab) fab.remove();
-        return;
-      }
-      if (!fab) {
-        fab = document.createElement('a');
-        fab.id = 'support-whatsapp-fab';
-        fab.className = 'support-whatsapp-fab';
-        fab.target = '_blank';
-        fab.rel = 'noopener noreferrer';
-        fab.title = 'Suporte no WhatsApp';
-        fab.setAttribute('aria-label', 'Falar com o suporte pelo WhatsApp');
-        fab.innerHTML = WHATSAPP_ICON;
-        document.body.append(fab);
-      }
-      fab.href = `https://wa.me/${number}`;
-    }
-
-    async function loadSupportWhatsapp() {
-      try {
-        const data = await request('/api/support-whatsapp');
-        renderSupportWhatsapp(data.number || '');
-      } catch {
-        renderSupportWhatsapp('');
-      }
-    }
-
-    function renderAdminSupportWhatsapp(number) {
-      const input = document.querySelector('#admin-support-whatsapp-input');
-      if (input && document.activeElement !== input) input.value = number || '';
-    }
-
-    document.querySelector('#admin-support-whatsapp-save').addEventListener('click', async () => {
-      const button = document.querySelector('#admin-support-whatsapp-save');
-      button.disabled = true;
-      try {
-        const result = await request('/api/admin/support-whatsapp', {
-          method: 'POST',
-          body: JSON.stringify({ number: document.querySelector('#admin-support-whatsapp-input').value })
-        });
-        renderSupportWhatsapp(result.number);
-        renderAdminSupportWhatsapp(result.number);
-        adminMessage.dataset.status = 'success';
-        adminMessage.textContent = 'WhatsApp do suporte atualizado.';
-      } catch (error) {
-        adminMessage.dataset.status = 'error';
-        adminMessage.textContent = error.message;
-      } finally {
-        button.disabled = false;
-      }
-    });
-
-    loadSupportWhatsapp();
-
-    document.querySelector('#admin-position-locks').addEventListener('click', async (event) => {
-      const button = event.target.closest('.admin-lock-toggle');
-      if (!button) return;
-      button.disabled = true;
-      try {
-        const result = await request('/api/admin/position-locks', {
-          method: 'POST',
-          body: JSON.stringify({
-            unitValue: Number(button.dataset.unitValue),
-            locked: button.dataset.locked !== 'true'
-          })
-        });
-        renderPositionLocks(result.positionLocks);
-        adminMessage.dataset.status = 'success';
-        adminMessage.textContent = 'Bloqueio de posições atualizado.';
-      } catch (error) {
-        button.disabled = false;
-        adminMessage.dataset.status = 'error';
-        adminMessage.textContent = error.message;
-      }
-    });
 
     setInterval(() => {
       if (!queueDialog.open || queueRequestInProgress) return;
@@ -4389,12 +4366,6 @@
     buyDialog.querySelectorAll('[data-position-value]').forEach((button) => {
       button.addEventListener('click', async () => {
         const positionValue = Number(button.dataset.positionValue);
-        const locks = await fetchPositionLocks();
-        if (locks && locks[positionValue]) {
-          showBuyLockMessage(`Posição de R$ ${positionValue} bloqueada no momento.`);
-          return;
-        }
-        showBuyLockMessage('');
         showPositionQuantity(positionValue);
       });
     });
@@ -4467,6 +4438,9 @@
       logoutButton.disabled = true;
       try {
         await request('/api/logout', { method: 'POST', body: '{}' });
+        supportAccountActive = false;
+        supportLoadVersion++;
+        supportWhatsapp.hidden = true;
         authScreen.hidden = false;
         recoveryScreen.hidden = true;
         adminPanel.hidden = true;

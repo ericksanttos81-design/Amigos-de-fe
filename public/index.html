@@ -265,6 +265,9 @@
       box-shadow: 0 -6px 20px rgb(10 31 68 / 10%);
     }
     .quick-actions[hidden] { display: none; }
+    .support-whatsapp { position: fixed; z-index: 11; right: 16px; bottom: 86px; display: flex; align-items: center; gap: 8px; padding: 11px 15px; border-radius: 999px; background: #128c4b; color: #fff; font-weight: 700; text-decoration: none; box-shadow: 0 4px 14px rgb(0 0 0 / 22%); }
+    .support-whatsapp:hover { background: #0c713b; }
+    .support-whatsapp[hidden] { display: none; }
     .quick-action {
       min-width: 0;
       border: 1px solid transparent;
@@ -854,6 +857,10 @@
       </div>
     </section>
 
+    <a id="support-whatsapp" class="support-whatsapp" href="#" target="_blank" rel="noopener noreferrer" hidden>
+      <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2Zm0 18a8 8 0 0 1-4.1-1.1l-.3-.2-3 .8.8-2.9-.2-.3A8 8 0 1 1 12 20Zm4.4-6c-.2-.1-1.4-.7-1.6-.8s-.4-.1-.6.1l-.7.8c-.1.2-.3.2-.5.1-1.3-.6-2.2-1.4-2.9-2.7-.2-.3.2-.4.5-1 .1-.2 0-.4 0-.5l-.7-1.6c-.2-.4-.3-.4-.6-.4h-.5c-.2 0-.5.1-.7.3-.3.3-.9.9-.9 2.1s.9 2.3 1 2.4c.1.2 1.8 2.8 4.4 3.9 1.6.7 2.2.7 3 .6.5-.1 1.4-.6 1.6-1.1.2-.6.2-1 .1-1.1-.1-.1-.3-.2-.5-.3Z"/></svg>
+      WhatsApp Suporte
+    </a>
     <nav id="quick-actions" class="quick-actions" aria-label="Ações rápidas" hidden>
       <button class="quick-action" type="button" data-menu-action="Comprar posições">Comprar posições</button>
       <button class="quick-action" type="button" data-menu-action="Total de posições">Total de posições</button>
@@ -871,6 +878,7 @@
         <button class="admin-tab" type="button" role="tab" data-admin-tab="purchases" aria-selected="false" aria-controls="admin-section-purchases">Comprar posições</button>
         <button class="admin-tab" type="button" role="tab" data-admin-tab="pix" aria-selected="false" aria-controls="admin-section-pix">Configuração de Pix</button>
         <button class="admin-tab" type="button" role="tab" data-admin-tab="app" aria-selected="false" aria-controls="admin-section-app">Aplicativo</button>
+        <button class="admin-tab" type="button" role="tab" data-admin-tab="support" aria-selected="false" aria-controls="admin-section-support">Suporte WhatsApp</button>
         <button class="admin-tab" type="button" role="tab" data-admin-tab="positions" aria-selected="false" aria-controls="admin-section-positions">Total de posições</button>
         <button class="admin-tab" type="button" role="tab" data-admin-tab="queues" aria-selected="false" aria-controls="admin-section-queues">Filas</button>
         <button class="admin-tab" type="button" role="tab" data-admin-tab="withdrawals" aria-selected="false" aria-controls="admin-section-withdrawals">Saques</button>
@@ -973,6 +981,18 @@
           <button type="submit">Salvar link</button>
         </form>
         <p id="admin-app-message" class="admin-message" role="status" aria-live="polite"></p>
+      </section>
+      <section id="admin-section-support" class="admin-section" role="tabpanel" data-admin-section="support" aria-labelledby="admin-title" hidden>
+        <h2>Suporte WhatsApp</h2>
+        <p class="admin-section-description">Informe o número com DDI e DDD para atendimento aos usuários.</p>
+        <p id="admin-support-current">Número atual: não configurado.</p>
+        <form id="admin-support-form" class="admin-pix-form">
+          <label class="field" for="admin-support-number">Número do WhatsApp
+            <input id="admin-support-number" type="tel" maxlength="40" placeholder="5599999999999" required>
+          </label>
+          <button type="submit">Salvar WhatsApp</button>
+        </form>
+        <p id="admin-support-message" class="admin-message" role="status" aria-live="polite"></p>
       </section>
       <section id="admin-section-positions" class="admin-section" role="tabpanel" data-admin-section="positions" aria-labelledby="admin-title" hidden>
         <h2>Total de posições</h2>
@@ -1622,6 +1642,9 @@
     }
 
     async function showAccount(user) {
+      supportAccountActive = false;
+      supportWhatsapp.hidden = true;
+      supportLoadVersion++;
       if (queueDialog.open) queueDialog.close();
       withdrawalScreen.hidden = true;
       withdrawalEmail = user.email || '';
@@ -1656,6 +1679,8 @@
       menuContainer.hidden = false;
       quickActions.hidden = false;
       headerBalance.hidden = false;
+      supportAccountActive = true;
+      loadSupportWhatsapp();
     }
 
     function selectAdminTab(tabName) {
@@ -3865,6 +3890,75 @@
     cashDialog.addEventListener('close', () => selectAdminTab(previousAdminTab));
     cashForms.forEach((form) => form.addEventListener('submit', saveCashEntry));
     adminPixForm.addEventListener('submit', saveAdminPaymentPlans);
+    const supportWhatsapp = document.querySelector('#support-whatsapp');
+    const adminSupportForm = document.querySelector('#admin-support-form');
+    const adminSupportNumber = document.querySelector('#admin-support-number');
+    const adminSupportCurrent = document.querySelector('#admin-support-current');
+    const adminSupportMessage = document.querySelector('#admin-support-message');
+    const adminSupportSubmit = adminSupportForm.querySelector('button[type="submit"]');
+    let supportAccountActive = false;
+    let supportLoadVersion = 0;
+    let adminSupportLoadVersion = 0;
+    let adminSupportSaving = false;
+    async function loadSupportWhatsapp() {
+      const version = ++supportLoadVersion;
+      try {
+        const { number } = await request('/api/support-whatsapp');
+        if (version !== supportLoadVersion || !supportAccountActive) return;
+        supportWhatsapp.hidden = !number;
+        if (number) supportWhatsapp.href = `https://wa.me/${number}`;
+      } catch (error) {
+        if (version !== supportLoadVersion) return;
+        supportWhatsapp.hidden = true;
+        console.error('Não foi possível carregar o WhatsApp de suporte:', error);
+      }
+    }
+    window.addEventListener('focus', () => {
+      if (supportAccountActive) loadSupportWhatsapp();
+    });
+    adminTabButtons.find((tab) => tab.dataset.adminTab === 'support').addEventListener('click', async () => {
+      if (adminSupportSaving) return;
+      const version = ++adminSupportLoadVersion;
+      adminSupportMessage.textContent = '';
+      adminSupportNumber.disabled = true;
+      adminSupportSubmit.disabled = true;
+      try {
+        const { number } = await request('/api/support-whatsapp');
+        if (version !== adminSupportLoadVersion) return;
+        adminSupportNumber.value = number;
+        adminSupportCurrent.textContent = `Número atual: ${number || 'não configurado'}.`;
+      } catch (error) {
+        if (version !== adminSupportLoadVersion) return;
+        adminSupportMessage.dataset.status = 'error';
+        adminSupportMessage.textContent = error.message;
+      } finally {
+        if (version === adminSupportLoadVersion) {
+          adminSupportNumber.disabled = false;
+          adminSupportSubmit.disabled = false;
+        }
+      }
+    });
+    adminSupportForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      adminSupportSaving = true;
+      adminSupportSubmit.disabled = true;
+      try {
+        const { number } = await request('/api/admin/support-whatsapp', {
+          method: 'POST',
+          body: JSON.stringify({ number: adminSupportNumber.value })
+        });
+        adminSupportNumber.value = number;
+        adminSupportCurrent.textContent = `Número atual: ${number}.`;
+        adminSupportMessage.dataset.status = 'success';
+        adminSupportMessage.textContent = 'WhatsApp de suporte salvo com sucesso.';
+      } catch (error) {
+        adminSupportMessage.dataset.status = 'error';
+        adminSupportMessage.textContent = error.message;
+      } finally {
+        adminSupportSaving = false;
+        adminSupportSubmit.disabled = false;
+      }
+    });
     const adminAppForm = document.querySelector('#admin-app-form');
     const adminAppUrl = document.querySelector('#admin-app-url');
     const adminAppMessage = document.querySelector('#admin-app-message');
@@ -4307,6 +4401,9 @@
       logoutButton.disabled = true;
       try {
         await request('/api/logout', { method: 'POST', body: '{}' });
+        supportAccountActive = false;
+        supportLoadVersion++;
+        supportWhatsapp.hidden = true;
         authScreen.hidden = false;
         recoveryScreen.hidden = true;
         adminPanel.hidden = true;

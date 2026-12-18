@@ -144,6 +144,17 @@ function validateAppDownloadUrl(value) {
   return parsed.href;
 }
 
+function validateSupportWhatsapp(value) {
+  if (typeof value !== 'string' || value.length > 40 || !/^[+\d\s().-]+$/.test(value)) {
+    throw new HttpError(400, 'Informe um número de WhatsApp válido com DDI e DDD.', 'INVALID_SUPPORT_WHATSAPP');
+  }
+  const digits = value.replace(/\D/g, '');
+  if (!/^[1-9]\d{7,14}$/.test(digits)) {
+    throw new HttpError(400, 'Informe um número de WhatsApp válido com DDI e DDD (8 a 15 dígitos).', 'INVALID_SUPPORT_WHATSAPP');
+  }
+  return digits;
+}
+
 function hasConfiguredPaymentPlans(paymentPlans) {
   return Object.values(paymentPlans).some((plan) =>
     plan.qrCodeSrc || plan.copyPasteCode
@@ -1169,6 +1180,25 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     );
   }
 
+  async function loadSupportWhatsapp() {
+    const rows = await request('amigos_configuracoes', 'GET', '?setting_name=eq.support_whatsapp&select=setting_value');
+    if (!Array.isArray(rows) || rows.length > 1) throw new Error('Configuração de WhatsApp inválida no Supabase.');
+    if (!rows.length) return '';
+    const value = rows[0].setting_value;
+    if (!value || typeof value.number !== 'string' || !/^[1-9]\d{7,14}$/.test(value.number)) {
+      throw new Error('Número de WhatsApp inválido no Supabase.');
+    }
+    return value.number;
+  }
+
+  async function saveSupportWhatsapp(number) {
+    await request('amigos_configuracoes', 'POST', '?on_conflict=setting_name', [{
+      setting_name: 'support_whatsapp',
+      setting_value: { number },
+      updated_at: new Date().toISOString()
+    }], 'resolution=merge-duplicates,return=minimal');
+  }
+
   async function savePaymentPlans(store) {
     await request(
       paymentPlanStorageTable,
@@ -1407,7 +1437,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
-  return { load, save, createUser, loadPaymentPlans, savePaymentPlans, loadPositionLocks, savePositionLocks, loadAppDownloadUrl, saveAppDownloadUrl, saveRecommitmentConfig, saveRecommitmentRequest, decideRecommitment, loadCash, saveCash, setCashAutomatic, setTenCashAutomatic, resetTestData, approvePurchase, getReferralBonus, setReferralBonus, approveReferredPurchase, processCashStep, approveCyclePosition, approveCycleRepurchase, approveCycleReentry, approveCycleStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteUser };
+  return { load, save, createUser, loadPaymentPlans, savePaymentPlans, loadPositionLocks, savePositionLocks, loadAppDownloadUrl, saveAppDownloadUrl, loadSupportWhatsapp, saveSupportWhatsapp, saveRecommitmentConfig, saveRecommitmentRequest, decideRecommitment, loadCash, saveCash, setCashAutomatic, setTenCashAutomatic, resetTestData, approvePurchase, getReferralBonus, setReferralBonus, approveReferredPurchase, processCashStep, approveCyclePosition, approveCycleRepurchase, approveCycleReentry, approveCycleStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteUser };
 }
 
 function createRecoveryEmailSender(env = process.env) {
@@ -2518,6 +2548,49 @@ function createServer(options = {}) {
         notifyAutomaticChange(ownerEmail);
         if (!result.duplicate && body.decision === 'aprovado') requestAutomaticProcessing(users);
         sendJson(response, 200, result);
+        return;
+      }
+
+      if (request.method === 'GET' && url.pathname === '/api/support-whatsapp') {
+        let number;
+        try {
+          number = supabaseStore ? await supabaseStore.loadSupportWhatsapp() : (users.supportWhatsapp === undefined ? '' : users.supportWhatsapp);
+          if (number !== '' && (typeof number !== 'string' || !/^[1-9]\d{7,14}$/.test(number))) {
+            throw new Error('Número de WhatsApp armazenado inválido.');
+          }
+        } catch (error) {
+          console.error('Falha ao carregar o WhatsApp de suporte:', error);
+          throw new HttpError(503, 'Não foi possível carregar o WhatsApp de suporte.', 'SUPPORT_WHATSAPP_STORAGE_FAILED');
+        }
+        response.setHeader('Cache-Control', 'no-store');
+        sendJson(response, 200, { number });
+        return;
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/admin/support-whatsapp') {
+        if (!email || !users.users[email]) {
+          throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
+        }
+        if (!isAuthorizedAdministrator(users.users[email], email)) {
+          throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
+        }
+        const body = await readBody(request);
+        const number = validateSupportWhatsapp(body && body.number);
+        await withStoreWrite(async () => {
+          const previous = users.supportWhatsapp;
+          try {
+            if (supabaseStore) await supabaseStore.saveSupportWhatsapp(number);
+            else {
+              users.supportWhatsapp = number;
+              await saveUsers(users, usersFilePath);
+            }
+          } catch (error) {
+            users.supportWhatsapp = previous;
+            console.error('Falha ao salvar o WhatsApp de suporte:', error);
+            throw new HttpError(503, 'Não foi possível salvar o WhatsApp de suporte.', 'SUPPORT_WHATSAPP_STORAGE_FAILED');
+          }
+        });
+        sendJson(response, 200, { number });
         return;
       }
 

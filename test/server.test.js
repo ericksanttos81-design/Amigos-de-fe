@@ -48,6 +48,46 @@ function cpfForTest(seed) {
   return `${base}${firstDigit}${secondDigit}`;
 }
 
+test('WhatsApp de suporte exige ADM, valida e persiste após reiniciar', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-support-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  let server = createServer({ usersFilePath, adminBootstrapPassword: 'Adm1n!234' });
+  const start = () => new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const close = () => new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  await start();
+  context.after(async () => {
+    if (server.listening) await close();
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const call = (route, cookie, body) => fetch(`http://127.0.0.1:${server.address().port}${route}`, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) })
+  });
+  const register = async (email, cpf) => {
+    const response = await call('/api/register', null, { name: 'Pessoa', email, cpf: cpfForTest(cpf), password: 'Adm1n!234' });
+    assert.equal(response.status, 201);
+    return response.headers.get('set-cookie').split(';', 1)[0];
+  };
+  assert.deepEqual(await (await call('/api/support-whatsapp')).json(), { number: '' });
+  const admin = await register('ericksanttos81@gmail.com', 601);
+  const user = await register('support-user@example.com', 602);
+  const route = '/api/admin/support-whatsapp';
+  assert.equal((await call(route, null, { number: '5511999999999' })).status, 401);
+  assert.equal((await call(route, user, { number: '5511999999999' })).status, 403);
+  for (const number of ['', '123', '0551199999999', '5511999999999999', '5511abc99999999', 5511999999999, null]) {
+    assert.equal((await call(route, admin, { number })).status, 400);
+  }
+  const saved = await call(route, admin, { number: '+55 (11) 99999-9999' });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(await saved.json(), { number: '5511999999999' });
+  assert.deepEqual(await (await call('/api/support-whatsapp', user)).json(), { number: '5511999999999' });
+  await close();
+  server = createServer({ usersFilePath });
+  await start();
+  assert.deepEqual(await (await call('/api/support-whatsapp')).json(), { number: '5511999999999' });
+});
+
 test('registra indicações, mascara os dados e mantém o vínculo após reiniciar', async (context) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-referrals-'));
   const usersFilePath = path.join(directory, 'users.json');
