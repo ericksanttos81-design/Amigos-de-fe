@@ -929,6 +929,11 @@
             <button type="button" class="admin-tab" data-cycle-choice="5" aria-pressed="false">Ciclo de R$ 5</button>
             <button type="button" class="admin-tab" data-cycle-choice="10" aria-pressed="false">Ciclo de R$ 10</button>
           </div>
+          <div class="admin-tabs" role="group" aria-label="Bloqueio de compra por valor">
+            <button type="button" class="admin-tab" data-position-lock-toggle="5" aria-pressed="false" disabled>Bloquear 5</button>
+            <button type="button" class="admin-tab" data-position-lock-toggle="10" aria-pressed="false" disabled>Bloquear 10</button>
+          </div>
+          <p id="admin-position-lock-message" class="admin-message" role="status" aria-live="polite"></p>
           <div id="admin-cycles-content" hidden>
           <p class="admin-section-description">A fila e as recompras são exibidas conforme os registros existentes. Cada vaga de recompra inicia uma nova posição na fila.</p>
           <p id="admin-cycles-message" class="admin-message" role="status" aria-live="polite"></p>
@@ -2691,6 +2696,71 @@
     let adminCyclesSaving = false;
     let adminCyclesVersion = 0;
     let adminSelectedCycle = null;
+    let adminPositionLocks = { 5: false, 10: false };
+    let adminPositionLocksBusy = false;
+    let adminPositionLocksLoaded = false;
+
+    function renderAdminPositionLocks(locks) {
+      if (!locks || typeof locks !== 'object' ||
+          ![5, 10].every((amount) => typeof locks[amount] === 'boolean' || typeof locks[String(amount)] === 'boolean')) {
+        throw new Error('O estado dos bloqueios de posições está inválido.');
+      }
+      adminPositionLocks = { 5: locks[5] === true || locks['5'] === true, 10: locks[10] === true || locks['10'] === true };
+      adminPositionLocksLoaded = true;
+      document.querySelectorAll('[data-position-lock-toggle]').forEach((button) => {
+        const amount = Number(button.dataset.positionLockToggle);
+        const locked = adminPositionLocks[amount];
+        button.textContent = `${locked ? 'Desbloquear' : 'Bloquear'} ${amount}`;
+        button.setAttribute('aria-pressed', String(locked));
+        button.disabled = adminPositionLocksBusy;
+      });
+    }
+
+    async function loadAdminPositionLocks() {
+      adminPositionLocksBusy = true;
+      document.querySelectorAll('[data-position-lock-toggle]').forEach((button) => { button.disabled = true; });
+      try {
+        renderAdminPositionLocks(await request('/api/position-locks'));
+        document.querySelector('#admin-position-lock-message').textContent = '';
+      } catch (error) {
+        document.querySelector('#admin-position-lock-message').textContent =
+          `Não foi possível carregar os bloqueios de posições: ${error.message}`;
+      } finally {
+        adminPositionLocksBusy = false;
+        document.querySelectorAll('[data-position-lock-toggle]').forEach((button) => {
+          button.disabled = !adminPositionLocksLoaded;
+        });
+      }
+    }
+
+    async function toggleAdminPositionLock(amount) {
+      if (adminPositionLocksBusy || !adminPositionLocksLoaded) return;
+      adminPositionLocksBusy = true;
+      document.querySelectorAll('[data-position-lock-toggle]').forEach((button) => { button.disabled = true; });
+      const message = document.querySelector('#admin-position-lock-message');
+      message.textContent = 'Atualizando bloqueio...';
+      try {
+        const result = await request('/api/admin/position-locks', {
+          method: 'POST',
+          body: JSON.stringify({ unitValue: amount, locked: !adminPositionLocks[amount] })
+        });
+        renderAdminPositionLocks(result.positionLocks);
+        message.textContent = `Compra de posições de R$ ${amount} ${adminPositionLocks[amount] ? 'bloqueada' : 'desbloqueada'}.`;
+      } catch (error) {
+        message.textContent = `Não foi possível atualizar o bloqueio de R$ ${amount}: ${error.message}`;
+        try {
+          renderAdminPositionLocks(await request('/api/position-locks'));
+        } catch (refreshError) {
+          adminPositionLocksLoaded = false;
+          console.error('Falha ao consultar o estado atualizado dos bloqueios:', refreshError);
+        }
+      } finally {
+        adminPositionLocksBusy = false;
+        document.querySelectorAll('[data-position-lock-toggle]').forEach((button) => {
+          button.disabled = !adminPositionLocksLoaded;
+        });
+      }
+    }
 
     function selectedCycleOverview(overview) {
       if (![5, 10].includes(adminSelectedCycle)) throw new Error('Selecione um ciclo.');
@@ -2952,6 +3022,7 @@
       try {
         const overview = await request('/api/admin/overview');
         if (version !== adminCyclesVersion || adminCycles.hidden || adminPanel.hidden) return;
+        renderAdminPositionLocks(overview.positionLocks);
         renderAdminCycles(selectedCycleOverview(overview));
         adminCyclesMessage.textContent = '';
       } catch (error) {
@@ -3057,6 +3128,10 @@
       adminSelectedCycle = null;
       document.querySelector('#admin-cycles-content').hidden = true;
       document.querySelectorAll('[data-cycle-choice]').forEach((button) => button.setAttribute('aria-pressed', 'false'));
+      if (!adminCycles.hidden) loadAdminPositionLocks();
+    });
+    document.querySelectorAll('[data-position-lock-toggle]').forEach((button) => {
+      button.addEventListener('click', () => toggleAdminPositionLock(Number(button.dataset.positionLockToggle)));
     });
     document.querySelectorAll('[data-cycle-choice]').forEach((button) => {
       button.addEventListener('click', () => {
@@ -3112,11 +3187,7 @@
     }
 
     async function fetchPositionLocks() {
-      try {
-        return await request('/api/position-locks');
-      } catch {
-        return null;
-      }
+      return request('/api/position-locks');
     }
 
     function showBuyLockMessage(text) {
@@ -3133,14 +3204,27 @@
 
     async function refreshBuyLocks() {
       const locks = await fetchPositionLocks();
-      if (!locks) return;
-      buyDialog.querySelectorAll('[data-position-value]').forEach((button) => {
+      const buttons = buyDialog.querySelectorAll('[data-position-value]');
+      buttons.forEach((button) => {
         const value = Number(button.dataset.positionValue);
         if (!button.dataset.label) button.dataset.label = button.textContent.trim();
         const locked = Boolean(locks[value]);
+        button.dataset.locked = String(locked);
         button.classList.toggle('is-locked', locked);
         button.textContent = locked ? `${button.dataset.label} (bloqueada)` : button.dataset.label;
         button.setAttribute('aria-disabled', String(locked));
+      });
+      return locks;
+    }
+
+    function openBuyOptions() {
+      const buttons = [...buyDialog.querySelectorAll('[data-position-value]')];
+      buttons.forEach((button) => { button.disabled = true; });
+      if (!buyDialog.open) buyDialog.showModal();
+      refreshBuyLocks().then(() => {
+        buttons.forEach((button) => { button.disabled = false; });
+      }).catch((error) => {
+        showBuyLockMessage(`Não foi possível verificar o bloqueio das posições: ${error.message}`);
       });
     }
 
@@ -3629,6 +3713,25 @@
       ) {
         positionConfirmationStatus.dataset.status = 'error';
         positionConfirmationStatus.textContent = 'Não foi possível confirmar: os dados desta compra são inválidos.';
+        return;
+      }
+
+      positionConfirmationInProgress = true;
+      positionConfirmButton.disabled = true;
+      try {
+        const locks = await fetchPositionLocks();
+        if (locks[positionValue] === true) {
+          positionConfirmationStatus.dataset.status = 'error';
+          positionConfirmationStatus.textContent = `A compra de posições de R$ ${positionValue} está bloqueada pelo administrador.`;
+          positionConfirmationInProgress = false;
+          positionConfirmButton.disabled = manualCycleLockActive && !manualPixReady;
+          return;
+        }
+      } catch (error) {
+        positionConfirmationStatus.dataset.status = 'error';
+        positionConfirmationStatus.textContent = `Não foi possível verificar o bloqueio da posição: ${error.message}`;
+        positionConfirmationInProgress = false;
+        positionConfirmButton.disabled = manualCycleLockActive && !manualPixReady;
         return;
       }
 
@@ -4202,7 +4305,7 @@
     document.querySelector('#admin-own-referrals').addEventListener('click', openReferrals);
     window.addEventListener('amigos-menu-action', (event) => {
       if (event.detail.action === 'Comprar posições' && !buyDialog.open) {
-        buyDialog.showModal();
+        openBuyOptions();
       } else if (event.detail.action === 'Total de posições') {
         openPositionSummary();
       } else if (event.detail.action === 'Filas') {
@@ -4364,8 +4467,35 @@
       }
     });
     buyDialog.querySelectorAll('[data-position-value]').forEach((button) => {
-      button.addEventListener('click', async () => {
+      button.addEventListener('click', () => {
         const positionValue = Number(button.dataset.positionValue);
+        if (typeof refreshBuyLocks === 'function') {
+          button.disabled = true;
+          refreshBuyLocks().then((locks) => {
+            if (locks[positionValue] === true) {
+              showBuyLockMessage(`A compra de posições de R$ ${positionValue} está bloqueada pelo administrador.`);
+              return;
+            }
+            if (typeof document !== 'undefined') {
+              const message = document.querySelector('#buy-lock-message');
+              if (message) message.textContent = '';
+            }
+            showPositionQuantity(positionValue);
+          }).catch((error) => {
+            showBuyLockMessage(`Não foi possível verificar o bloqueio da posição: ${error.message}`);
+          }).finally(() => {
+            button.disabled = false;
+          });
+          return;
+        }
+        if (button.dataset.locked === 'true') {
+          showBuyLockMessage(`A compra de posições de R$ ${positionValue} está bloqueada pelo administrador.`);
+          return;
+        }
+        if (typeof document !== 'undefined') {
+          const message = document.querySelector('#buy-lock-message');
+          if (message) message.textContent = '';
+        }
         showPositionQuantity(positionValue);
       });
     });

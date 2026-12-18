@@ -4364,6 +4364,14 @@ function createServer(options = {}) {
               } };
             }
           }
+          if (positionLocks[positionValue] === true) {
+            throw new HttpError(
+              423,
+              `A compra de posições de R$ ${positionValue} está bloqueada pelo administrador.`,
+              'POSITION_LOCKED',
+              { unitValue: positionValue }
+            );
+          }
           const activeCooldown = getPositionPurchaseCooldown(currentState, now.getTime());
           if (activeCooldown) {
             throw new HttpError(
