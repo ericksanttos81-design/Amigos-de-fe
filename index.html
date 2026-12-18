@@ -3297,7 +3297,11 @@
           throw new Error('As senhas não coincidem.');
         }
         if (endpoint === '/api/register') {
-          const referralCode = new URL(window.location.href).searchParams.get('ref');
+          const pathRef = window.location.pathname.match(/^\/register\/([^/]+)\/?$/);
+          let referralCode = new URL(window.location.href).searchParams.get('ref');
+          if (pathRef) {
+            try { referralCode = decodeURIComponent(pathRef[1]); } catch { referralCode = pathRef[1]; }
+          }
           if (referralCode !== null) values.referralCode = referralCode;
           values.cpf = values.cpf.replace(/[.\-\s]/g, '');
           values.phone = values.phone.trim();
@@ -3328,6 +3332,7 @@
         if (endpoint === '/api/register') {
           const url = new URL(window.location.href);
           url.searchParams.delete('ref');
+          if (url.pathname.startsWith('/register/')) url.pathname = '/';
           history.replaceState(history.state, '', url);
         }
         form.reset();
@@ -4043,6 +4048,7 @@
     });
     loginTab.addEventListener('click', () => selectAuthTab('login'));
     registerTab.addEventListener('click', () => selectAuthTab('register'));
+    if (window.location.pathname.startsWith('/register/')) selectAuthTab('register');
     adminTabButtons.forEach((button) => {
       button.addEventListener('click', () => {
         if (button.dataset.adminTab === 'cash') {

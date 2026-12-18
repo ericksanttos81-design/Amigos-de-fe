@@ -122,7 +122,7 @@ test('registra indicações, mascara os dados e mantém o vínculo após reinici
   const ownerCookie = await login('dono@example.com');
   const initial = await (await referrals(ownerCookie)).json();
   assert.deepEqual(initial.referrals, []);
-  const code = new URL(initial.referralLink, baseUrl()).searchParams.get('ref');
+  const code = new URL(initial.referralLink, baseUrl()).pathname.replace('/register/', '');
   assert.ok(code);
   const register = (email, cpf, referralCode) => fetch(`${baseUrl()}/api/register`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -194,7 +194,7 @@ test('exclusão pelo ADM permite recadastro limpo e preserva o Caixa', async (co
   const child = await post('/api/register', {
     name: 'Pessoa Indicada', email: 'indicada@example.com', cpf: cpfForTest(252), phone: details.phone,
     password, pixKeyType: 'cpf', pixKey: details.pixKey,
-    referralCode: new URL(referral.referralLink, base()).searchParams.get('ref')
+    referralCode: new URL(referral.referralLink, base()).pathname.replace('/register/', '')
   });
   assert.equal(child.status, 201);
   const submitted = await post('/api/positions', { amount: 1, positionValue: 5, confirmationId: 'old-purchase' }, oldCookie);
