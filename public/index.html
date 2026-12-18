@@ -727,7 +727,6 @@
         <button type="submit">Entrar</button>
         <div class="auth-links">
           <button id="forgot-password-button" class="auth-link" type="button">Esqueci a senha</button>
-          <button id="whatsapp-reset-open" class="auth-link" type="button">Recuperar senha com código do WhatsApp</button>
         </div>
       </form>
       <form id="register-form" class="auth-form" autocomplete="on" hidden>
@@ -4070,7 +4069,7 @@
     const waResetForm = document.querySelector('#whatsapp-reset-form');
     const waResetMessage = document.querySelector('#whatsapp-reset-message');
     let waResetIdentifier = '';
-    document.querySelector('#whatsapp-reset-open').addEventListener('click', () => {
+    forgotPasswordButton.addEventListener('click', () => {
       waResetRequestForm.reset();
       waResetForm.reset();
       waResetRequestForm.hidden = false;
@@ -4304,7 +4303,6 @@
       event.preventDefault();
       submitAuth(registerForm, '/api/register');
     });
-    forgotPasswordButton.addEventListener('click', openPasswordRecovery);
     backToLoginButton.addEventListener('click', returnToLogin);
     recoveryRequestForm.addEventListener('submit', requestPasswordRecovery);
     recoveryResetForm.addEventListener('submit', resetPassword);
