@@ -548,6 +548,25 @@ function createReferralCode(users) {
   return referralCode;
 }
 
+function createReferralSlug(users, user) {
+  const firstName = String(user.name || '').trim().split(/\s+/)[0];
+  const base = firstName.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .replace(/[^a-z0-9]/g, '').slice(0, 24) || 'amigo';
+  const taken = (candidate) => Object.values(users.users).some((existing) =>
+    existing.referralSlug === candidate || String(existing.referralCode || '').toLowerCase() === candidate);
+  let slug = base;
+  for (let attempt = 0; taken(slug); attempt += 1) {
+    slug = `${base}${randomInt(10, 10 ** Math.min(2 + Math.floor(attempt / 5), 6))}`;
+  }
+  return slug;
+}
+
+function findReferralEntry(users, ref) {
+  if (typeof ref !== 'string' || !ref || ref.length > 128) return null;
+  const lowered = ref.toLowerCase();
+  return Object.entries(users.users).find(([, user]) => user.referralCode === ref || user.referralSlug === lowered) || null;
+}
+
 function maskReferralPart(value) {
   const characters = Array.from(value);
   return characters.slice(0, Math.min(3, Math.floor(characters.length / 2))).join('') + '***';
@@ -649,7 +668,9 @@ function getAdminUserOverview(email, user) {
     withdrawals: Array.isArray(user.withdrawals) ? user.withdrawals : [],
     recommitments: Array.isArray(user.recommitments) ? user.recommitments : [],
     referralCode,
-    referralLink: referralCode ? `/?ref=${encodeURIComponent(referralCode)}` : null,
+    referralLink: user.referralSlug
+      ? `/register/${encodeURIComponent(user.referralSlug)}`
+      : (referralCode ? `/?ref=${encodeURIComponent(referralCode)}` : null),
     referrals: Array.isArray(user.referrals) ? user.referrals : []
   };
 }
@@ -2066,6 +2087,28 @@ function createServer(options = {}) {
       }
       const users = usersResult.users;
 
+      const registerPageMatch = request.method === 'GET' && url.pathname.match(/^\/register\/([^/]+)\/?$/);
+      if (registerPageMatch) {
+        let ref = '';
+        try { ref = decodeURIComponent(registerPageMatch[1]); } catch { ref = ''; }
+        const referrer = findReferralEntry(users, ref);
+        let html = await fs.readFile(path.join(__dirname, 'public', 'index.html'), 'utf8');
+        if (referrer) {
+          const escapeAttr = (value) => String(value).replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
+          const referrerName = String(referrer[1].name || '').trim().split(/\s+/)[0];
+          const meta = `<meta property="og:title" content="${escapeAttr(`${referrerName} convidou você para o Amigos de Fé`)}">\n`
+            + `<meta property="og:description" content="${escapeAttr(`Crie sua conta pelo convite de ${referrerName}.`)}">\n`
+            + '<meta property="og:type" content="website">\n';
+          html = html.replace('</head>', () => `${meta}</head>`);
+        }
+        response.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store'
+        });
+        response.end(html);
+        return;
+      }
+
       if (request.method === 'POST' && url.pathname === '/api/forgot-password') {
         const body = await readBody(request);
         const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
@@ -2305,9 +2348,7 @@ function createServer(options = {}) {
         const latestUsers = supabaseStore
           ? await withStoreWrite(() => loadCurrentUsers(users))
           : users;
-        const referralEntry = referralCode && referralCode.length <= 128
-          ? Object.entries(latestUsers.users).find(([, user]) => user.referralCode === referralCode)
-          : null;
+        const referralEntry = findReferralEntry(latestUsers, referralCode);
         if (body.referralCode !== undefined && (typeof body.referralCode !== 'string' || !referralEntry)) {
           throw new HttpError(400, 'O link de indicação é inválido ou não está mais disponível.', 'INVALID_REFERRAL');
         }
@@ -2357,7 +2398,7 @@ function createServer(options = {}) {
               throw new HttpError(409, 'CPF já cadastrado.', 'CPF_IN_USE');
             }
             const currentReferrer = referralEntry && current.users[referralEntry[0]];
-            if (referralEntry && (!currentReferrer || currentReferrer.referralCode !== referralCode ||
+            if (referralEntry && (!currentReferrer || currentReferrer.referralCode !== referralEntry[1].referralCode ||
                 (referralEntry[1].accountGeneration &&
                   currentReferrer.accountGeneration !== referralEntry[1].accountGeneration))) {
               throw new HttpError(400, 'O link de indicação é inválido ou não está mais disponível.', 'INVALID_REFERRAL');
@@ -2813,21 +2854,26 @@ function createServer(options = {}) {
       if (request.method === 'GET' && url.pathname === '/api/referrals') {
         const user = email && users.users[email];
         if (!user) throw new HttpError(401, 'Entre na sua conta para ver suas indicações.', 'AUTHENTICATION_REQUIRED');
-        if (!user.referralCode) {
+        if (!user.referralCode || !user.referralSlug) {
           await withStoreWrite(async () => {
-            if (user.referralCode) return;
-            user.referralCode = createReferralCode(users);
+            const previousCode = user.referralCode;
+            const previousSlug = user.referralSlug;
+            if (!user.referralCode) user.referralCode = createReferralCode(users);
+            if (!user.referralSlug) user.referralSlug = createReferralSlug(users, user);
             try {
               await writeUsers(users);
             } catch (error) {
-              delete user.referralCode;
+              user.referralCode = previousCode;
+              user.referralSlug = previousSlug;
+              if (previousCode === undefined) delete user.referralCode;
+              if (previousSlug === undefined) delete user.referralSlug;
               throw getUserStoreWriteError(error, 'salvar o código de indicação');
             }
           });
         }
         response.setHeader('Cache-Control', 'no-store');
         sendJson(response, 200, {
-          referralLink: `/?ref=${encodeURIComponent(user.referralCode)}`,
+          referralLink: `/register/${encodeURIComponent(user.referralSlug)}`,
           referrals: getReferralUsers(users, email, user).map(maskReferral)
         });
         return;
