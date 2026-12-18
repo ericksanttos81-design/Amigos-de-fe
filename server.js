@@ -529,12 +529,6 @@ function normalizePositionLocks(value) {
   return locks;
 }
 
-function normalizeSupportWhatsapp(value) {
-  let digits = String(value || '').replace(/\D/g, '');
-  if (digits.length === 10 || digits.length === 11) digits = `55${digits}`;
-  return /^55\d{10,11}$/.test(digits) ? digits : '';
-}
-
 function createReferralCode(users) {
   let referralCode;
   do {
@@ -1224,21 +1218,6 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     );
   }
 
-  async function loadSupportWhatsapp() {
-    const rows = await request('amigos_configuracoes', 'GET', '?setting_name=eq.support_whatsapp&select=setting_value');
-    return Array.isArray(rows) && rows.length && rows[0].setting_value ? (rows[0].setting_value.number || '') : '';
-  }
-
-  async function saveSupportWhatsapp(number) {
-    await request(
-      'amigos_configuracoes',
-      'POST',
-      '?on_conflict=setting_name',
-      [{ setting_name: 'support_whatsapp', setting_value: { number }, updated_at: new Date().toISOString() }],
-      'resolution=merge-duplicates,return=minimal'
-    );
-  }
-
   async function loadCash() {
     const [rows, totals, settings] = await Promise.all([
       request('amigos_caixa', 'GET',
@@ -1428,7 +1407,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
-  return { load, save, createUser, loadPaymentPlans, savePaymentPlans, loadPositionLocks, savePositionLocks, loadSupportWhatsapp, saveSupportWhatsapp, loadAppDownloadUrl, saveAppDownloadUrl, saveRecommitmentConfig, saveRecommitmentRequest, decideRecommitment, loadCash, saveCash, setCashAutomatic, setTenCashAutomatic, resetTestData, approvePurchase, getReferralBonus, setReferralBonus, approveReferredPurchase, processCashStep, approveCyclePosition, approveCycleRepurchase, approveCycleReentry, approveCycleStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteUser };
+  return { load, save, createUser, loadPaymentPlans, savePaymentPlans, loadPositionLocks, savePositionLocks, loadAppDownloadUrl, saveAppDownloadUrl, saveRecommitmentConfig, saveRecommitmentRequest, decideRecommitment, loadCash, saveCash, setCashAutomatic, setTenCashAutomatic, resetTestData, approvePurchase, getReferralBonus, setReferralBonus, approveReferredPurchase, processCashStep, approveCyclePosition, approveCycleRepurchase, approveCycleReentry, approveCycleStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteUser };
 }
 
 function createRecoveryEmailSender(env = process.env) {
@@ -1637,7 +1616,6 @@ function createServer(options = {}) {
     ? options.sendRecoveryEmail
     : createRecoveryEmailSender();
   let positionLocks = normalizePositionLocks(null);
-  let supportWhatsapp = '';
   const loadPersistentUsers = supabaseStore
     ? supabaseStore.load(usersFilePath)
     : loadUsers(usersFilePath);
@@ -1654,12 +1632,6 @@ function createServer(options = {}) {
           return null;
         })
         : users.positionLocks);
-      supportWhatsapp = normalizeSupportWhatsapp(supabaseStore
-        ? await supabaseStore.loadSupportWhatsapp().catch((error) => {
-          console.error('Falha ao carregar WhatsApp de suporte:', error);
-          return '';
-        })
-        : users.supportWhatsapp);
       const idsBackfilled = backfillPurchaseIds(users);
       if (synchronizeAdministratorRoles(users) || idsBackfilled) {
         await persistUsers(users);
@@ -2354,11 +2326,6 @@ function createServer(options = {}) {
       if (request.method === 'POST' && url.pathname === '/api/logout') {
         clearSession(request, response, authenticatedSessions);
         sendJson(response, 200, { authenticated: false });
-        return;
-      }
-
-      if (request.method === 'GET' && url.pathname === '/api/support-whatsapp') {
-        sendJson(response, 200, { number: supportWhatsapp });
         return;
       }
 
@@ -4058,34 +4025,6 @@ function createServer(options = {}) {
         return;
       }
 
-      if (request.method === 'POST' && url.pathname === '/api/admin/support-whatsapp') {
-        if (!email || !users.users[email]) {
-          throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
-        }
-        if (!isAuthorizedAdministrator(users.users[email], email)) {
-          throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
-        }
-        const body = await readBody(request);
-        const number = normalizeSupportWhatsapp(body.number);
-        if (!number) {
-          throw new HttpError(400, 'Informe um número de WhatsApp válido com DDD.', 'INVALID_SUPPORT_WHATSAPP');
-        }
-        try {
-          if (supabaseStore) {
-            await supabaseStore.saveSupportWhatsapp(number);
-          } else {
-            users.supportWhatsapp = number;
-            await writeUsers(users);
-          }
-        } catch (error) {
-          console.error('Falha ao salvar WhatsApp de suporte:', error);
-          throw new HttpError(503, 'Não foi possível salvar o WhatsApp de suporte.', 'SUPPORT_WHATSAPP_STORAGE_FAILED');
-        }
-        supportWhatsapp = number;
-        sendJson(response, 200, { number });
-        return;
-      }
-
       if (request.method === 'POST' && url.pathname === '/api/admin/position-locks') {
         if (!email || !users.users[email]) {
           throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
@@ -4136,7 +4075,6 @@ function createServer(options = {}) {
         sendJson(response, 200, {
           queueList,
           positionLocks: normalizePositionLocks(positionLocks),
-          supportWhatsapp,
           cycleQueueList,
           extraPaymentPlans: getExtraPaymentPlans(users, cycleQueueList),
           users: Object.entries(users.users).map(([userEmail, user]) => ({
