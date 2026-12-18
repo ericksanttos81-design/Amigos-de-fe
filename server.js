@@ -1606,6 +1606,38 @@ function createServer(options = {}) {
   const registeringCpfs = new Set();
   const pendingLocalUserDeletions = new Set();
   const recoveryRequests = new Map();
+  const manualResetCooldown = new Map();
+  const manualResetIpHits = new Map();
+  const MANUAL_RESET_TTL_MS = 30 * 60 * 1000;
+  const MANUAL_RESET_IP_WINDOW_MS = 10 * 60 * 1000;
+  const MANUAL_RESET_IP_LIMIT = 10;
+  const manualResetsPath = path.join(path.dirname(usersFilePath), `${path.basename(usersFilePath, '.json')}.password-resets.json`);
+  async function loadManualResets() {
+    try {
+      const parsed = JSON.parse(await fs.readFile(manualResetsPath, 'utf8'));
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (error) {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    }
+  }
+  async function saveManualResets(resets) {
+    const tmp = `${manualResetsPath}.${process.pid}.tmp`;
+    await fs.writeFile(tmp, JSON.stringify(resets.slice(-500), null, 2));
+    await fs.rename(tmp, manualResetsPath);
+  }
+  function createManualReset(userEmail, user, now) {
+    return {
+      id: randomUUID(),
+      email: userEmail,
+      contact: typeof user.phone === 'string' ? user.phone : '',
+      code: String(randomInt(0, 1_000_000)).padStart(6, '0'),
+      status: 'pendente',
+      attempts: 0,
+      createdAt: now,
+      expiresAt: now + MANUAL_RESET_TTL_MS
+    };
+  }
   async function loadCurrentUsers(users) {
     if (!supabaseStore) return users;
     try {
@@ -2147,6 +2179,97 @@ function createServer(options = {}) {
         return;
       }
 
+      if (request.method === 'POST' && url.pathname === '/api/auth/forgot-password') {
+        const body = await readBody(request);
+        const identifier = typeof body.identifier === 'string' ? body.identifier.trim().toLowerCase() : '';
+        if (!identifier || identifier.length > 254) {
+          throw new HttpError(400, 'Informe seu e-mail ou WhatsApp.', 'INVALID_IDENTIFIER');
+        }
+        const now = Date.now();
+        const ip = request.socket.remoteAddress || 'unknown';
+        const ipHits = (manualResetIpHits.get(ip) || []).filter((time) => now - time < MANUAL_RESET_IP_WINDOW_MS);
+        if (ipHits.length >= MANUAL_RESET_IP_LIMIT) {
+          throw new HttpError(429, 'Muitas solicitações. Tente novamente mais tarde.', 'RESET_RATE_LIMIT');
+        }
+        ipHits.push(now);
+        manualResetIpHits.set(ip, ipHits);
+
+        const neutral = { requested: true, message: 'Se a conta existir, o ADM enviará um código pelo WhatsApp.' };
+        const digits = identifier.replace(/\D/g, '');
+        const entry = Object.entries(users.users).find(([userEmail, user]) => {
+          if (isAuthorizedAdministrator(user, userEmail)) return false;
+          if (userEmail === identifier) return true;
+          const phone = typeof user.phone === 'string' ? user.phone.replace(/\D/g, '') : '';
+          return digits.length >= 10 && phone && (phone === digits || phone === `55${digits}` || phone.endsWith(digits));
+        });
+        const lastAt = entry ? manualResetCooldown.get(entry[0]) : 0;
+        if (!entry || (lastAt && now - lastAt < RESET_REQUEST_COOLDOWN_MS)) {
+          sendJson(response, 200, neutral);
+          return;
+        }
+        manualResetCooldown.set(entry[0], now);
+        await withStoreWrite(async () => {
+          const resets = await loadManualResets();
+          for (const item of resets) if (item.email === entry[0] && item.status !== 'usado') item.status = 'usado';
+          resets.push(createManualReset(entry[0], entry[1], now));
+          await saveManualResets(resets);
+        });
+        sendJson(response, 200, neutral);
+        return;
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/auth/reset-password') {
+        const body = await readBody(request);
+        const identifier = typeof body.identifier === 'string' ? body.identifier.trim().toLowerCase() : '';
+        const code = typeof body.code === 'string' ? body.code.trim() : '';
+        const password = typeof body.password === 'string' ? body.password : '';
+        if (!identifier || identifier.length > 254) {
+          throw new HttpError(400, 'Informe seu e-mail ou WhatsApp.', 'INVALID_IDENTIFIER');
+        }
+        if (!/^\d{6}$/.test(code)) {
+          throw new HttpError(400, 'Informe o código de 6 dígitos.', 'INVALID_RESET_CODE');
+        }
+        if (password.length < 8 || password.length > 128) {
+          throw new HttpError(400, 'A nova senha deve ter entre 8 e 128 caracteres.', 'INVALID_PASSWORD');
+        }
+        const invalid = () => new HttpError(400, 'Código inválido ou expirado. Solicite um novo código.', 'INVALID_RESET_CODE');
+        const digits = identifier.replace(/\D/g, '');
+        const saltForPassword = randomBytes(16);
+        const passwordHash = await scryptAsync(password, saltForPassword, 64);
+        await withStoreWrite(async () => {
+          const resets = await loadManualResets();
+          const now = Date.now();
+          const candidates = resets.filter((item) => {
+            if (item.status === 'usado' || item.expiresAt <= now) return false;
+            const user = users.users[item.email];
+            const phone = user && typeof user.phone === 'string' ? user.phone.replace(/\D/g, '') : '';
+            return item.email === identifier || (digits.length >= 10 && phone && (phone === digits || phone === `55${digits}` || phone.endsWith(digits)));
+          });
+          const item = candidates[candidates.length - 1];
+          if (!item || !users.users[item.email]) throw invalid();
+          const a = Buffer.from(item.code);
+          const b = Buffer.from(code);
+          if (a.length !== b.length || !timingSafeEqual(a, b)) {
+            item.attempts = (item.attempts || 0) + 1;
+            if (item.attempts >= RESET_CODE_MAX_ATTEMPTS) item.status = 'usado';
+            await saveManualResets(resets);
+            throw invalid();
+          }
+          const user = users.users[item.email];
+          user.passwordHash = `${saltForPassword.toString('hex')}:${passwordHash.toString('hex')}`;
+          delete user.passwordReset;
+          await writeUsers(users);
+          item.status = 'usado';
+          item.usedAt = now;
+          await saveManualResets(resets);
+          for (const [sessionId, sessionEmail] of authenticatedSessions) {
+            if (sessionEmail === item.email) authenticatedSessions.delete(sessionId);
+          }
+        });
+        sendJson(response, 200, { passwordUpdated: true });
+        return;
+      }
+
       if (request.method === 'POST' && url.pathname === '/api/register') {
         const body = await readBody(request);
         const name = typeof body.name === 'string' ? body.name.trim() : '';
@@ -2549,6 +2672,55 @@ function createServer(options = {}) {
         if (!result.duplicate && body.decision === 'aprovado') requestAutomaticProcessing(users);
         sendJson(response, 200, result);
         return;
+      }
+
+      const manualResetRoute = url.pathname.match(/^\/api\/admin\/password-resets(?:\/([\w-]+)\/(mark-sent|regenerate))?$/);
+      if (manualResetRoute) {
+        if (!email || !users.users[email]) {
+          throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
+        }
+        if (!isAuthorizedAdministrator(users.users[email], email)) {
+          throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
+        }
+        const [, resetId, action] = manualResetRoute;
+        const publicReset = (item) => {
+          const user = users.users[item.email];
+          const expired = item.status !== 'usado' && item.expiresAt <= Date.now();
+          return {
+            id: item.id,
+            name: user ? user.name : '',
+            email: item.email,
+            phone: user && typeof user.phone === 'string' ? user.phone.replace(/\D/g, '') : '',
+            code: item.status === 'usado' ? '' : item.code,
+            status: item.status,
+            expired,
+            createdAt: item.createdAt,
+            expiresAt: item.expiresAt
+          };
+        };
+        if (!resetId && request.method === 'GET') {
+          const resets = await withStoreWrite(() => loadManualResets());
+          response.setHeader('Cache-Control', 'no-store');
+          sendJson(response, 200, { resets: resets.slice().reverse().map(publicReset) });
+          return;
+        }
+        if (resetId && request.method === 'POST') {
+          const item = await withStoreWrite(async () => {
+            const resets = await loadManualResets();
+            const found = resets.find((entry) => entry.id === resetId);
+            if (!found) throw new HttpError(404, 'Pedido não encontrado.', 'PASSWORD_RESET_NOT_FOUND');
+            if (found.status === 'usado') throw new HttpError(409, 'Código já utilizado.', 'PASSWORD_RESET_USED');
+            if (action === 'mark-sent') {
+              found.status = 'enviado';
+            } else {
+              Object.assign(found, createManualReset(found.email, users.users[found.email] || {}, Date.now()), { id: found.id });
+            }
+            await saveManualResets(resets);
+            return found;
+          });
+          sendJson(response, 200, { reset: publicReset(item) });
+          return;
+        }
       }
 
       if (request.method === 'GET' && url.pathname === '/api/support-whatsapp') {

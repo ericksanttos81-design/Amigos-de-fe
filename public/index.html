@@ -727,6 +727,7 @@
         <button type="submit">Entrar</button>
         <div class="auth-links">
           <button id="forgot-password-button" class="auth-link" type="button">Esqueci a senha</button>
+          <button id="whatsapp-reset-open" class="auth-link" type="button">Recuperar senha com código do WhatsApp</button>
         </div>
       </form>
       <form id="register-form" class="auth-form" autocomplete="on" hidden>
@@ -783,6 +784,30 @@
       </form>
       <p id="auth-message" class="auth-message" role="alert" aria-live="polite"></p>
     </section>
+
+    <dialog id="whatsapp-reset-dialog" class="card" aria-labelledby="whatsapp-reset-title" style="max-width:420px;width:calc(100% - 32px)">
+      <h2 id="whatsapp-reset-title">Recuperar senha</h2>
+      <form id="whatsapp-reset-request" class="auth-form">
+        <label class="field">E-mail ou WhatsApp cadastrado
+          <input name="identifier" type="text" maxlength="254" autocomplete="username" required>
+        </label>
+        <button type="submit">Solicitar código</button>
+      </form>
+      <form id="whatsapp-reset-form" class="auth-form" hidden>
+        <label class="field">Código de 6 dígitos
+          <input name="code" type="text" inputmode="numeric" pattern="\d{6}" maxlength="6" autocomplete="one-time-code" required>
+        </label>
+        <label class="field">Nova senha
+          <input name="password" type="password" minlength="8" maxlength="128" autocomplete="new-password" required>
+        </label>
+        <label class="field">Confirmar nova senha
+          <input name="confirmPassword" type="password" minlength="8" maxlength="128" autocomplete="new-password" required>
+        </label>
+        <button type="submit">Redefinir senha</button>
+      </form>
+      <p id="whatsapp-reset-message" class="auth-message" role="status" aria-live="polite"></p>
+      <button id="whatsapp-reset-close" class="secondary" type="button">Fechar</button>
+    </dialog>
 
     <section id="recovery-screen" class="card auth-card" aria-labelledby="recovery-title" hidden>
       <div class="recovery-heading">
@@ -881,6 +906,7 @@
         <button class="admin-tab" type="button" role="tab" data-admin-tab="pix" aria-selected="false" aria-controls="admin-section-pix">Configuração de Pix</button>
         <button class="admin-tab" type="button" role="tab" data-admin-tab="app" aria-selected="false" aria-controls="admin-section-app">Aplicativo</button>
         <button class="admin-tab" type="button" role="tab" data-admin-tab="support" aria-selected="false" aria-controls="admin-section-support">Suporte WhatsApp</button>
+        <button class="admin-tab" type="button" role="tab" data-admin-tab="passwords" aria-selected="false" aria-controls="admin-section-passwords">Senhas</button>
         <button class="admin-tab" type="button" role="tab" data-admin-tab="positions" aria-selected="false" aria-controls="admin-section-positions">Total de posições</button>
         <button class="admin-tab" type="button" role="tab" data-admin-tab="queues" aria-selected="false" aria-controls="admin-section-queues">Filas</button>
         <button class="admin-tab" type="button" role="tab" data-admin-tab="withdrawals" aria-selected="false" aria-controls="admin-section-withdrawals">Saques</button>
@@ -1000,6 +1026,17 @@
           <button type="submit">Salvar WhatsApp</button>
         </form>
         <p id="admin-support-message" class="admin-message" role="status" aria-live="polite"></p>
+      </section>
+      <section id="admin-section-passwords" class="admin-section" role="tabpanel" data-admin-section="passwords" aria-labelledby="admin-title" hidden>
+        <h2>Senhas</h2>
+        <p class="admin-section-description">Pedidos de recuperação de senha. Envie o código manualmente pelo WhatsApp; ele vale 30 minutos e só pode ser usado uma vez.</p>
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead><tr><th>Usuário</th><th>WhatsApp</th><th>Código</th><th>Status</th><th>Validade</th><th>Ações</th></tr></thead>
+            <tbody id="admin-passwords-body"></tbody>
+          </table>
+        </div>
+        <p id="admin-passwords-message" class="admin-message" role="status" aria-live="polite"></p>
       </section>
       <section id="admin-section-positions" class="admin-section" role="tabpanel" data-admin-section="positions" aria-labelledby="admin-title" hidden>
         <h2>Total de posições</h2>
@@ -4028,6 +4065,106 @@
     cashDialog.addEventListener('close', () => selectAdminTab(previousAdminTab));
     cashForms.forEach((form) => form.addEventListener('submit', saveCashEntry));
     adminPixForm.addEventListener('submit', saveAdminPaymentPlans);
+    const waResetDialog = document.querySelector('#whatsapp-reset-dialog');
+    const waResetRequestForm = document.querySelector('#whatsapp-reset-request');
+    const waResetForm = document.querySelector('#whatsapp-reset-form');
+    const waResetMessage = document.querySelector('#whatsapp-reset-message');
+    let waResetIdentifier = '';
+    document.querySelector('#whatsapp-reset-open').addEventListener('click', () => {
+      waResetRequestForm.reset();
+      waResetForm.reset();
+      waResetRequestForm.hidden = false;
+      waResetForm.hidden = true;
+      waResetMessage.textContent = '';
+      waResetRequestForm.elements.identifier.value = loginForm.querySelector('input[name="email"]').value.trim();
+      waResetDialog.showModal();
+    });
+    document.querySelector('#whatsapp-reset-close').addEventListener('click', () => waResetDialog.close());
+    waResetRequestForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      waResetMessage.textContent = '';
+      try {
+        waResetIdentifier = waResetRequestForm.elements.identifier.value.trim();
+        const result = await request('/api/auth/forgot-password', {
+          method: 'POST',
+          body: JSON.stringify({ identifier: waResetIdentifier })
+        });
+        waResetRequestForm.hidden = true;
+        waResetForm.hidden = false;
+        waResetMessage.textContent = `${result.message} O código vale 30 minutos.`;
+        waResetForm.elements.code.focus();
+      } catch (error) {
+        waResetMessage.textContent = error.message;
+      }
+    });
+    waResetForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      waResetMessage.textContent = '';
+      try {
+        const values = Object.fromEntries(new FormData(waResetForm));
+        if (values.password !== values.confirmPassword) throw new Error('As novas senhas não coincidem.');
+        await request('/api/auth/reset-password', {
+          method: 'POST',
+          body: JSON.stringify({ identifier: waResetIdentifier, code: values.code, password: values.password })
+        });
+        waResetDialog.close();
+        selectAuthTab('login');
+        authMessage.textContent = 'Senha atualizada. Entre com sua nova senha.';
+      } catch (error) {
+        waResetMessage.textContent = error.message;
+      }
+    });
+
+    const adminPasswordsBody = document.querySelector('#admin-passwords-body');
+    const adminPasswordsMessage = document.querySelector('#admin-passwords-message');
+    let adminPasswordResets = [];
+    function passwordResetText(item) {
+      return `Olá${item.name ? `, ${item.name}` : ''}! Seu código temporário para redefinir a senha é ${item.code}. Ele vale por 30 minutos e só pode ser usado uma vez. Não compartilhe este código.`;
+    }
+    async function loadPasswordResets() {
+      adminPasswordsMessage.textContent = '';
+      try {
+        const { resets } = await request('/api/admin/password-resets');
+        adminPasswordResets = resets;
+        adminPasswordsBody.innerHTML = resets.length ? resets.map((item) => {
+          const status = item.status === 'usado' ? 'usado' : item.expired ? `${item.status} (expirado)` : item.status;
+          const active = item.status !== 'usado';
+          return `<tr><td>${escapeHtml(item.name || '-')}<br>${escapeHtml(item.email)}</td>`
+            + `<td>${escapeHtml(item.phone || '-')}</td>`
+            + `<td>${escapeHtml(item.code || '-')}</td>`
+            + `<td>${escapeHtml(status)}</td>`
+            + `<td>${escapeHtml(new Date(item.expiresAt).toLocaleString('pt-BR'))}</td>`
+            + `<td>${active ? `<button type="button" data-reset-action="copy" data-reset-id="${escapeHtml(item.id)}">Copiar mensagem</button> `
+              + `<button type="button" data-reset-action="whatsapp" data-reset-id="${escapeHtml(item.id)}"${item.phone ? '' : ' disabled'}>Abrir WhatsApp</button> `
+              + `<button type="button" data-reset-action="regenerate" data-reset-id="${escapeHtml(item.id)}">Gerar novo código</button> `
+              + `<button type="button" data-reset-action="mark-sent" data-reset-id="${escapeHtml(item.id)}">Marcar como enviado</button>` : '-'}</td></tr>`;
+        }).join('') : '<tr><td colspan="6">Nenhum pedido de recuperação.</td></tr>';
+      } catch (error) {
+        adminPasswordsMessage.textContent = error.message;
+      }
+    }
+    adminTabButtons.find((tab) => tab.dataset.adminTab === 'passwords').addEventListener('click', loadPasswordResets);
+    adminPasswordsBody.addEventListener('click', async (event) => {
+      const button = event.target.closest('button[data-reset-action]');
+      if (!button) return;
+      const item = adminPasswordResets.find((entry) => entry.id === button.dataset.resetId);
+      if (!item) return;
+      const action = button.dataset.resetAction;
+      try {
+        if (action === 'copy') {
+          await navigator.clipboard.writeText(passwordResetText(item));
+          adminPasswordsMessage.textContent = 'Mensagem copiada.';
+        } else if (action === 'whatsapp') {
+          window.open(`https://wa.me/${item.phone}?text=${encodeURIComponent(passwordResetText(item))}`, '_blank', 'noopener');
+        } else {
+          await request(`/api/admin/password-resets/${encodeURIComponent(item.id)}/${action}`, { method: 'POST', body: '{}' });
+          await loadPasswordResets();
+        }
+      } catch (error) {
+        adminPasswordsMessage.textContent = error.message;
+      }
+    });
+
     const supportWhatsapp = document.querySelector('#support-whatsapp');
     const adminSupportForm = document.querySelector('#admin-support-form');
     const adminSupportNumber = document.querySelector('#admin-support-number');
