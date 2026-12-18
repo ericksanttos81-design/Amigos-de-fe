@@ -4303,9 +4303,6 @@ function createServer(options = {}) {
               }
             );
           }
-          if ([5, 10].includes(positionValue) && normalizePositionLocks(positionLocks)[positionValue]) {
-            throw new HttpError(403, `Posição de R$ ${positionValue} bloqueada no momento.`, 'POSITION_VALUE_LOCKED');
-          }
           startPosition(currentState, now, amount, positionValue, confirmationId);
           currentState.positionPurchaseCooldownStartedAt = now.getTime() + POSITION_PURCHASE_PENDING_MS;
           currentState.positionPurchaseCooldownUntil =
