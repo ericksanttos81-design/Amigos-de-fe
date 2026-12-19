@@ -1,4 +1,5 @@
--- Execute depois de supabase-caixa-automatico.sql e dos demais scripts de ciclos.
+-- Execute depois de supabase-caixa-automatico.sql e dos demais scripts de ciclos, antes de atualizar o servidor.
+begin;
 insert into public.amigos_configuracoes (setting_name, setting_value)
 values ('referral_bonus', '{"enabled":false}'::jsonb)
 on conflict (setting_name) do nothing;
@@ -80,6 +81,7 @@ declare
   purchase jsonb;
   purchase_index bigint;
   referrer_email text;
+  referred_user_id text;
   enabled jsonb;
   first_activation boolean;
   result jsonb;
@@ -104,6 +106,7 @@ begin
     raise exception 'Compra de indicação inválida';
   end if;
   referrer_email := current_data->>'referredBy';
+  referred_user_id := coalesce(nullif(btrim(current_data->>'accountGeneration'), ''), p_email);
   first_activation := coalesce(referrer_email, '') <> ''
     and purchase->'everApproved' is distinct from 'true'::jsonb
     and purchase->'referralFirstActivation' is distinct from 'true'::jsonb
@@ -128,8 +131,12 @@ begin
       if referrer_data is not null and exists (
         select 1 from jsonb_array_elements(coalesce(referrer_data->'state'->'positionPurchases', '[]'::jsonb)) item
         where item->>'source' is distinct from 'referral_bonus'
-          and (item->>'status' = 'aprovado' or item->'everApproved' = 'true'::jsonb
-            or exists (select 1 from public.amigos_caixa where purchase_id = item->>'id'))
+          and item->>'status' = 'aprovado'
+          and (case when jsonb_typeof(item->'unitValue') = 'number' then (item->>'unitValue')::numeric end) in (5, 10)
+          and (case when jsonb_typeof(item->'quantity') = 'number' then (item->>'quantity')::numeric end) in (1, 2, 3)
+      ) and not exists (
+        select 1 from jsonb_array_elements(coalesce(referrer_data->'state'->'positionPurchases', '[]'::jsonb)) item
+        where item->>'source' = 'referral_bonus' and item->>'referredUserId' = referred_user_id
       ) then
         select coalesce(max(value), 0) into latest from (
           select coalesce((item->>'approvedAt')::bigint, 0) as value
@@ -146,7 +153,7 @@ begin
         bonus := jsonb_build_object(
           'id', p_bonus_id::text, 'date', (clock_timestamp() at time zone 'America/Sao_Paulo')::date::text,
           'unitValue', 5, 'quantity', 1, 'status', 'aprovado', 'balanceCredited', false,
-          'approvedAt', bonus_time, 'source', 'referral_bonus'
+          'approvedAt', bonus_time, 'source', 'referral_bonus', 'referredUserId', referred_user_id
         );
         update public.amigos_usuarios
           set user_data = jsonb_set(user_data, '{state,positionPurchases}',
@@ -188,6 +195,7 @@ begin
         or next_item->'quantity' is distinct from previous_item->'quantity'
         or next_item->'approvedAt' is distinct from previous_item->'approvedAt'
         or next_item->'balanceCredited' is distinct from 'false'::jsonb
+        or next_item->'referredUserId' is distinct from previous_item->'referredUserId'
       )) then
       raise exception 'Não é permitido sobrescrever o histórico de bônus de indicação';
     end if;
@@ -206,3 +214,4 @@ revoke all on function public.amigos_aprovar_compra_com_indicacao(text, text, te
   from public, anon, authenticated;
 grant execute on function public.amigos_aprovar_compra_com_indicacao(text, text, text, jsonb, jsonb, bigint, jsonb, uuid) to service_role;
 revoke all on function public.amigos_preservar_bonus_indicacao() from public, anon, authenticated;
+commit;

@@ -339,6 +339,18 @@ function getPositionPurchaseSummary(state) {
   return summary;
 }
 
+function isActiveReferralPurchase(purchase) {
+  return Boolean(purchase && purchase.source !== 'referral_bonus' && purchase.status === 'aprovado' &&
+    [5, 10].includes(purchase.unitValue) && Number.isInteger(purchase.quantity) &&
+    purchase.quantity >= 1 && purchase.quantity <= 3);
+}
+
+function getReferredUserId(user, email) {
+  return typeof user.accountGeneration === 'string' && user.accountGeneration.trim()
+    ? user.accountGeneration.trim()
+    : email;
+}
+
 function getCycleReentries(state) {
   const entries = !state || state.cycleReentries === undefined ? [] : state.cycleReentries;
   if (!Array.isArray(entries)) throw new Error('Histórico de recompras inválido.');
@@ -3374,16 +3386,18 @@ function createServer(options = {}) {
                 setFirstActivation = true;
                 const referrer = users.users[owner.referredBy];
                 const referrerPurchases = referrer && referrer.state && referrer.state.positionPurchases;
+                const referredUserId = getReferredUserId(owner, ownerEmail);
                 if (users.referralBonusEnabled === true && referrer && referrer !== owner &&
-                    Array.isArray(referrerPurchases) && referrerPurchases.some((purchase) =>
-                      purchase.source !== 'referral_bonus' && wasApproved(purchase))) {
+                    Array.isArray(referrerPurchases) && referrerPurchases.some(isActiveReferralPurchase) &&
+                    !referrerPurchases.some((purchase) => purchase && purchase.source === 'referral_bonus' &&
+                      purchase.referredUserId === referredUserId)) {
                   if (!Number.isSafeInteger(found.approvedAt + 1)) throw new Error('Ordem da fila inválida.');
                   bonusOwner = referrer;
                   previousBonusPurchases = referrerPurchases;
                   bonusPurchase = {
                     id: randomUUID(), date: getPositionDay(new Date()), unitValue: 5, quantity: 1,
                     status: 'aprovado', balanceCredited: false, approvedAt: found.approvedAt + 1,
-                    source: 'referral_bonus'
+                    source: 'referral_bonus', referredUserId
                   };
                 }
               }
@@ -3460,6 +3474,7 @@ function createServer(options = {}) {
                         !users.users[saved.referrerEmail] || !Array.isArray(users.users[saved.referrerEmail].state?.positionPurchases) ||
                         saved.bonus.source !== 'referral_bonus' || saved.bonus.unitValue !== 5 ||
                         saved.bonus.quantity !== 1 || saved.bonus.status !== 'aprovado' ||
+                        saved.bonus.referredUserId !== getReferredUserId(owner, ownerEmail) ||
                         saved.bonus.balanceCredited !== false || saved.bonus.id !== bonusId ||
                         typeof saved.bonus.date !== 'string' ||
                         !Number.isSafeInteger(saved.bonus.approvedAt) || saved.bonus.approvedAt <= found.approvedAt))) {
