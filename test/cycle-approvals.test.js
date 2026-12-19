@@ -36,6 +36,91 @@ async function login(url, email) {
   return response.headers.get('set-cookie').split(';', 1)[0];
 }
 
+test('compras novas aguardam dois compradores distintos e geram uma recompra consolidada', async (context) => {
+  for (const automatic of [false, true]) {
+    for (const quantity of [1, 2, 3]) {
+      await context.test(`${automatic ? 'automático' : 'manual'}: ${quantity} posição(ões)`, async (scenario) => {
+        const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-consolidated-'));
+        const usersFilePath = path.join(directory, 'users.json');
+        const users = makeUsers();
+        const makeState = (purchases) => ({ ...createInitialState(), positionPurchases: purchases });
+        const pending = (id, amount = 1) => ({ id, unitValue: 5, quantity: amount, status: 'pendente' });
+        users[userEmail].state = makeState([pending('main', quantity)]);
+        for (const [email, purchases] of [
+          ['buyer-b@example.com', [pending('b1'), pending('b2')]],
+          ['buyer-c@example.com', [pending('c1')]]
+        ]) {
+          users[email] = { email, name: email, passwordHash: users[userEmail].passwordHash, state: makeState(purchases) };
+        }
+        await fs.writeFile(usersFilePath, JSON.stringify({ users }));
+        const server = createServer({ usersFilePath, supabaseEnabled: false });
+        await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+        scenario.after(async () => {
+          await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+          await fs.rm(directory, { recursive: true, force: true });
+        });
+        const url = `http://127.0.0.1:${server.address().port}`;
+        const adminCookie = await login(url, adminEmail);
+        const userCookie = await login(url, userEmail);
+        const get = async (route, cookie = adminCookie) => {
+          const response = await fetch(`${url}${route}`, { headers: { Cookie: cookie } });
+          assert.equal(response.status, 200);
+          return response.json();
+        };
+        const post = (route, body) => fetch(`${url}${route}`, {
+          method: 'POST', headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        });
+        const approve = (id) => post(`/api/admin/purchases/${id}/status`, { status: 'aprovado' });
+        if (automatic) assert.equal((await post('/api/admin/cash/automatic', { enabled: true })).status, 200);
+        assert.equal((await approve('main')).status, 200);
+        let overview = await get('/api/admin/overview');
+        let entry = overview.queueList[5].find((item) => item.purchaseId === 'main');
+        assert.equal(overview.queueList[5].filter((item) => item.purchaseId === 'main').length, 1);
+        assert.equal(entry.repurchaseReady, false);
+        assert.equal((await get('/api/state', userCookie)).balance, 0);
+        const decision = {
+          email: userEmail, sourceType: 'purchase', sourceId: 'main',
+          positionIndex: 0, approvedAt: entry.approvedAt
+        };
+        assert.equal((await post('/api/admin/cycle-positions/approve', {
+          email: userEmail, purchaseId: 'main', positionIndex: 0, approvedAt: entry.approvedAt
+        })).status, 409);
+        assert.equal((await post('/api/admin/cycle-repurchases/approve', decision)).status, 409);
+        assert.equal((await approve('b1')).status, 200);
+        assert.equal((await approve('b2')).status, 200);
+        overview = await get('/api/admin/overview');
+        entry = overview.queueList[5].find((item) => item.purchaseId === 'main');
+        assert.equal(entry.repurchaseReady, false);
+        assert.equal((await get('/api/state', userCookie)).balance, 0);
+        assert.equal((await approve('c1')).status, 200);
+        if (!automatic) {
+          const decisions = await Promise.all([
+            post('/api/admin/cycle-repurchases/approve', decision),
+            post('/api/admin/cycle-repurchases/approve', decision)
+          ]);
+          assert.deepEqual(decisions.map((response) => response.status), [200, 200]);
+          assert.deepEqual((await Promise.all(decisions.map((response) => response.json())))
+            .map((result) => result.duplicate).sort(), [false, true]);
+        } else {
+          for (let attempt = 0; attempt < 100; attempt += 1) {
+            if ((await get('/api/state', userCookie)).balance === quantity * 5) break;
+            await new Promise((resolve) => setTimeout(resolve, 20));
+          }
+        }
+        const state = await get('/api/state', userCookie);
+        assert.equal(state.balance, quantity * 5);
+        const reentries = state.cycleReentries.filter((item) => item.sourceId === 'main');
+        assert.equal(reentries.length, 1);
+        assert.equal(reentries[0].quantity, quantity);
+        overview = await get('/api/admin/overview');
+        assert.equal(overview.queueList[5].filter((item) => item.purchaseId === reentries[0].id).length, 1);
+        assert.equal(overview.queueList[5].at(-1).purchaseId, reentries[0].id);
+      });
+    }
+  }
+});
+
 test('impede decisões simultâneas da mesma compra, inclusive após atualização do painel', async () => {
   for (const file of ['index.html', path.join('public', 'index.html')]) {
     const html = await fs.readFile(path.join(__dirname, '..', file), 'utf8');
@@ -681,6 +766,15 @@ test('Ciclos mantém a compra concluída e mostra a recompra com botões indepen
   assert.deepEqual(JSON.parse(JSON.stringify(clicks)), [['initial', {
     email: 'alice@example.com', sourceType: 'purchase', sourceId: 'initial', positionIndex: 0, approvedAt: 2
   }, 'repurchase']]);
+  original.consolidatedQueue = true;
+  original.repurchaseReady = false;
+  render(overview);
+  assert.equal(body.children[1].children[2].children[0].children[0].disabled, true);
+  original.repurchaseReady = true;
+  render(overview);
+  assert.equal(body.children[1].children[2].children[0].children[0].disabled, false);
+  delete original.consolidatedQueue;
+  delete original.repurchaseReady;
   original.repurchaseApproved = true;
   original.position = null;
   original.cycleApproved = true;
@@ -1228,10 +1322,17 @@ test('bloqueio Supabase recupera respostas perdidas sem sobrescrever outro bloqu
   assert.equal(rows.get(userEmail).user_data.state.manualCycleBlock.active, false);
 });
 
-test('aprova cada posição individualmente, sem crédito na compra nem duplicação após reinício', async (context) => {
+test('preserva posições individuais de compras legadas após reinício', async (context) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-cycle-'));
   const usersFilePath = path.join(directory, 'users.json');
-  await fs.writeFile(usersFilePath, JSON.stringify({ users: makeUsers() }));
+  const users = makeUsers();
+  for (const purchase of users[userEmail].state.positionPurchases) {
+    if (purchase.status === 'pendente' && purchase.unitValue === 5) {
+      purchase.status = 'rejeitado';
+      purchase.everApproved = true;
+    }
+  }
+  await fs.writeFile(usersFilePath, JSON.stringify({ users }));
   let server = createServer({ usersFilePath, supabaseEnabled: false });
   const start = () => new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const close = () => new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
@@ -1511,6 +1612,11 @@ test('recompra adiciona uma vaga no fim da fila sem alterar saldo ou compra', as
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-repurchase-'));
   const usersFilePath = path.join(directory, 'users.json');
   const users = makeUsers();
+  for (const purchase of users[userEmail].state.positionPurchases) {
+    if (purchase.status === 'pendente' && purchase.unitValue === 5) {
+      Object.assign(purchase, { status: 'rejeitado', everApproved: true });
+    }
+  }
   const otherState = createInitialState();
   otherState.positionPurchases = [
     { id: 'other', unitValue: 5, quantity: 1, status: 'aprovado', approvedAt: 2 }
@@ -1818,7 +1924,7 @@ test('modo automático respeita ordem, saldo, bloqueio Pix e desbloqueio por com
   users[userEmail].state.positionPurchases = [
     { id: 'five', unitValue: 5, quantity: 1, status: 'aprovado', approvedAt: 1, balanceCredited: false },
     { id: 'wrong', unitValue: 10, quantity: 1, status: 'pendente' },
-    { id: 'matching', unitValue: 5, quantity: 1, status: 'pendente' }
+    { id: 'matching', unitValue: 5, quantity: 1, status: 'rejeitado', everApproved: true }
   ];
   users[userEmail].state.balance = 0;
   const otherState = createInitialState();
@@ -2033,7 +2139,7 @@ test('etapa 1 automática aguarda compra correspondente desbloquear o primeiro u
   state.balance = 0;
   state.positionPurchases = [
     { id: 'initial', unitValue: 5, quantity: 1, status: 'aprovado', approvedAt: 1, balanceCredited: false },
-    { id: 'matching', unitValue: 5, quantity: 1, status: 'pendente' }
+    { id: 'matching', unitValue: 5, quantity: 1, status: 'rejeitado', everApproved: true }
   ];
   state.manualCycleBlock = {
     active: true, id: 'block', sourceType: 'purchase', sourceId: 'initial',

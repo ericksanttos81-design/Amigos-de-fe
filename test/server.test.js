@@ -287,8 +287,8 @@ test('exclusão pelo ADM permite recadastro limpo e preserva o Caixa', async (co
   const cycle = await post('/api/admin/cycle-positions/approve', {
     email, purchaseId: queueEntry.purchaseId, positionIndex: 0, approvedAt: queueEntry.approvedAt
   }, adminCookie);
-  assert.equal(cycle.status, 200);
-  assert.equal((await cycle.json()).balance, 5);
+  assert.equal(cycle.status, 409);
+  assert.equal((await (await fetch(`${base()}/api/state`, { headers: { Cookie: oldCookie } })).json()).balance, 0);
   const cashBefore = await (await fetch(`${base()}/api/admin/cash`, { headers: { Cookie: adminCookie } })).json();
   assert.equal((await post('/api/forgot-password', { email })).status, 200);
   assert.equal((await post('/api/admin/users/delete', { email }, adminCookie)).status, 200);
@@ -804,6 +804,7 @@ test('aprovação Supabase incorpora vaga única de indicação e mantém idempo
     email, name: user.name, cpf: null, pix_key: null, user_data: structuredClone(user)
   }]));
   let rpcCalls = 0;
+  let migrationInstalled = false;
   const reply = (value) => new Response(JSON.stringify(value), { status: 200 });
   const fetchImpl = async (input, options) => {
     const table = new URL(input).pathname.split('/').pop();
@@ -811,13 +812,16 @@ test('aprovação Supabase incorpora vaga única de indicação e mantém idempo
     if (['amigos_pix_config', 'amigos_configuracoes', 'amigos_caixa'].includes(table) && options.method === 'GET') return reply([]);
     if (table === 'amigos_caixa_configuracao' && options.method === 'GET') return reply([{ automatico: false }]);
     if (table === 'amigos_caixa_resumo' && options.method === 'POST') return reply({ totalEntriesCents: '0', totalExitsCents: '0' });
+    if (table === 'amigos_regra_compra_consolidada' && options.method === 'POST') {
+      return migrationInstalled ? reply(true) : new Response('{}', { status: 404 });
+    }
     if (table === 'amigos_aprovar_compra_com_indicacao' && options.method === 'POST') {
       rpcCalls += 1;
       const body = JSON.parse(options.body);
       assert.equal(body.p_email, childEmail);
       const purchase = rows.get(childEmail).user_data.state.positionPurchases[0];
       assert.equal(purchase.status, body.p_previous_status);
-      Object.assign(purchase, { status: 'aprovado', approvedAt: body.p_approved_at, balanceCredited: false, referralFirstActivation: true });
+      Object.assign(purchase, { status: 'aprovado', approvedAt: body.p_approved_at, balanceCredited: false, referralFirstActivation: true, consolidatedQueue: true });
       const bonus = {
         id: body.p_bonus_id, date: '2026-01-01', unitValue: 5, quantity: 1, status: 'aprovado',
         balanceCredited: false, approvedAt: body.p_approved_at + 1, source: 'referral_bonus',
@@ -849,6 +853,10 @@ test('aprovação Supabase incorpora vaga única de indicação e mantém idempo
   const approve = () => fetch(`${base()}/api/admin/purchases/child-first/status`, {
     method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ status: 'aprovado' })
   });
+  assert.equal((await approve()).status, 503);
+  assert.equal(rpcCalls, 0);
+  assert.equal(rows.get(childEmail).user_data.state.positionPurchases[0].status, 'pendente');
+  migrationInstalled = true;
   assert.equal((await approve()).status, 200);
   assert.equal((await approve()).status, 200);
   let overview = await (await fetch(`${base()}/api/admin/overview`, { headers: { Cookie: cookie } })).json();
@@ -1055,9 +1063,9 @@ test('aprova compras em ordem FIFO, sem duplicar posições, e mantém as filas 
     return response.json();
   };
   let queues = await getQueues(userCookie);
-  assert.deepEqual(queues[5].map((entry) => entry.name), ['B', 'B', 'C', 'C', 'C', 'A']);
-  assert.deepEqual(queues[5].map((entry) => entry.purchasedPositions), [2, 2, 3, 3, 3, 1]);
-  assert.deepEqual(queues[5].filter((entry) => entry.isMine).map((entry) => entry.position), [1, 2]);
+  assert.deepEqual(queues[5].map((entry) => entry.name), ['B', 'C', 'A']);
+  assert.deepEqual(queues[5].map((entry) => entry.purchasedPositions), [2, 3, 1]);
+  assert.deepEqual(queues[5].filter((entry) => entry.isMine).map((entry) => entry.position), [1]);
   assert.deepEqual(queues[10].map((entry) => entry.name), ['Legacy', 'D']);
   assert.deepEqual(queues[10].map((entry) => entry.purchasedPositions), [1, 1]);
   assert.equal((await setStatus(adminCookie, 'C', 'rejeitado')).status, 200);
@@ -1069,7 +1077,7 @@ test('aprova compras em ordem FIFO, sem duplicar posições, e mantém as filas 
   assert.equal(cash.totalEntriesCents, '4125');
   assert.equal(cash.entries.filter((entry) => entry.purchase_id === 'C').length, 1);
   queues = await getQueues(userCookie);
-  assert.deepEqual(queues[5].map((entry) => entry.name), ['B', 'B', 'A', 'C', 'C', 'C']);
+  assert.deepEqual(queues[5].map((entry) => entry.name), ['B', 'A', 'C']);
   await close();
   server = createServer({ usersFilePath: usersFile });
   await start();

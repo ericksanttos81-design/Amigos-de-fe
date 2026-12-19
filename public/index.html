@@ -2691,6 +2691,9 @@
             !Number.isSafeInteger(entry.purchasePositionIndex) || !Number.isSafeInteger(entry.approvedAt)) {
           throw new Error('Os dados de aprovação da posição estão inválidos. Atualize o servidor.');
         }
+        if (entry.consolidatedQueue === true && typeof entry.repurchaseReady !== 'boolean') {
+          throw new Error('A liberação da recompra está inválida. Atualize o servidor.');
+        }
         if (entry.entryType === 'reentry' &&
             (!['purchase', 'reentry'].includes(entry.sourceType) || typeof entry.sourceId !== 'string' || !entry.sourceId ||
              !Number.isSafeInteger(entry.sourcePositionIndex) || entry.sourcePositionIndex < 0 ||
@@ -2707,6 +2710,7 @@
           purchaseId: entry.purchaseId, positionIndex: entry.purchasePositionIndex,
           cycleApproved: entry.cycleApproved || entry.entryType === 'reentry', approvedAt: entry.approvedAt,
           entryType: entry.entryType, repurchaseApproved: entry.repurchaseApproved,
+          consolidatedQueue: entry.consolidatedQueue === true, repurchaseReady: entry.repurchaseReady === true,
           sourceType: entry.sourceType, sourceId: entry.sourceId, sourcePositionIndex: entry.sourcePositionIndex,
           stage3Approved: entry.stage3Approved, deleted: entry.deleted === true
         });
@@ -2763,13 +2767,13 @@
         if (!entries.length) {
           queueCell.append('Sem posição na fila');
         } else {
-          entries.forEach(({ amount, position, purchasedPositions, purchaseId, positionIndex, cycleApproved, approvedAt, entryType }) => {
+          entries.forEach(({ amount, position, purchasedPositions, purchaseId, positionIndex, cycleApproved, approvedAt, entryType, consolidatedQueue }) => {
             const item = document.createElement('div');
             item.className = 'cycle-item cycle-queue-item';
             item.append(`Fila ${position === null ? 'concluída' : position} (R$ ${amount}) — ${purchasedPositions} ${purchasedPositions === 1 ? 'posição' : 'posições'} • R$ ${amount * purchasedPositions} `);
             const approved = document.createElement('button');
             approved.type = 'button';
-            const queueApproved = cycleApproved || amount === 10;
+            const queueApproved = cycleApproved || amount === 10 || consolidatedQueue;
             approved.className = queueApproved ? 'cycle-approved' : 'adm-btn-aprovar';
             approved.textContent = queueApproved ? 'Aprovado' : 'Aprovar';
             approved.disabled = queueApproved || adminCyclesSaving;
@@ -2787,15 +2791,17 @@
           });
         }
         const repurchaseCell = addCell();
-        entries.forEach(({ amount, position, purchaseId, positionIndex, approvedAt, entryType, repurchaseApproved }) => {
+        entries.forEach(({ amount, position, purchaseId, positionIndex, approvedAt, entryType, repurchaseApproved, consolidatedQueue, repurchaseReady }) => {
           const item = document.createElement('div');
           item.className = 'cycle-item cycle-queue-item';
           const button = document.createElement('button');
           button.type = 'button';
           button.className = repurchaseApproved ? 'cycle-approved' : 'adm-btn-aprovar';
           button.textContent = repurchaseApproved ? 'Aprovado' : 'Aprovar';
-          button.disabled = repurchaseApproved || adminCyclesSaving || (amount === 10 && entryType === 'reentry');
+          button.disabled = repurchaseApproved || adminCyclesSaving || (amount === 10 && entryType === 'reentry') ||
+            (consolidatedQueue && !repurchaseReady);
           if (amount === 10 && entryType === 'reentry') button.title = 'Aprove esta vaga na Etapa 3.';
+          if (consolidatedQueue && !repurchaseReady) button.title = 'Aguarde dois novos compradores na fila.';
           button.setAttribute('aria-label', `${button.textContent} recompra da fila ${position === null ? 'concluída' : position} de R$ ${amount}`);
           if (!repurchaseApproved) {
             button.addEventListener('click', () => approveCyclePurchase(purchaseId, {

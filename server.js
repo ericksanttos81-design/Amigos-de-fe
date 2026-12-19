@@ -411,7 +411,28 @@ function purchaseQueueSlots(purchase) {
       (typeof purchase.singleCycleSlot !== 'boolean' || (purchase.singleCycleSlot && purchase.unitValue !== 10))) {
     throw new Error('Quantidade de vagas do ciclo inválida.');
   }
-  return purchase.singleCycleSlot ? 1 : purchase.quantity;
+  if (purchase.consolidatedQueue !== undefined &&
+      (typeof purchase.consolidatedQueue !== 'boolean' ||
+       (purchase.consolidatedQueue && purchase.unitValue !== 5))) {
+    throw new Error('Fila consolidada inválida.');
+  }
+  return purchase.singleCycleSlot || purchase.consolidatedQueue ? 1 : purchase.quantity;
+}
+
+function hasTwoSubsequentBuyers(users, ownerEmail, unitValue, approvedAt) {
+  const buyers = new Set();
+  for (const [storedEmail, user] of Object.entries(users.users)) {
+    const email = normalizeEmailAddress(user.email || storedEmail);
+    if (email === ownerEmail) continue;
+    const purchases = Array.isArray(user.state?.positionPurchases) ? user.state.positionPurchases : [];
+    if (purchases.some((purchase) => purchase.status === 'aprovado' &&
+        purchase.source !== 'referral_bonus' && purchase.unitValue === unitValue &&
+        Number.isSafeInteger(purchase.approvedAt) && purchase.approvedAt > approvedAt)) {
+      buyers.add(email);
+      if (buyers.size >= 2) return true;
+    }
+  }
+  return false;
 }
 
 function buildQueues(users, cycleQueueList = null) {
@@ -451,6 +472,7 @@ function buildQueues(users, cycleQueueList = null) {
         queueSlots: purchaseQueueSlots(purchase),
         purchaseId: purchase.id,
         entryType: 'purchase',
+        consolidatedQueue: purchase.consolidatedQueue === true,
         repurchased,
         cycleApprovals: purchase.cycleApprovals || [],
         cycleDepartures: purchase.cycleDepartures || [],
@@ -491,6 +513,10 @@ function buildQueues(users, cycleQueueList = null) {
         cycleApproved: item.balanceCredited || item.cycleApprovals.includes(index),
         repurchaseApproved: item.repurchased.has(JSON.stringify([item.entryType, item.purchaseId, index]))
       };
+      if (item.consolidatedQueue) {
+        entry.consolidatedQueue = true;
+        entry.repurchaseReady = hasTwoSubsequentBuyers(users, item.email, item.unitValue, item.approvedAt);
+      }
       if (deleted) entry.deleted = true;
       if (item.entryType === 'reentry') {
         entry.sourceType = item.sourceType;
@@ -1439,6 +1465,18 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
+  async function checkConsolidatedQueueMigration() {
+    const result = await request('rpc/amigos_regra_compra_consolidada', 'POST', '', {});
+    if (result !== true) throw new Error('Migração da fila consolidada não encontrada.');
+  }
+
+  async function approveConsolidatedRepurchase(email, purchaseId, approvedAt, entry) {
+    return request('rpc/amigos_aprovar_recompra_consolidada', 'POST', '', {
+      p_email: email, p_purchase_id: purchaseId, p_approved_at: approvedAt,
+      p_entry_id: entry.id, p_entry_time: entry.approvedAt
+    });
+  }
+
   async function approveCycleReentry(email, entryId, approvedAt, previousBalance) {
     return request('rpc/amigos_aprovar_vaga_recompra_total', 'POST', '', {
       p_email: email,
@@ -1511,7 +1549,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
-  return { load, save, createUser, loadPaymentPlans, savePaymentPlans, loadPositionLocks, savePositionLocks, loadAppDownloadUrl, saveAppDownloadUrl, loadSupportWhatsapp, saveSupportWhatsapp, saveRecommitmentConfig, saveRecommitmentRequest, decideRecommitment, loadCash, saveCash, setCashAutomatic, setTenCashAutomatic, resetTestData, approvePurchase, getReferralBonus, setReferralBonus, approveReferredPurchase, processCashStep, approveCyclePosition, approveCycleRepurchase, approveCycleReentry, approveCycleStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteUser };
+  return { load, save, createUser, loadPaymentPlans, savePaymentPlans, loadPositionLocks, savePositionLocks, loadAppDownloadUrl, saveAppDownloadUrl, loadSupportWhatsapp, saveSupportWhatsapp, saveRecommitmentConfig, saveRecommitmentRequest, decideRecommitment, loadCash, saveCash, setCashAutomatic, setTenCashAutomatic, resetTestData, approvePurchase, getReferralBonus, setReferralBonus, approveReferredPurchase, processCashStep, approveCyclePosition, approveCycleRepurchase, checkConsolidatedQueueMigration, approveConsolidatedRepurchase, approveCycleReentry, approveCycleStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteUser };
 }
 
 function createRecoveryEmailSender(env = process.env) {
@@ -1865,6 +1903,9 @@ function createServer(options = {}) {
       }
       source = (state.positionPurchases || []).find((item) => item.id === head.purchaseId);
       if (!source || source.status !== 'aprovado') throw new Error('Compra da primeira posição inválida.');
+      if (source.consolidatedQueue === true && !head.repurchaseReady) {
+        return { status: 'waiting' };
+      }
       required = head.unitValue * (cycle === 10 ? 1 : head.purchasedPositions) * 100;
     } else {
       const entry = reentries.find((item) => item.id === head.purchaseId);
@@ -1994,6 +2035,7 @@ function createServer(options = {}) {
         } while (result.status === 'processed');
         automaticStatus = result.status === 'attention' ? result.message
           : result.status === 'insufficient' ? 'Saldo insuficiente para a primeira posição.'
+            : result.status === 'waiting' ? 'Aguardando dois novos usuários na fila de R$ 5.'
             : result.status === 'empty' ? 'Não há posições pendentes.' : 'Modo automático desativado.';
         do {
           result = await withStoreWrite(() => processAutomaticStep(users, 10));
@@ -3309,6 +3351,7 @@ function createServer(options = {}) {
         let owner = null;
         let ownerEmail = null;
         let awardedReferralEmail = null;
+        let purchaseChanged = false;
         await withStoreWrite(async () => {
           for (const [userEmail, user] of Object.entries(users.users)) {
             const purchase = Array.isArray(user.state && user.state.positionPurchases)
@@ -3330,6 +3373,18 @@ function createServer(options = {}) {
           const previousStatus = found.status || 'pendente';
           if (!supabaseStore && users.cashTen !== undefined) getLocalTenCash(users);
           const newStatus = body.status;
+          const markConsolidated = newStatus === 'aprovado' && previousStatus !== 'aprovado' &&
+            found.unitValue === 5 && Number.isInteger(found.quantity) && found.quantity >= 1 && found.quantity <= 3 &&
+            found.everApproved !== true && found.referralFirstActivation !== true &&
+            (found.cycleApprovals === undefined || (Array.isArray(found.cycleApprovals) && found.cycleApprovals.length === 0));
+          if (markConsolidated && supabaseStore) {
+            try {
+              await supabaseStore.checkConsolidatedQueueMigration();
+            } catch (error) {
+              console.error('Migração da fila consolidada indisponível:', error);
+              throw new HttpError(503, 'Execute a migração da fila consolidada antes de aprovar a compra.', 'CONSOLIDATED_QUEUE_MIGRATION_REQUIRED');
+            }
+          }
           const purchaseTotal = found.unitValue * found.quantity;
           const previousBalance = owner.state.balance;
           const previousApprovedAt = found.approvedAt;
@@ -3338,6 +3393,7 @@ function createServer(options = {}) {
           const previousManualBlock = owner.state.manualCycleBlock;
           const previousCycleDeletions = owner.state.cycleDeletions;
           const previousSingleCycleSlot = found.singleCycleSlot;
+          const previousConsolidatedQueue = found.consolidatedQueue;
           const previousFirstActivation = found.referralFirstActivation;
           const previousEverApproved = found.everApproved;
           let bonusOwner;
@@ -3375,6 +3431,7 @@ function createServer(options = {}) {
                 }
               }
               found.balanceCredited = false;
+              if (markConsolidated) found.consolidatedQueue = true;
               found.approvedAt = Math.max(Date.now(), latestApproval + 1);
               const wasApproved = (purchase) => purchase.status === 'aprovado' ||
                 purchase.everApproved === true || purchase.referralFirstActivation === true ||
@@ -3514,6 +3571,8 @@ function createServer(options = {}) {
               else owner.state.cycleDeletions = previousCycleDeletions;
               if (previousSingleCycleSlot === undefined) delete found.singleCycleSlot;
               else found.singleCycleSlot = previousSingleCycleSlot;
+              if (previousConsolidatedQueue === undefined) delete found.consolidatedQueue;
+              else found.consolidatedQueue = previousConsolidatedQueue;
               found.status = previousStatus;
               if (previousApprovedAt === undefined) delete found.approvedAt;
               else found.approvedAt = previousApprovedAt;
@@ -3540,10 +3599,11 @@ function createServer(options = {}) {
               throw new HttpError(503, `Não foi possível aprovar a compra e registrar a entrada no caixa. Detalhes: ${detail}`, 'PURCHASE_CASH_STORAGE_FAILED');
             }
             if (bonusOwner) awardedReferralEmail = owner.referredBy;
+            purchaseChanged = true;
           }
         });
         if (awardedReferralEmail) notifyAutomaticChange(awardedReferralEmail);
-        if (owner.state.manualCycleBlock && !owner.state.manualCycleBlock.active) notifyAutomaticChange(ownerEmail);
+        if (purchaseChanged || (owner.state.manualCycleBlock && !owner.state.manualCycleBlock.active)) notifyAutomaticChange(ownerEmail);
         requestAutomaticProcessing(users);
         sendJson(response, 200, {
           id: purchaseId,
@@ -3582,6 +3642,9 @@ function createServer(options = {}) {
           }
           if (purchase.unitValue === 10) {
             throw new HttpError(409, 'Aprove a recompra na Etapa 2 para creditar esta posição.', 'CYCLE_TEN_USE_REPURCHASE');
+          }
+          if (purchase.consolidatedQueue === true) {
+            throw new HttpError(409, 'Esta compra é processada na Etapa 2.', 'CONSOLIDATED_QUEUE_USE_REPURCHASE');
           }
           requireExistingCyclePosition(state, 'purchase', body.purchaseId, body.positionIndex, body.approvedAt);
           const approvals = purchase.cycleApprovals === undefined ? [] : purchase.cycleApprovals;
@@ -3682,6 +3745,7 @@ function createServer(options = {}) {
             !Number.isSafeInteger(body.approvedAt) || body.approvedAt < 0) {
           throw new HttpError(400, 'Identificação da posição inválida.', 'INVALID_CYCLE_POSITION');
         }
+        let consolidatedChanged = false;
         const result = await withStoreWrite(async () => {
           const owner = users.users[ownerEmail];
           const state = owner && owner.state;
@@ -3703,6 +3767,10 @@ function createServer(options = {}) {
           const existing = reentries.find((item) => item.sourceType === body.sourceType &&
             item.sourceId === body.sourceId && item.sourcePositionIndex === body.positionIndex);
           if (existing) return { entry: existing, duplicate: true };
+          if (source.consolidatedQueue === true &&
+              !hasTwoSubsequentBuyers(users, ownerEmail, source.unitValue, body.approvedAt)) {
+            throw new HttpError(409, 'Aguarde dois novos compradores na fila.', 'REPURCHASE_WAITING_FOR_BUYERS');
+          }
           if (source.unitValue === 10) {
             if (body.sourceType !== 'purchase') {
               throw new HttpError(409, 'Aprove esta vaga na Etapa 3.', 'CYCLE_TEN_USE_STAGE3');
@@ -3726,6 +3794,76 @@ function createServer(options = {}) {
             sourcePositionIndex: body.positionIndex, unitValue: source.unitValue, quantity,
             approvedAt: Math.max(Date.now(), latest + 1), cycleApproved: false
           };
+          if (source.consolidatedQueue === true) {
+            if (source.balanceCredited !== false || (source.cycleApprovals || []).includes(0)) {
+              throw new HttpError(409, 'Esta posição já foi processada.', 'CYCLE_POSITION_CHANGED');
+            }
+            const previousBalance = balanceInCents(state.balance);
+            const creditCents = source.unitValue * quantity * 100;
+            if (!Number.isSafeInteger(previousBalance + creditCents)) {
+              throw new HttpError(400, 'Saldo resultante inválido.', 'INVALID_CYCLE_BALANCE');
+            }
+            if (supabaseStore) {
+              let saved;
+              try {
+                saved = await supabaseStore.approveConsolidatedRepurchase(ownerEmail, source.id, body.approvedAt, entry);
+              } catch (error) {
+                markUncertainSupabaseMutation(error);
+                if (error.status === 400 && /Aguarde dois novos compradores na fila/.test(error.responseBody || '')) {
+                  throw new HttpError(409, 'Aguarde dois novos compradores na fila.', 'REPURCHASE_WAITING_FOR_BUYERS');
+                }
+                console.error('Falha ao aprovar recompra consolidada:', error);
+                throw new HttpError(503, 'Não foi possível aprovar a recompra consolidada.', 'CYCLE_REPURCHASE_STORAGE_FAILED');
+              }
+              uncertainSupabaseMutation = true;
+              const savedEntries = saved && saved.state && getCycleReentries(saved.state);
+              const actual = savedEntries && savedEntries.find((item) => item.sourceType === 'purchase' &&
+                item.sourceId === source.id && item.sourcePositionIndex === 0);
+              const savedPurchase = saved && saved.state && Array.isArray(saved.state.positionPurchases)
+                ? saved.state.positionPurchases.find((item) => item.id === source.id) : null;
+              if (!saved || typeof saved.duplicate !== 'boolean' || !actual || !saved.entry ||
+                  saved.entry.id !== actual.id || actual.unitValue !== source.unitValue || actual.quantity !== quantity ||
+                  !savedPurchase || !Array.isArray(savedPurchase.cycleApprovals) ||
+                  !savedPurchase.cycleApprovals.includes(0) || !Array.isArray(savedPurchase.cycleDepartures) ||
+                  !savedPurchase.cycleDepartures.includes(0) ||
+                  (!saved.duplicate && (actual.id !== entry.id ||
+                    balanceInCents(saved.state.balance) !== previousBalance + creditCents))) {
+                throw new Error('Resposta inválida da recompra consolidada.');
+              }
+              uncertainSupabaseMutation = false;
+              owner.state = saved.state;
+              consolidatedChanged = !saved.duplicate;
+              try {
+                await saveUsers(users, usersFilePath);
+              } catch (error) {
+                console.error('A recompra foi salva no Supabase, mas a cópia local falhou:', error);
+              }
+              return { entry: actual, duplicate: saved.duplicate };
+            }
+            const previousState = structuredClone(state);
+            const previousCashEntries = users.cashPurchaseEntries;
+            if (previousCashEntries !== undefined && !Array.isArray(previousCashEntries)) {
+              throw new Error('Lançamentos automáticos inválidos.');
+            }
+            const cashEntry = tagLocalTenCash(users,
+              createCycleCashEntry(owner, ownerEmail, 'Etapa 2', creditCents), source.unitValue);
+            source.cycleApprovals = [...(source.cycleApprovals || []), 0];
+            source.cycleDepartures = [...(source.cycleDepartures || []), 0];
+            state.cycleReentries = [...reentries, entry];
+            state.balance = (previousBalance + creditCents) / 100;
+            users.cashPurchaseEntries = [...(previousCashEntries || []), cashEntry];
+            try {
+              await writeUsers(users);
+            } catch (error) {
+              owner.state = previousState;
+              if (previousCashEntries === undefined) delete users.cashPurchaseEntries;
+              else users.cashPurchaseEntries = previousCashEntries;
+              console.error('Falha ao salvar recompra consolidada:', error);
+              throw new HttpError(503, 'Não foi possível salvar a recompra consolidada.', 'CYCLE_REPURCHASE_STORAGE_FAILED');
+            }
+            consolidatedChanged = true;
+            return { entry, duplicate: false };
+          }
           if (supabaseStore) {
             let saved;
             try {
@@ -3762,7 +3900,9 @@ function createServer(options = {}) {
           }
           return { entry, duplicate: false };
         });
-        if (result.entry && result.entry.unitValue === 10 && !result.duplicate) notifyAutomaticChange(ownerEmail);
+        if (consolidatedChanged || (result.entry && result.entry.unitValue === 10 && !result.duplicate)) {
+          notifyAutomaticChange(ownerEmail);
+        }
         requestAutomaticProcessing(users);
         sendJson(response, 200, result);
         return;
