@@ -14,7 +14,6 @@ const ADMIN_EMAIL = 'ericksanttos81@gmail.com';
 const ENTRY_CREDITS = 5;
 const RETURN_CREDITS = 10;
 const PAYMENT_PLAN_AMOUNTS = [5, 10, 15, 20, 25];
-const POSITION_PURCHASE_PENDING_MS = 5000;
 const POSITION_PURCHASE_COOLDOWN_MS = 120000;
 const PAYMENT_PLAN_TABLES = ['amigos_pix_config', 'amigos_configuracoes'];
 const MAX_QR_CODE_SOURCE_LENGTH = 32768;
@@ -4696,7 +4695,7 @@ function createServer(options = {}) {
           }
           startPosition(currentState, now, amount, positionValue, confirmationId);
           if (checkoutUrl) currentState.positionPurchases[currentState.positionPurchases.length - 1].checkout_url = checkoutUrl;
-          currentState.positionPurchaseCooldownStartedAt = now.getTime() + POSITION_PURCHASE_PENDING_MS;
+          currentState.positionPurchaseCooldownStartedAt = now.getTime();
           currentState.positionPurchaseCooldownUntil =
             currentState.positionPurchaseCooldownStartedAt + POSITION_PURCHASE_COOLDOWN_MS;
           await writeUsers(users);

@@ -87,7 +87,9 @@ test('checkout persiste por modelo e quantidade sem registrar compra quando ause
   });
   assert.equal(missing.status, 409);
   assert.equal((await missing.json()).code, 'CHECKOUT_NOT_CONFIGURED');
-  assert.equal((await (await call('/api/state', user)).json()).positionPurchases.length, 0);
+  const missingState = await (await call('/api/state', user)).json();
+  assert.equal(missingState.positionPurchases.length, 0);
+  assert.equal(missingState.positionPurchaseCooldownUntil, 0);
   assert.equal((await call('/api/admin/payment-plans', admin, { checkoutPlans })).status, 200);
 
   for (let index = 0; index < keys.length; index += 1) {
@@ -96,9 +98,15 @@ test('checkout persiste por modelo e quantidade sem registrar compra quando ause
     const plan = await (await call(`/api/payment-plans/${unitValue * quantity}?unitValue=${unitValue}`, cookie)).json();
     assert.equal(plan.paymentPlan.checkout_url, checkoutPlans[keys[index]]);
     const body = { amount: quantity, positionValue: unitValue, confirmationId: `checkout-${index}`, requireCheckout: true };
+    const beforePurchase = Date.now();
     const purchase = await call('/api/positions', cookie, body);
+    const afterPurchase = Date.now();
     assert.equal(purchase.status, 201);
-    assert.equal((await purchase.json()).checkout_url, checkoutPlans[keys[index]]);
+    const purchaseState = await purchase.json();
+    assert.equal(purchaseState.checkout_url, checkoutPlans[keys[index]]);
+    assert.ok(purchaseState.positionPurchaseCooldownStartedAt >= beforePurchase);
+    assert.ok(purchaseState.positionPurchaseCooldownStartedAt <= afterPurchase);
+    assert.equal(purchaseState.positionPurchaseCooldownUntil - purchaseState.positionPurchaseCooldownStartedAt, 120000);
     const duplicate = await call('/api/positions', cookie, body);
     assert.equal(duplicate.status, 200);
     assert.equal((await duplicate.json()).checkout_url, checkoutPlans[keys[index]]);
@@ -1066,6 +1074,25 @@ test('persiste e bloqueia compras durante o período de espera por conta', async
   });
   assert.equal(stillBlockedPurchase.status, 429);
   assert.equal((await stillBlockedPurchase.json()).code, 'POSITION_PURCHASE_COOLDOWN');
+
+  await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  const expiredStore = JSON.parse(await fs.readFile(usersFile, 'utf8'));
+  expiredStore.users['limite@example.com'].state.positionPurchaseCooldownStartedAt = Date.now() - 121000;
+  expiredStore.users['limite@example.com'].state.positionPurchaseCooldownUntil = Date.now() - 1000;
+  await fs.writeFile(usersFile, JSON.stringify(expiredStore));
+  server = createServer({ usersFilePath: usersFile });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const expiredUrl = `http://127.0.0.1:${server.address().port}`;
+  const expiredLogin = await fetch(`${expiredUrl}/api/login`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'limite@example.com', password: 'senha-segura-123' })
+  });
+  const expiredCookie = expiredLogin.headers.get('set-cookie').split(';', 1)[0];
+  const afterExpiry = await fetch(`${expiredUrl}/api/positions`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: expiredCookie },
+    body: JSON.stringify({ amount: 1, positionValue: 5, confirmationId: 'purchase-after-expiry' })
+  });
+  assert.equal(afterExpiry.status, 201);
 });
 
 test('confirma uma compra apenas uma vez ao repetir o mesmo identificador', async (context) => {

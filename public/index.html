@@ -1325,6 +1325,7 @@
   </svg>
 </div><p id="position-payment-countdown" class="position-payment-countdown" role="timer" aria-live="off" tabindex="-1">02:00</p>
         <p class="position-payment-countdown-help">Aguarde a contagem para fazer sua próxima compra de posição.</p>
+        <button id="position-countdown-close" class="buy-dialog-close" type="button">Fechar</button>
       </section>
     </dialog>
 
@@ -1508,6 +1509,7 @@
     let paymentCountdownInterval = null;
     let paymentCountdownSeconds = 120;
     let paymentWaitFlowActive = false;
+    let paymentWaitResumeScreen = 'payment';
     let positionPurchaseCooldownStartedAt = 0;
     let positionPurchaseCooldownUntil = 0;
     let dailyPositionCount = 0;
@@ -1722,6 +1724,9 @@
       await refresh();
       startAccountEvents();
       if (manualCycleLockActive && !recommitmentState.blocked) await openManualDepositFlow();
+      else if (!depositLockActive && !recommitmentState.blocked && positionPurchaseCooldownUntil > Date.now()) {
+        openBuyOptions();
+      }
       menuContainer.hidden = false;
       quickActions.hidden = false;
       headerBalance.hidden = false;
@@ -3102,15 +3107,20 @@
       return locks;
     }
 
-    function openBuyOptions() {
+    async function openBuyOptions() {
       const buttons = [...buyDialog.querySelectorAll('[data-position-value]')];
       buttons.forEach((button) => { button.disabled = true; });
       if (!buyDialog.open) buyDialog.showModal();
-      refreshBuyLocks().then(() => {
+      try {
+        await Promise.all([refresh(), refreshBuyLocks()]);
+        if (!buyDialog.open) return;
         buttons.forEach((button) => { button.disabled = false; });
-      }).catch((error) => {
+        if (!depositLockActive && !recommitmentState.blocked && positionPurchaseCooldownUntil > Date.now()) {
+          startPaymentWaitFlow(positionPurchaseCooldownStartedAt, positionPurchaseCooldownUntil, false, 'options');
+        }
+      } catch (error) {
         showBuyLockMessage(`Não foi possível verificar o bloqueio das posições: ${error.message}`);
-      });
+      }
     }
 
     async function loadQueue(amount, { silent = false } = {}) {
@@ -3229,6 +3239,10 @@
         positionPurchaseCooldownUntil = 0;
       }
       updateBalanceDisplay();
+      if (buyDialog.open && !positionQuantityScreen.hidden && !paymentWaitFlowActive &&
+          !checkoutInProgress && !manualCycleLockActive && positionPurchaseCooldownUntil > Date.now()) {
+        startPaymentWaitFlow(positionPurchaseCooldownStartedAt, positionPurchaseCooldownUntil, false, 'quantity');
+      }
     }
 
     function formatRecommitmentAmount(cents) {
@@ -3319,6 +3333,17 @@
       positionPurchaseCooldownUntil = 0;
       positionPaymentPendingScreen.hidden = true;
       positionPaymentCountdownScreen.hidden = true;
+      if (paymentWaitResumeScreen === 'options') {
+        returnToPositionOptions();
+        if (buyDialog.open) buyDialog.querySelector('[data-position-value]').focus();
+        return;
+      }
+      if (paymentWaitResumeScreen === 'quantity') {
+        checkoutConfirmationKey = '';
+        checkoutConfirmationId = '';
+        returnToPositionQuantity();
+        return;
+      }
       positionPaymentScreen.hidden = false;
       if (!positionConfirmationInProgress) {
         positionConfirmButton.disabled = manualCycleLockActive && !manualPixReady;
@@ -3331,8 +3356,7 @@
     }
 
     function updatePaymentCountdown() {
-      const countdownStart = Math.max(Date.now(), positionPurchaseCooldownStartedAt);
-      paymentCountdownSeconds = Math.max(0, Math.ceil((positionPurchaseCooldownUntil - countdownStart) / 1000));
+      paymentCountdownSeconds = Math.max(0, Math.ceil((positionPurchaseCooldownUntil - Date.now()) / 1000));
       const minutes = Math.floor(paymentCountdownSeconds / 60);
       const seconds = paymentCountdownSeconds % 60;
       positionPaymentCountdown.textContent = `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
@@ -3349,12 +3373,21 @@
       }
     }
 
-    function startPaymentWaitFlow(cooldownStartedAt, cooldownUntil, showPendingMessage) {
+    function startPaymentWaitFlow(cooldownStartedAt, cooldownUntil, showPendingMessage, resumeScreen = 'payment') {
       clearPaymentWaitTimers();
+      paymentWaitResumeScreen = resumeScreen;
       positionPurchaseCooldownStartedAt = Number(cooldownStartedAt);
       positionPurchaseCooldownUntil = Number(cooldownUntil);
       paymentWaitFlowActive = true;
       positionPaymentScreen.hidden = true;
+      if (resumeScreen !== 'payment') {
+        positionQuantityScreen.hidden = true;
+        buyDialog.querySelector('.buy-dialog-header').hidden = true;
+        buyDialog.querySelector('.buy-dialog-description').hidden = true;
+        buyDialog.querySelector('.buy-options').hidden = true;
+      }
+      document.querySelector('#position-countdown-close').hidden = manualCycleLockActive;
+      positionPurchaseButton.disabled = true;
       positionConfirmButton.disabled = true;
       positionPaymentPendingScreen.hidden = !showPendingMessage;
       positionPaymentCountdownScreen.hidden = showPendingMessage;
@@ -3771,7 +3804,8 @@
         positionQuantityError.textContent = '';
       }
 
-      positionPurchaseButton.disabled = !validQuantity || (quantity > remainingPositions && !depositLockActive);
+      positionPurchaseButton.disabled = !validQuantity || (quantity > remainingPositions && !depositLockActive) ||
+        positionPurchaseCooldownUntil > Date.now();
     }
 
     async function openPositionSummary() {
@@ -4187,6 +4221,9 @@
       positionQuantityInput.value = String(depositRequirement.quantity);
       updatePositionQuantity();
       positionQuantityError.textContent = `Acesso bloqueado: deposite R$ ${depositRequirement.amount.toFixed(2).replace('.', ',')} e aguarde a confirmação do ADM.`;
+      if (positionPurchaseCooldownUntil > Date.now()) {
+        startPaymentWaitFlow(positionPurchaseCooldownStartedAt, positionPurchaseCooldownUntil, false, 'quantity');
+      }
     }
 
     async function openManualDepositFlow() {
@@ -4398,9 +4435,21 @@
       if (loadedQueue) renderQueueList(loadedQueue.entries, loadedQueue.amount);
     });
     queueDialog.addEventListener('close', showQueueSelection);
-    window.addEventListener('pageshow', (event) => {
+    window.addEventListener('pageshow', async (event) => {
       if (event.persisted && queueDialog.open) queueDialog.close();
-      if (event.persisted) syncAccountLock();
+      if (!event.persisted) return;
+      await syncAccountLock();
+      if (!authScreen.hidden || currentAccountIsAdmin || depositLockActive || recommitmentState.blocked) return;
+      if (paymentWaitFlowActive) {
+        updatePaymentCountdown();
+      } else if (positionPurchaseCooldownUntil > Date.now()) {
+        if (buyDialog.open) {
+          startPaymentWaitFlow(positionPurchaseCooldownStartedAt, positionPurchaseCooldownUntil, false,
+            positionQuantityScreen.hidden ? 'options' : 'quantity');
+        } else if (!document.querySelector('dialog[open]')) {
+          openBuyOptions();
+        }
+      }
     });
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) syncAccountLock();
@@ -4547,6 +4596,10 @@
           await openPixPaymentScreen(quantity);
           return;
         }
+        if (positionPurchaseCooldownUntil > Date.now()) {
+          startPaymentWaitFlow(positionPurchaseCooldownStartedAt, positionPurchaseCooldownUntil, false, 'quantity');
+          return;
+        }
         const locks = await fetchPositionLocks();
         if (locks[positionValue] === true) {
           throw new Error(`A compra de posições de R$ ${positionValue} está bloqueada pelo administrador.`);
@@ -4559,17 +4612,36 @@
             !['http:', 'https:'].includes(new URL(result.checkout_url).protocol)) {
           throw new Error('O servidor retornou um link de checkout inválido.');
         }
+        const cooldownStartedAt = Number(result.positionPurchaseCooldownStartedAt);
+        const cooldownUntil = Number(result.positionPurchaseCooldownUntil);
+        if (!Number.isFinite(cooldownStartedAt) || !Number.isFinite(cooldownUntil) ||
+            cooldownUntil <= cooldownStartedAt) {
+          throw new Error('O servidor retornou um período de espera inválido.');
+        }
+        if (cooldownUntil > Date.now()) {
+          startPaymentWaitFlow(cooldownStartedAt, cooldownUntil, false, 'quantity');
+        }
         window.location.assign(result.checkout_url);
       } catch (error) {
-        positionQuantityError.textContent = error.message;
+        const cooldownStartedAt = Number(error.positionPurchaseCooldownStartedAt);
+        const cooldownUntil = Number(error.positionPurchaseCooldownUntil);
+        if (error.code === 'POSITION_PURCHASE_COOLDOWN' && Number.isFinite(cooldownStartedAt) &&
+            Number.isFinite(cooldownUntil) && cooldownUntil > cooldownStartedAt && cooldownUntil > Date.now()) {
+          startPaymentWaitFlow(cooldownStartedAt, cooldownUntil, false, 'quantity');
+        } else {
+          positionQuantityError.textContent = error.message;
+        }
       } finally {
         checkoutInProgress = false;
         document.querySelector('#position-quantity-back').disabled = false;
         document.querySelector('#position-quantity-close').disabled = false;
         positionQuantityChoices.forEach((button) => { button.disabled = false; });
         positionQuantityInput.disabled = false;
-        positionPurchaseButton.disabled = false;
+        positionPurchaseButton.disabled = paymentWaitFlowActive || positionPurchaseCooldownUntil > Date.now();
       }
+    });
+    document.querySelector('#position-countdown-close').addEventListener('click', () => {
+      if (!manualCycleLockActive) buyDialog.close();
     });
     positionPaymentBackButton.addEventListener('click', () => {
       if (manualCycleLockActive) return;
