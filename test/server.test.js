@@ -1247,9 +1247,13 @@ test('torna a chave Pix obrigatória no cadastro', async (context) => {
   assert.equal((await register('email-pix@example.com', 'email', 'CHAVE@EXAMPLE.COM')).status, 201);
   assert.equal((await register('cpf-pix@example.com', 'cpf', '529.982.247-25')).status, 201);
   assert.equal((await register('aleatoria-pix@example.com', 'random', 'A1B2C3D4-E5F6-4789-A012-3456789ABCDE')).status, 201);
+  assert.equal((await register('telefone-fixo-pix@example.com', 'phone', '(11) 3456-7890')).status, 201);
+  assert.equal((await register('telefone-celular-pix@example.com', 'phone', '11987654321')).status, 201);
+  assert.equal((await register('telefone-ddi-pix@example.com', 'phone', '+55 (11) 98765-4321')).status, 201);
   assert.equal((await register('email-invalido@example.com', 'email', 'chave-invalida')).status, 400);
   assert.equal((await register('cpf-invalido@example.com', 'cpf', '111.111.111-11')).status, 400);
   assert.equal((await register('aleatoria-invalida@example.com', 'random', 'nao-e-uuid')).status, 400);
+  assert.equal((await register('telefone-pix-invalido@example.com', 'phone', '12345')).status, 400);
   assert.equal((await register('sem-tipo@example.com', '', 'chave@example.com')).status, 400);
 
   const persisted = JSON.parse(await fs.readFile(usersFile, 'utf8'));
@@ -1265,6 +1269,15 @@ test('torna a chave Pix obrigatória no cadastro', async (context) => {
   assert.deepEqual(persisted.users['aleatoria-pix@example.com'].pixKey, {
     type: 'random',
     value: 'a1b2c3d4-e5f6-4789-a012-3456789abcde'
+  });
+  assert.deepEqual(persisted.users['telefone-fixo-pix@example.com'].pixKey, {
+    type: 'phone', value: '+551134567890'
+  });
+  assert.deepEqual(persisted.users['telefone-celular-pix@example.com'].pixKey, {
+    type: 'phone', value: '+5511987654321'
+  });
+  assert.deepEqual(persisted.users['telefone-ddi-pix@example.com'].pixKey, {
+    type: 'phone', value: '+5511987654321'
   });
 });
 

@@ -772,6 +772,7 @@
               <option value="random">Chave aleatória</option>
               <option value="email">E-mail</option>
               <option value="cpf">CPF</option>
+              <option value="phone">Telefone</option>
             </select>
           </label>
           <label class="field">Valor da chave Pix
@@ -1591,12 +1592,13 @@
       const hints = {
         random: ['Cole a chave aleatória no formato UUID.', 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx'],
         email: ['Informe o e-mail usado como chave Pix.', 'nome@exemplo.com'],
-        cpf: ['Informe um CPF válido, com ou sem pontuação.', '000.000.000-00']
+        cpf: ['Informe um CPF válido, com ou sem pontuação.', '000.000.000-00'],
+        phone: ['Informe um telefone brasileiro com DDD e, se desejar, DDI +55.', '+55 (11) 99999-9999']
       };
       const hint = hints[pixKeyTypeInput.value];
       pixKeyInput.placeholder = hint ? hint[1] : 'Selecione o tipo de chave';
       pixKeyHelp.textContent = hint ? hint[0] : 'A chave Pix é obrigatória.';
-      pixKeyInput.inputMode = pixKeyTypeInput.value === 'cpf' ? 'numeric' : 'text';
+      pixKeyInput.inputMode = pixKeyTypeInput.value === 'cpf' ? 'numeric' : pixKeyTypeInput.value === 'phone' ? 'tel' : 'text';
     }
 
     function openPasswordRecovery() {
@@ -3318,7 +3320,8 @@
               random: /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(values.pixKey),
               email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(values.pixKey),
               cpf: /^\d{11}$/.test(values.pixKey.replace(/\D/g, '')) &&
-                !/^(\d)\1{10}$/.test(values.pixKey.replace(/\D/g, ''))
+                !/^(\d)\1{10}$/.test(values.pixKey.replace(/\D/g, '')),
+              phone: isValidBrazilianPhone(values.pixKey)
             }[values.pixKeyType];
             if (!keyLooksValid) {
               throw new Error('Confira o tipo e o formato da chave Pix informada.');

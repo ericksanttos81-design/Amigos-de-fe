@@ -787,11 +787,13 @@ function isValidPixKey(type, value) {
   if (type === 'random') return /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(value);
   if (type === 'email') return value.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
   if (type === 'cpf') return isValidCpf(value);
+  if (type === 'phone') return isValidBrazilianPhone(value);
   return false;
 }
 
 function normalizePixKey(type, value) {
   if (type === 'cpf') return value.replace(/\D/g, '');
+  if (type === 'phone') return `+55${normalizeBrazilianPhone(value)}`;
   if (type === 'email' || type === 'random') return value.toLowerCase();
   return value;
 }
