@@ -815,6 +815,7 @@ test('aprovação Supabase incorpora vaga única de indicação e mantém idempo
     if (table === 'amigos_regra_compra_consolidada' && options.method === 'POST') {
       return migrationInstalled ? reply(true) : new Response('{}', { status: 404 });
     }
+    if (table === 'amigos_regra_etapa3_checkout' && options.method === 'POST') return reply(migrationInstalled);
     if (table === 'amigos_aprovar_compra_com_indicacao' && options.method === 'POST') {
       rpcCalls += 1;
       const body = JSON.parse(options.body);

@@ -1269,6 +1269,7 @@
             <textarea id="pix-copy-paste" class="pix-copy-code" data-pix-copy-paste-slot data-pix-plan-id="" readonly placeholder="Código Pix será disponibilizado após a configuração do plano."></textarea>
             <button id="pix-copy-button" type="button" disabled>Copiar Pix Copia e Cola</button>
             <p id="pix-copy-status" class="pix-copy-status" role="status" aria-live="polite"></p>
+            <a id="stage3-checkout-link" target="_blank" rel="noopener noreferrer" hidden>Abrir checkout</a>
             <button id="position-payment-confirm" class="position-confirm-button" type="button">Confirmar</button>
             <p id="position-confirmation-status" class="position-confirmation-status" role="status" aria-live="polite"></p>
           </section>
@@ -1495,6 +1496,7 @@
     const positionPaymentLogoutButton = document.querySelector('#position-payment-logout');
     const positionConfirmButton = document.querySelector('#position-payment-confirm');
     const positionConfirmationStatus = document.querySelector('#position-confirmation-status');
+    const stage3CheckoutLink = document.querySelector('#stage3-checkout-link');
     const positionPaymentPendingScreen = document.querySelector('#position-payment-pending-screen');
     const positionPaymentCountdownScreen = document.querySelector('#position-payment-countdown-screen');
     const positionPaymentCountdown = document.querySelector('#position-payment-countdown');
@@ -1515,6 +1517,9 @@
     let dailyPositionCount = 0;
     let depositLockActive = false;
     let manualCycleLockActive = false;
+    let stage3CheckoutLockActive = false;
+    let stage3CheckoutPending = false;
+    let stage3CheckoutRejected = false;
     let manualCycleBlockId = '';
     let manualPixReady = false;
     let currentCheckoutUrl = '';
@@ -2815,22 +2820,23 @@
         const reentries = new Map(allEntries.filter((entry) => entry.entryType === 'reentry').map((entry) =>
           [JSON.stringify([entry.sourceType, entry.sourceId, entry.sourcePositionIndex]), entry]
         ));
-        entries.forEach(({ amount, purchasedPositions, purchaseId, positionIndex, entryType, repurchaseApproved }) => {
+        entries.forEach(({ amount, purchasedPositions, purchaseId, positionIndex, entryType, repurchaseApproved, consolidatedQueue }) => {
           const item = document.createElement('div');
           item.className = 'cycle-item cycle-queue-item cycle-stage3-item';
           const next = reentries.get(JSON.stringify([entryType, purchaseId, positionIndex]));
           if (repurchaseApproved !== Boolean(next)) {
             throw new Error('O vínculo da recompra não corresponde à posição de origem.');
           }
-          if (next) {
+          if (next && !next.deleted) {
             const total = amount * purchasedPositions;
             item.append(`Fila ${next.position === null ? 'concluída' : next.position} (R$ ${total}) — ${purchasedPositions} ${purchasedPositions === 1 ? 'posição' : 'posições'} • R$ ${amount === 10 ? 20 : total * 2} `);
             const button = document.createElement('button');
             button.type = 'button';
             button.className = next.stage3Approved ? 'cycle-approved' : 'adm-btn-aprovar';
             button.textContent = next.stage3Approved ? 'Aprovado' : 'Aprovar';
-            button.disabled = next.stage3Approved || adminCyclesSaving;
-            if (!next.stage3Approved) {
+            button.disabled = next.stage3Approved || adminCyclesSaving || consolidatedQueue;
+            if (consolidatedQueue && !next.stage3Approved) button.title = 'Aguardando processamento automático e saldo no caixa.';
+            if (!next.stage3Approved && !consolidatedQueue) {
               button.addEventListener('click', () => approveCyclePurchase(next.purchaseId, {
                 email: user.email, entryId: next.purchaseId, approvedAt: next.approvedAt
               }, 'stage3'));
@@ -3232,6 +3238,11 @@
       depositLockActive = Boolean(state.depositLock && state.depositLock.active);
       manualCycleLockActive = depositLockActive && state.depositLock.kind === 'manual';
       manualCycleBlockId = manualCycleLockActive && state.manualCycleBlock ? state.manualCycleBlock.id : '';
+      stage3CheckoutLockActive = manualCycleLockActive && state.depositLock.stage3Checkout === true;
+      stage3CheckoutPending = stage3CheckoutLockActive && Array.isArray(state.positionPurchases) &&
+        state.positionPurchases.some((purchase) => purchase.cycleUnlockBlockId === manualCycleBlockId && purchase.status === 'pendente');
+      stage3CheckoutRejected = stage3CheckoutLockActive && !stage3CheckoutPending && Array.isArray(state.positionPurchases) &&
+        state.positionPurchases.some((purchase) => purchase.cycleUnlockBlockId === manualCycleBlockId && purchase.status === 'rejeitado');
       if (depositLockActive) {
         depositRequirement = {
           unitValue: Number(state.depositLock.unitValue) || 5,
@@ -3502,7 +3513,7 @@
         positionConfirmationStatus.dataset.status = 'error';
         positionConfirmationStatus.textContent = `Não foi possível verificar o tempo de espera: ${stateLoadError.message}`;
       }
-      if (positionPurchaseCooldownUntil > Date.now()) {
+      if (!stage3CheckoutLockActive && positionPurchaseCooldownUntil > Date.now()) {
         startPaymentWaitFlow(
           positionPurchaseCooldownStartedAt,
           positionPurchaseCooldownUntil,
@@ -3563,6 +3574,8 @@
       const copyPasteCode = typeof data.copyPasteCode === 'string' ? data.copyPasteCode.trim() : '';
       currentCheckoutUrl = typeof data.checkoutUrl === 'string' ? data.checkoutUrl.trim() : '';
       const checkoutConfigured = /^https?:\/\//i.test(currentCheckoutUrl);
+      stage3CheckoutLink.hidden = !stage3CheckoutLockActive || !checkoutConfigured;
+      if (!stage3CheckoutLink.hidden) stage3CheckoutLink.href = currentCheckoutUrl;
       pixQrArea.closest('.position-payment-card').hidden = checkoutConfigured;
       document.querySelector('#pix-copy-title').hidden = checkoutConfigured;
       pixCopyPaste.hidden = checkoutConfigured;
@@ -3582,11 +3595,21 @@
         positionConfirmButton.disabled = !isConfigured || !paymentStateVerified;
       }
       if (manualCycleLockActive) {
-        manualPixReady = isConfigured && paymentStateVerified;
-        if (!paymentWaitFlowActive && !positionConfirmationInProgress) positionConfirmButton.disabled = !manualPixReady;
+        manualPixReady = (stage3CheckoutLockActive ? checkoutConfigured : isConfigured) && paymentStateVerified;
+        if (!paymentWaitFlowActive && !positionConfirmationInProgress) {
+          positionConfirmButton.disabled = !manualPixReady || stage3CheckoutPending;
+        }
       }
       positionPaymentNotice.hidden = isConfigured;
-      if (checkoutConfigured) {
+      if (stage3CheckoutLockActive) {
+        positionConfirmButton.textContent = 'Já paguei — enviar ao ADM';
+        positionPaymentNotice.hidden = false;
+        positionPaymentNotice.textContent = checkoutConfigured
+          ? 'Abra o checkout e, após pagar, informe o pagamento para análise do ADM.'
+          : 'O checkout deste valor ainda não foi configurado pelo ADM.';
+        positionConfirmationStatus.textContent = stage3CheckoutPending ? 'Solicitação enviada. Aguarde a decisão do ADM.'
+          : stage3CheckoutRejected ? 'Solicitação recusada. Verifique o pagamento e envie novamente.' : '';
+      } else if (checkoutConfigured) {
         positionPaymentNotice.hidden = false;
         positionPaymentNotice.textContent = 'Confirme para continuar para o checkout.';
       } else if (!isConfigured) {
@@ -3621,6 +3644,7 @@
       positionPaymentCloseButton.hidden = false;
       positionPaymentLogoutButton.hidden = true;
       manualPixReady = false;
+      stage3CheckoutLink.hidden = true;
       positionConfirmButton.textContent = 'Confirmar';
       positionConfirmationStatus.textContent = '';
       positionConfirmationStatus.dataset.status = '';
@@ -3669,6 +3693,29 @@
       ) {
         positionConfirmationStatus.dataset.status = 'error';
         positionConfirmationStatus.textContent = 'Não foi possível confirmar: os dados desta compra são inválidos.';
+        return;
+      }
+
+      if (stage3CheckoutLockActive) {
+        positionConfirmationInProgress = true;
+        positionConfirmButton.disabled = true;
+        positionConfirmationStatus.textContent = 'Enviando solicitação ao ADM...';
+        try {
+          await request('/api/positions', {
+            method: 'POST',
+            body: JSON.stringify({ amount: quantity, positionValue, confirmationId: currentPositionConfirmationId,
+              requireCheckout: true, unlockDeclaration: true })
+          });
+          stage3CheckoutPending = true;
+          positionConfirmationStatus.dataset.status = '';
+          positionConfirmationStatus.textContent = 'Solicitação enviada. Aguarde a decisão do ADM.';
+        } catch (error) {
+          positionConfirmationStatus.dataset.status = 'error';
+          positionConfirmationStatus.textContent = `Não foi possível enviar a solicitação: ${error.message}`;
+        } finally {
+          positionConfirmationInProgress = false;
+          positionConfirmButton.disabled = !manualPixReady || stage3CheckoutPending;
+        }
         return;
       }
 
@@ -4266,9 +4313,13 @@
       const previousManualId = manualCycleBlockId;
       const wasLocked = depositLockActive;
       const wasRecommitmentBlocked = recommitmentState.blocked;
+      const wasStage3Pending = stage3CheckoutPending;
       try {
         await refresh();
         if (!authScreen.hidden || currentAccountIsAdmin) return;
+        if (wasStage3Pending && stage3CheckoutLockActive && !stage3CheckoutPending) {
+          currentPositionConfirmationId = createPositionConfirmationId();
+        }
         if (recommitmentState.blocked || recommitmentChecking) return;
         if (wasRecommitmentBlocked && depositLockActive && !manualCycleLockActive) {
           openDepositFlow();
@@ -4277,6 +4328,11 @@
         if (manualCycleLockActive) {
           if (!buyDialog.open || previousManualId !== manualCycleBlockId ||
               (!manualPixReady && !paymentWaitFlowActive && !positionConfirmationInProgress)) await openManualDepositFlow();
+          else if (stage3CheckoutLockActive && !positionPaymentScreen.hidden && !positionConfirmationInProgress) {
+            positionConfirmButton.disabled = !manualPixReady || stage3CheckoutPending;
+            positionConfirmationStatus.textContent = stage3CheckoutPending ? 'Solicitação enviada. Aguarde a decisão do ADM.'
+              : stage3CheckoutRejected ? 'Solicitação recusada. Verifique o pagamento e envie novamente.' : '';
+          }
         } else if (previousManualId) {
           if (buyDialog.open) buyDialog.close();
           if (depositLockActive) openDepositFlow();

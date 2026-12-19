@@ -121,6 +121,242 @@ test('compras novas aguardam dois compradores distintos e geram uma recompra con
   }
 });
 
+test('etapa 3 automática bloqueia e o pagamento declarado inicia uma única vaga', async (context) => {
+  for (const quantity of [1, 2, 3]) {
+    await context.test(`${quantity} posição(ões)`, async (scenario) => {
+      const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-stage3-checkout-'));
+      const usersFilePath = path.join(directory, 'users.json');
+      const users = makeUsers();
+      const state = users[userEmail].state;
+      state.balance = quantity * 5;
+      state.positionPurchases = [{
+        id: 'initial', unitValue: 5, quantity, status: 'aprovado', approvedAt: 1,
+        balanceCredited: false, consolidatedQueue: true, cycleApprovals: [0], cycleDepartures: [0]
+      }];
+      state.cycleReentries = [{
+        id: 'repurchase', sourceType: 'purchase', sourceId: 'initial', sourcePositionIndex: 0,
+        unitValue: 5, quantity, approvedAt: 2, cycleApproved: false
+      }];
+      const checkout = `https://example.test/checkout-${quantity}`;
+      await fs.writeFile(usersFilePath, JSON.stringify({
+        users, paymentPlans: { [5 * quantity]: { checkout_url: checkout } }
+      }));
+      const server = createServer({ usersFilePath, cashFilePath: path.join(directory, 'cash.json'), supabaseEnabled: false });
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      scenario.after(async () => {
+        await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+        await fs.rm(directory, { recursive: true, force: true });
+      });
+      const url = `http://127.0.0.1:${server.address().port}`;
+      const admin = await login(url, adminEmail);
+      const user = await login(url, userEmail);
+      const post = (cookie, route, body) => fetch(`${url}${route}`, {
+        method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+      });
+      const get = async (cookie, route) => {
+        const response = await fetch(`${url}${route}`, { headers: { Cookie: cookie } });
+        assert.equal(response.status, 200);
+        return response.json();
+      };
+      const waitFor = async (check) => {
+        for (let attempt = 0; attempt < 100; attempt += 1) {
+          const value = await check();
+          if (value) return value;
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        assert.fail('A automação não atingiu o estado esperado.');
+      };
+      const stage3 = { email: userEmail, entryId: 'repurchase', approvedAt: 2 };
+      assert.equal((await post(admin, '/api/admin/cycle-stage3/approve', stage3)).status, 409);
+      assert.equal((await post(admin, '/api/admin/cash/automatic', { enabled: true })).status, 200);
+      await waitFor(async () => (await get(admin, '/api/admin/cash')).automaticStatus.includes('Saldo insuficiente'));
+      assert.equal((await get(user, '/api/state')).balance, 5 * quantity);
+      assert.equal((await post(admin, '/api/admin/cash', {
+        type: 'entrada', amount: String(10 * quantity), description: 'Aporte',
+        occurredAt: '2026-01-02T00:00:00.000Z'
+      })).status, 201);
+      const locked = await waitFor(async () => {
+        const value = await get(user, '/api/state');
+        return value.depositLock.stage3Checkout && value;
+      });
+      assert.equal(locked.balance, 15 * quantity);
+      assert.equal(locked.depositLock.amount, 5 * quantity);
+      assert.equal((await fetch(`${url}/api/queues`, { headers: { Cookie: user } })).status, 423);
+      assert.equal((await get(user, `/api/payment-plans/${5 * quantity}?unitValue=5`)).paymentPlan.checkout_url, checkout);
+      assert.equal((await post(user, '/api/positions', {
+        amount: quantity, positionValue: 5, confirmationId: 'without-declaration'
+      })).status, 409);
+      const declare = (id) => post(user, '/api/positions', {
+        amount: quantity, positionValue: 5, confirmationId: id, requireCheckout: true, unlockDeclaration: true
+      });
+      const first = await declare('payment-1');
+      assert.equal(first.status, 201);
+      assert.equal((await declare('payment-2')).status, 200);
+      let blocked = await get(user, '/api/state');
+      let pending = blocked.positionPurchases.filter((item) => item.cycleUnlockBlockId === locked.manualCycleBlock.id);
+      assert.equal(pending.length, 1);
+      assert.equal(pending[0].quantity, 1);
+      assert.equal(pending[0].paymentQuantity, quantity);
+      if (quantity === 2) {
+        assert.equal((await post(admin, `/api/admin/purchases/${pending[0].id}/status`, { status: 'rejeitado' })).status, 200);
+        assert.equal((await get(user, '/api/state')).depositLock.active, true);
+        assert.equal((await declare('payment-1')).status, 409);
+        assert.equal((await declare('payment-3')).status, 201);
+        blocked = await get(user, '/api/state');
+        pending = blocked.positionPurchases.filter((item) =>
+          item.cycleUnlockBlockId === locked.manualCycleBlock.id && item.status === 'pendente');
+      }
+      const overview = await get(admin, '/api/admin/overview');
+      const request = overview.users.find((item) => item.email === userEmail).purchases.find((item) => item.id === pending[0].id);
+      assert.equal(request.totalValue, 5 * quantity);
+      const decisions = await Promise.all([
+        post(admin, `/api/admin/purchases/${pending[0].id}/status`, { status: 'aprovado' }),
+        post(admin, `/api/admin/purchases/${pending[0].id}/status`, { status: 'aprovado' })
+      ]);
+      assert.deepEqual(decisions.map((response) => response.status), [200, 200]);
+      const unlocked = await get(user, '/api/state');
+      assert.equal(unlocked.depositLock.active, false);
+      assert.equal(unlocked.balance, 15 * quantity);
+      assert.equal(unlocked.positionPurchases.find((item) => item.id === pending[0].id).consolidatedQueue, true);
+      const queues = await get(user, '/api/queues');
+      assert.equal(queues[5].length, 1);
+      assert.equal(queues[5][0].purchasedPositions, 1);
+      assert.equal((await post(admin, '/api/admin/cycle-stage3/approve', stage3)).status, 200);
+      assert.equal((await get(user, '/api/state')).balance, 15 * quantity);
+      const current = await get(admin, '/api/admin/overview');
+      const next = current.queueList[5].find((item) => item.purchaseId === pending[0].id);
+      assert.equal((await post(admin, '/api/admin/cycle-positions/delete', {
+        email: userEmail, sourceType: 'purchase', sourceId: next.purchaseId, positionIndex: 0, approvedAt: next.approvedAt
+      })).status, 200);
+      assert.equal((await get(user, '/api/queues'))[5].length, 0);
+    });
+  }
+});
+
+test('etapa 3 acompanha a recompra criada pela etapa 2 manual ou automática', async (context) => {
+  for (const automatic of [false, true]) {
+    await context.test(automatic ? 'recompra automática' : 'recompra manual', async (scenario) => {
+      const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-stage3-chain-'));
+      const usersFilePath = path.join(directory, 'users.json');
+      const users = makeUsers();
+      users[userEmail].state = {
+        ...createInitialState(), positionPurchases: [{ id: 'main', unitValue: 5, quantity: 3, status: 'pendente' }]
+      };
+      for (const [email, id] of [['one@example.com', 'one'], ['two@example.com', 'two']]) {
+        users[email] = { email, name: email, passwordHash: users[userEmail].passwordHash,
+          state: { ...createInitialState(), positionPurchases: [{ id, unitValue: 5, quantity: 1, status: 'pendente' }] } };
+      }
+      await fs.writeFile(usersFilePath, JSON.stringify({
+        users, paymentPlans: { 15: { checkout_url: 'https://example.test/15' } },
+        cashPurchaseEntries: [{ id: 'seed', type: 'entrada', amount_cents: 3000, description: 'Aporte',
+          occurred_at: '2026-01-01T00:00:00.000Z', created_at: '2026-01-01T00:00:00.000Z' }]
+      }));
+      const server = createServer({ usersFilePath, cashFilePath: path.join(directory, 'cash.json'), supabaseEnabled: false });
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      scenario.after(async () => {
+        await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+        await fs.rm(directory, { recursive: true, force: true });
+      });
+      const url = `http://127.0.0.1:${server.address().port}`;
+      const admin = await login(url, adminEmail);
+      const user = await login(url, userEmail);
+      const post = (route, body) => fetch(`${url}${route}`, {
+        method: 'POST', headers: { Cookie: admin, 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+      });
+      const get = async (route, cookie) => {
+        const response = await fetch(`${url}${route}`, { headers: { Cookie: cookie } });
+        assert.equal(response.status, 200);
+        return response.json();
+      };
+      if (automatic) assert.equal((await post('/api/admin/cash/automatic', { enabled: true })).status, 200);
+      for (const id of ['main', 'one', 'two']) {
+        assert.equal((await post(`/api/admin/purchases/${id}/status`, { status: 'aprovado' })).status, 200);
+      }
+      if (!automatic) {
+        const overview = await get('/api/admin/overview', admin);
+        const entry = overview.queueList[5].find((item) => item.purchaseId === 'main');
+        assert.equal((await post('/api/admin/cycle-repurchases/approve', {
+          email: userEmail, sourceType: 'purchase', sourceId: 'main', positionIndex: 0, approvedAt: entry.approvedAt
+        })).status, 200);
+        assert.equal((await get('/api/state', user)).balance, 15);
+        assert.equal((await post('/api/admin/cash/automatic', { enabled: true })).status, 200);
+      }
+      let state;
+      for (let attempt = 0; attempt < 120; attempt += 1) {
+        state = await get('/api/state', user);
+        if (state.depositLock.stage3Checkout) break;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      assert.equal(state.depositLock.stage3Checkout, true);
+      assert.equal(state.balance, 45);
+      assert.equal(state.cycleReentries.length, 1);
+      assert.equal(state.cycleReentries[0].quantity, 3);
+      assert.equal(state.cycleReentries[0].stage3Approved, true);
+    });
+  }
+});
+
+test('etapa 3 sem caixa não impede outras recompras elegíveis', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-stage3-wait-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  const users = makeUsers();
+  users[userEmail].state = {
+    ...createInitialState(), balance: 15,
+    positionPurchases: [{ id: 'large', unitValue: 5, quantity: 3, status: 'aprovado', approvedAt: 1,
+      balanceCredited: false, consolidatedQueue: true, cycleApprovals: [0], cycleDepartures: [0] }],
+    cycleReentries: [{ id: 'waiting', sourceType: 'purchase', sourceId: 'large', sourcePositionIndex: 0,
+      unitValue: 5, quantity: 3, approvedAt: 2, cycleApproved: false }]
+  };
+  for (const [email, id, approvedAt] of [
+    ['buyer@example.com', 'eligible', 3], ['later-a@example.com', 'later-a', 4], ['later-b@example.com', 'later-b', 5]
+  ]) {
+    users[email] = { email, name: email, passwordHash: users[userEmail].passwordHash,
+      state: { ...createInitialState(), positionPurchases: [{ id, unitValue: 5, quantity: 1, status: 'aprovado',
+        approvedAt, balanceCredited: false, consolidatedQueue: true }] } };
+  }
+  await fs.writeFile(usersFilePath, JSON.stringify({
+    users, cashAutomaticEnabled: true,
+    paymentPlans: { 5: { checkout_url: 'https://example.test/5' }, 15: { checkout_url: 'https://example.test/15' } },
+    cashPurchaseEntries: [{ id: 'seed', type: 'entrada', amount_cents: 500, description: 'Aporte',
+      occurred_at: '2026-01-01T00:00:00.000Z', created_at: '2026-01-01T00:00:00.000Z' }]
+  }));
+  const server = createServer({ usersFilePath, cashFilePath: path.join(directory, 'cash.json'), supabaseEnabled: false });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const buyerCookie = await login(url, 'buyer@example.com');
+  let state;
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    const response = await fetch(`${url}/api/state`, { headers: { Cookie: buyerCookie } });
+    state = await response.json();
+    if (state.balance === 5) break;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.equal(state.balance, 5);
+  assert.equal(state.cycleReentries.filter((entry) => entry.sourceId === 'eligible').length, 1);
+  const ownerCookie = await login(url, userEmail);
+  const owner = await (await fetch(`${url}/api/state`, { headers: { Cookie: ownerCookie } })).json();
+  assert.equal(owner.balance, 15);
+  assert.equal(owner.cycleReentries[0].stage3Approved, undefined);
+  const adminCookie = await login(url, adminEmail);
+  assert.equal((await fetch(`${url}/api/admin/cash`, {
+    method: 'POST', headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ type: 'entrada', amount: '10', description: 'Aporte',
+      occurredAt: '2026-01-02T00:00:00.000Z' })
+  })).status, 201);
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    state = await (await fetch(`${url}/api/state`, { headers: { Cookie: buyerCookie } })).json();
+    if (state.depositLock.stage3Checkout) break;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.equal(state.balance, 15);
+  assert.equal(state.depositLock.stage3Checkout, true);
+  assert.equal((await (await fetch(`${url}/api/state`, { headers: { Cookie: ownerCookie } })).json()).balance, 15);
+});
+
 test('impede decisões simultâneas da mesma compra, inclusive após atualização do painel', async () => {
   for (const file of ['index.html', path.join('public', 'index.html')]) {
     const html = await fs.readFile(path.join(__dirname, '..', file), 'utf8');
@@ -873,7 +1109,7 @@ test('Ciclos mantém a compra concluída e mostra a recompra com botões indepen
   overview.cycleQueueList = { 5: [retainedSource, deletedChild], 10: [] };
   render(overview);
   assert.equal(body.children[0].children[1].children.length, 1);
-  assert.equal(body.children[0].children[3].children[0].children[1].textContent, 'Aprovado');
+  assert.equal(body.children[0].children[3].children[0].children.length, 0);
   overview.cycleQueueList = { 5: [], 10: [] };
   render(overview);
   assert.equal(body.children.length, 0);
@@ -949,8 +1185,6 @@ test('exclusão remove somente a posição, preserva vínculos e renumera a fila
   const position = (index) => ({ email: userEmail, sourceType: 'purchase', sourceId: 'five', positionIndex: index, approvedAt: 1 });
   const child = { email: userEmail, sourceType: 'reentry', sourceId: 'child', positionIndex: 0, approvedAt: 2 };
   assert.equal((await post(userCookie, route, position(1))).status, 403);
-  assert.equal((await post(adminCookie, route, position(0))).status, 409);
-  assert.equal((await post(adminCookie, route, child)).status, 409);
   const abort = new AbortController();
   const events = await fetch(`${url()}/api/queues/events`, { headers: { Cookie: userCookie }, signal: abort.signal });
   const reader = events.body.getReader();
@@ -995,7 +1229,7 @@ test('exclusão remove somente a posição, preserva vínculos e renumera a fila
   assert.equal(state.cycleDeletions.length, 4);
 });
 
-test('última posição de usuário bloqueado só pode ser excluída após desbloqueio manual', async (context) => {
+test('exclusão da última posição mantém o bloqueio até o ADM liberar a conta', async (context) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-delete-blocked-'));
   const usersFilePath = path.join(directory, 'users.json');
   const users = makeUsers();
@@ -1019,9 +1253,9 @@ test('última posição de usuário bloqueado só pode ser excluída após desbl
   const first = { email: userEmail, sourceType: 'purchase', sourceId: 'only', positionIndex: 0, approvedAt: 1 };
   const position = { ...first, positionIndex: 1 };
   assert.equal((await post('/api/admin/cycle-positions/delete', first)).status, 200);
-  const blocked = await post('/api/admin/cycle-positions/delete', position);
-  assert.equal(blocked.status, 409);
-  assert.equal((await blocked.json()).code, 'CYCLE_BLOCK_ACTIVE');
+  assert.equal((await post('/api/admin/cycle-positions/delete', position)).status, 200);
+  const overview = await (await fetch(`${url}/api/admin/overview`, { headers: { Cookie: cookie } })).json();
+  assert.equal(overview.users.find((item) => item.email === userEmail).manualCycleBlock.active, true);
   assert.equal((await post('/api/admin/cycle-block', { email: userEmail, active: false, blockId: 'block-1' })).status, 200);
   assert.equal((await post('/api/admin/cycle-positions/delete', position)).status, 200);
   const userCookie = await login(url, userEmail);
