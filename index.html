@@ -2158,11 +2158,14 @@
       });
     }
 
+    const adminPurchaseDecisionsInProgress = new Set();
+
     function renderPurchaseAction(purchase) {
       if (purchase.status === 'aprovado') return '<span style="color:#16a34a;font-weight:700;">Aprovado</span>';
       if (purchase.status === 'rejeitado') return '<span style="color:#dc2626;font-weight:700;">Rejeitado</span>';
       const id = purchase.id || '';
-      return `<div class="adm-compra-acoes"><button type="button" class="adm-btn-aprovar" onclick="atualizarStatusCompra('${id}', 'aprovado')">Aprovar</button><button type="button" class="adm-btn-rejeitar" onclick="atualizarStatusCompra('${id}', 'rejeitado')">Rejeitar</button></div>`;
+      const disabled = adminPurchaseDecisionsInProgress.has(id) ? ' disabled' : '';
+      return `<div class="adm-compra-acoes"><button type="button" class="adm-btn-aprovar"${disabled} onclick="atualizarStatusCompra('${id}', 'aprovado')">Aprovar</button><button type="button" class="adm-btn-rejeitar"${disabled} onclick="atualizarStatusCompra('${id}', 'rejeitado')">Recusar</button></div>`;
     }
 
     function renderAdminOverview(overview, { renderPix = true } = {}) {
@@ -2533,6 +2536,7 @@
     });
 
     async function atualizarStatusCompra(purchaseId, status) {
+      if (adminPurchaseDecisionsInProgress.has(purchaseId)) return;
       const botoes = [...document.querySelectorAll('#admin-purchases-body button')]
         .filter((botao) => (botao.getAttribute('onclick') || '').includes(`'${purchaseId}'`));
       const celula = botoes.length ? botoes[0].closest('td') : null;
@@ -2557,6 +2561,7 @@
         return;
       }
 
+      adminPurchaseDecisionsInProgress.add(purchaseId);
       botoes.forEach((botao) => { botao.disabled = true; });
       mostrar('Salvando...', '#526784');
 
@@ -2571,10 +2576,14 @@
         adminMessage.textContent = `Compra ${status === 'aprovado' ? 'aprovada' : 'rejeitada'} com sucesso. Saldo do cliente: R$ ${result.userBalance ?? '—'}.`;
       } catch (error) {
         console.error('Falha ao atualizar status da compra:', error);
-        botoes.forEach((botao) => { botao.disabled = false; });
         mostrar(`Erro: ${error.message}`, '#dc2626');
         adminMessage.dataset.status = 'error';
         adminMessage.textContent = error.message;
+      } finally {
+        adminPurchaseDecisionsInProgress.delete(purchaseId);
+        document.querySelectorAll('#admin-purchases-body button').forEach((botao) => {
+          if ((botao.getAttribute('onclick') || '').includes(`'${purchaseId}'`)) botao.disabled = false;
+        });
       }
     }
 

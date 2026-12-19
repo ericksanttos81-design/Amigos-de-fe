@@ -36,6 +36,61 @@ async function login(url, email) {
   return response.headers.get('set-cookie').split(';', 1)[0];
 }
 
+test('impede decisões simultâneas da mesma compra, inclusive após atualização do painel', async () => {
+  for (const file of ['index.html', path.join('public', 'index.html')]) {
+    const html = await fs.readFile(path.join(__dirname, '..', file), 'utf8');
+    const renderStart = html.indexOf('    const adminPurchaseDecisionsInProgress = new Set();');
+    const renderEnd = html.indexOf('    function renderAdminOverview(', renderStart);
+    const decisionStart = html.indexOf('    async function atualizarStatusCompra(');
+    const decisionEnd = html.indexOf('    const adminCyclesTab', decisionStart);
+    assert.ok(renderStart !== -1 && renderEnd !== -1 && decisionStart !== -1 && decisionEnd !== -1);
+
+    const feedback = { style: {} };
+    const cell = { querySelector: () => feedback };
+    const buttons = ['aprovado', 'rejeitado'].map((status) => ({
+      disabled: false,
+      getAttribute: () => `atualizarStatusCompra('order-1', '${status}')`,
+      closest: () => cell
+    }));
+    let resolveRequest;
+    let rejectRequest;
+    let calls = 0;
+    const context = {
+      document: { querySelectorAll: () => buttons },
+      request: () => {
+        calls += 1;
+        return new Promise((resolve, reject) => {
+          resolveRequest = resolve;
+          rejectRequest = reject;
+        });
+      },
+      loadAdminOverview: async () => {},
+      purchaseCash: { hidden: true },
+      adminMessage: { dataset: {} },
+      console: { error() {} }
+    };
+    vm.createContext(context);
+    vm.runInContext(`${html.slice(renderStart, renderEnd)}\n${html.slice(decisionStart, decisionEnd)}`, context);
+    const first = context.atualizarStatusCompra('order-1', 'aprovado');
+    await context.atualizarStatusCompra('order-1', 'rejeitado');
+    assert.equal(calls, 1);
+    assert.ok(buttons.every((button) => button.disabled));
+    const rendered = context.renderPurchaseAction({ id: 'order-1', status: 'pendente' });
+    assert.equal((rendered.match(/ disabled/g) || []).length, 2);
+    assert.match(rendered, />Recusar<\/button>/);
+    resolveRequest({ userBalance: 0 });
+    await first;
+    assert.ok(buttons.every((button) => !button.disabled));
+    assert.doesNotMatch(context.renderPurchaseAction({ id: 'order-1' }), / disabled/);
+    const retry = context.atualizarStatusCompra('order-1', 'aprovado');
+    rejectRequest(new Error('Falha de rede'));
+    await retry;
+    assert.equal(calls, 2);
+    assert.equal(context.adminMessage.dataset.status, 'error');
+    assert.ok(buttons.every((button) => !button.disabled));
+  }
+});
+
 test('seletores de compra e ciclos mantêm as filas de R$ 5 e R$ 10 separadas', async () => {
   const html = await fs.readFile(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
   const clickStart = html.indexOf("    buyDialog.querySelectorAll('[data-position-value]').forEach");
