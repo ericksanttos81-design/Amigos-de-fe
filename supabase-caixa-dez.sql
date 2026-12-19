@@ -327,7 +327,11 @@ begin
     required := (source->>'unitValue')::bigint * coalesce((source->>'quantity')::bigint, 1) * 2 * 100;
     if available < required then return jsonb_build_object('status', 'insufficient'); end if;
     if unit_value * quantity > 9999999 or p_plan_table not in ('amigos_pix_config', 'amigos_configuracoes')
-       or coalesce(p_plan->>'qrCodeSrc', '') = '' or coalesce(p_plan->>'copyPasteCode', '') = ''
+       or not (
+         (unit_value in (5, 10) and quantity between 1 and 3 and
+          coalesce(p_plan->>(case when unit_value = 10 and quantity = 1 then 'checkout_url_10' else 'checkout_url' end), '') <> '')
+         or (coalesce(p_plan->>'qrCodeSrc', '') <> '' and coalesce(p_plan->>'copyPasteCode', '') <> '')
+       )
        or pg_catalog.to_regclass('public.' || p_plan_table) is null then
       return jsonb_build_object('status', 'attention', 'message', 'Configure o Pix da posição antes de processar a etapa 3.');
     end if;
@@ -336,7 +340,9 @@ begin
       into plan using 'payment_plans';
     plan := coalesce(plan->'paymentPlans', plan->'payment_plans', plan)->(unit_value * quantity)::text;
     if plan->>'qrCodeSrc' is distinct from p_plan->>'qrCodeSrc'
-       or plan->>'copyPasteCode' is distinct from p_plan->>'copyPasteCode' then
+       or plan->>'copyPasteCode' is distinct from p_plan->>'copyPasteCode'
+       or plan->>'checkout_url' is distinct from p_plan->>'checkout_url'
+       or plan->>'checkout_url_10' is distinct from p_plan->>'checkout_url_10' then
       return jsonb_build_object('status', 'attention', 'message', 'A configuração Pix mudou ou não está disponível no Supabase.');
     end if;
     result := public.amigos_aprovar_etapa3_ciclo(

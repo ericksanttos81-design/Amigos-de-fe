@@ -125,8 +125,48 @@ function normalizeStoredPaymentPlans(value) {
       qrCodeSrc: isValidQrCodeSource(qrCodeSrc) ? qrCodeSrc : '',
       copyPasteCode: copyPasteCode.length <= MAX_PIX_COPY_PASTE_LENGTH ? copyPasteCode : ''
     };
+    for (const key of ['checkout_url', 'checkout_url_10']) {
+      if (typeof plan[key] === 'string' && isValidCheckoutUrl(plan[key])) {
+        paymentPlans[amount][key] = plan[key].trim();
+      }
+    }
   }
   return paymentPlans;
+}
+
+function isValidCheckoutUrl(value) {
+  if (typeof value !== 'string' || value.length > 2048) return false;
+  const raw = value.trim();
+  if (!raw) return true;
+  if (!/^https?:\/\//i.test(raw)) return false;
+  try {
+    const url = new URL(raw);
+    return ['http:', 'https:'].includes(url.protocol) && Boolean(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+const CHECKOUT_PLANS = {
+  '5-1': [5, 'checkout_url'],
+  '5-2': [10, 'checkout_url'],
+  '5-3': [15, 'checkout_url'],
+  '10-1': [10, 'checkout_url_10'],
+  '10-2': [20, 'checkout_url'],
+  '10-3': [30, 'checkout_url']
+};
+
+function getCheckoutUrl(paymentPlans, unitValue, quantity) {
+  const mapping = CHECKOUT_PLANS[`${unitValue}-${quantity}`];
+  if (!mapping) return '';
+  const plan = paymentPlans[mapping[0]];
+  return plan && plan[mapping[1]] || '';
+}
+
+function hasPaymentForPosition(paymentPlans, unitValue, quantity) {
+  const plan = paymentPlans[unitValue * quantity];
+  return Boolean(getCheckoutUrl(paymentPlans, unitValue, quantity) ||
+    (plan && plan.qrCodeSrc && plan.copyPasteCode));
 }
 
 function validateAppDownloadUrl(value) {
@@ -157,7 +197,7 @@ function validateSupportWhatsapp(value) {
 
 function hasConfiguredPaymentPlans(paymentPlans) {
   return Object.values(paymentPlans).some((plan) =>
-    plan.qrCodeSrc || plan.copyPasteCode
+    plan.qrCodeSrc || plan.copyPasteCode || plan.checkout_url || plan.checkout_url_10
   );
 }
 
@@ -1832,7 +1872,8 @@ function createServer(options = {}) {
       if (isAuthorizedAdministrator(owner, head.email)) {
         return { status: 'attention', message: 'O usuário da primeira posição não pode receber outro bloqueio.' };
       }
-      if (!Number.isSafeInteger(amount) || amount > 9999999 || !plan || !plan.qrCodeSrc || !plan.copyPasteCode) {
+      if (!Number.isSafeInteger(amount) || amount > 9999999 ||
+          !hasPaymentForPosition(users.paymentPlans, head.unitValue, head.purchasedPositions)) {
         return { status: 'attention', message: `Configure o Pix de R$ ${amount} antes da etapa 3.` };
       }
     }
@@ -3171,16 +3212,42 @@ function createServer(options = {}) {
           throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
         }
         const body = await readBody(request);
-        const paymentPlans = validatePaymentPlans(body.paymentPlans);
+        let paymentPlans;
+        if (body.checkoutPlans !== undefined) {
+          if (!body.checkoutPlans || typeof body.checkoutPlans !== 'object' || Array.isArray(body.checkoutPlans) ||
+              Object.keys(body.checkoutPlans).length !== Object.keys(CHECKOUT_PLANS).length ||
+              Object.keys(CHECKOUT_PLANS).some((key) => !Object.hasOwn(body.checkoutPlans, key) ||
+                !isValidCheckoutUrl(body.checkoutPlans[key]))) {
+            throw new HttpError(400, 'Informe links de checkout válidos iniciados por http:// ou https://.', 'INVALID_PAYMENT_PLAN');
+          }
+        } else {
+          paymentPlans = validatePaymentPlans(body.paymentPlans);
+        }
         await withStoreWrite(async () => {
+          if (body.checkoutPlans !== undefined) {
+            paymentPlans = Object.fromEntries(Object.entries(users.paymentPlans).map(([amount, plan]) => [amount, { ...plan }]));
+            for (const [key, [amount, field]] of Object.entries(CHECKOUT_PLANS)) {
+              if (!paymentPlans[amount]) paymentPlans[amount] = { qrCodeSrc: '', copyPasteCode: '' };
+              paymentPlans[amount][field] = body.checkoutPlans[key].trim();
+            }
+          } else {
+            for (const [amount, plan] of Object.entries(paymentPlans)) {
+              const previous = users.paymentPlans[amount];
+              if (previous) {
+                for (const field of ['checkout_url', 'checkout_url_10']) {
+                  if (Object.hasOwn(previous, field)) plan[field] = previous[field];
+                }
+              }
+            }
+          }
           if (!Object.hasOwn(paymentPlans, 30) && users.paymentPlans[30]) {
             paymentPlans[30] = users.paymentPlans[30];
           }
           for (const user of Object.values(users.users)) {
             const lock = getDepositLock(user.state);
             if (lock.active && lock.kind === 'manual' &&
-                (!paymentPlans[lock.amount] || !paymentPlans[lock.amount].qrCodeSrc || !paymentPlans[lock.amount].copyPasteCode)) {
-              throw new HttpError(409, `Mantenha o Pix de R$ ${lock.amount} configurado enquanto houver usuário bloqueado.`, 'CYCLE_BLOCK_PIX_REQUIRED');
+                !hasPaymentForPosition(paymentPlans, lock.unitValue, lock.quantity)) {
+              throw new HttpError(409, `Mantenha o pagamento de R$ ${lock.amount} configurado enquanto houver usuário bloqueado.`, 'CYCLE_BLOCK_PIX_REQUIRED');
             }
           }
           const previousPaymentPlans = users.paymentPlans;
@@ -3963,9 +4030,8 @@ function createServer(options = {}) {
             if (!Number.isSafeInteger(amount) || amount < 1 || amount > 9999999) {
               throw new HttpError(400, 'Valor da posição indisponível para pagamento.', 'INVALID_PAYMENT_PLAN');
             }
-            const plan = users.paymentPlans[amount];
-            if (!plan || !plan.qrCodeSrc || !plan.copyPasteCode) {
-              throw new HttpError(409, `Configure o QR Code e o Pix Copia e Cola de R$ ${amount} antes de bloquear.`, 'CYCLE_BLOCK_PIX_NOT_CONFIGURED');
+            if (!hasPaymentForPosition(users.paymentPlans, source.unitValue, source.purchasedPositions)) {
+              throw new HttpError(409, `Configure o checkout de R$ ${amount} antes de bloquear.`, 'CYCLE_BLOCK_PIX_NOT_CONFIGURED');
             }
             block = { active: true, id: randomUUID(), sourceType: body.sourceType, sourceId: body.sourceId,
               positionIndex: body.positionIndex, approvedAt: body.approvedAt, unitValue: source.unitValue,
@@ -4526,13 +4592,20 @@ function createServer(options = {}) {
         if (depositLock.active && depositLock.kind === 'manual' && amount !== depositLock.amount) {
           throw new HttpError(423, 'Apenas o Pix correspondente ao bloqueio está disponível.', 'ACCOUNT_DEPOSIT_LOCKED', { depositLock });
         }
+        if (depositLock.active && depositLock.kind === 'manual' && url.searchParams.has('unitValue') &&
+            url.searchParams.get('unitValue') !== String(depositLock.unitValue)) {
+          throw new HttpError(423, 'Apenas o pagamento correspondente ao bloqueio está disponível.', 'ACCOUNT_DEPOSIT_LOCKED', { depositLock });
+        }
         if (!Number.isSafeInteger(amount) || (amount !== 30 && !Object.hasOwn(users.paymentPlans, amount))) {
           throw new HttpError(404, 'Configuração Pix não encontrada para este valor.', 'PAYMENT_PLAN_NOT_FOUND');
         }
+        const unitValue = url.searchParams.get('unitValue');
+        const quantity = unitValue === null ? null : amount / Number(unitValue);
         sendJson(response, 200, {
           paymentPlan: {
             amount,
-            ...(users.paymentPlans[amount] || { qrCodeSrc: '', copyPasteCode: '' })
+            ...(users.paymentPlans[amount] || { qrCodeSrc: '', copyPasteCode: '' }),
+            ...(unitValue === null ? {} : { checkout_url: getCheckoutUrl(users.paymentPlans, Number(unitValue), quantity) })
           }
         });
         return;
@@ -4589,6 +4662,7 @@ function createServer(options = {}) {
               await writeUsers(users);
               return { status: 200, state: {
                 ...currentState,
+                checkout_url: previousPurchase.checkout_url || getCheckoutUrl(users.paymentPlans, positionValue, amount),
                 dailyPositionCount: getDailyPositionCount(currentState, now),
                 dailyPositionLimit: 15,
                 purchaseSummary: getPositionPurchaseSummary(currentState)
@@ -4615,13 +4689,20 @@ function createServer(options = {}) {
               }
             );
           }
+          const checkoutUrl = getCheckoutUrl(users.paymentPlans, positionValue, amount);
+          if (body.requireCheckout === true && !checkoutUrl &&
+              Number.isSafeInteger(amount) && amount >= 1 && amount <= 3 && [5, 10].includes(positionValue)) {
+            throw new HttpError(409, 'O checkout para esta compra ainda não foi configurado pelo ADM.', 'CHECKOUT_NOT_CONFIGURED');
+          }
           startPosition(currentState, now, amount, positionValue, confirmationId);
+          if (checkoutUrl) currentState.positionPurchases[currentState.positionPurchases.length - 1].checkout_url = checkoutUrl;
           currentState.positionPurchaseCooldownStartedAt = now.getTime() + POSITION_PURCHASE_PENDING_MS;
           currentState.positionPurchaseCooldownUntil =
             currentState.positionPurchaseCooldownStartedAt + POSITION_PURCHASE_COOLDOWN_MS;
           await writeUsers(users);
           return { status: 201, state: {
             ...currentState,
+            checkout_url: checkoutUrl,
             dailyPositionCount: getDailyPositionCount(currentState, now),
             dailyPositionLimit: 15,
             purchaseSummary: getPositionPurchaseSummary(currentState)

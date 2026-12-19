@@ -48,6 +48,80 @@ function cpfForTest(seed) {
   return `${base}${firstDigit}${secondDigit}`;
 }
 
+test('checkout persiste por modelo e quantidade sem registrar compra quando ausente', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-checkout-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  let server = createServer({ usersFilePath, adminBootstrapPassword: 'Adm1n!234' });
+  const start = () => new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const close = () => new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  await start();
+  context.after(async () => {
+    if (server.listening) await close();
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const call = (route, cookie, body) => fetch(`http://127.0.0.1:${server.address().port}${route}`, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) })
+  });
+  const register = async (email, cpf) => {
+    const response = await call('/api/register', null, { name: 'Pessoa', email, cpf: cpfForTest(cpf), password: 'Adm1n!234' });
+    assert.equal(response.status, 201);
+    return response.headers.get('set-cookie').split(';', 1)[0];
+  };
+  const admin = await register('ericksanttos81@gmail.com', 810);
+  const user = await register('checkout@example.com', 811);
+  const keys = ['5-1', '5-2', '5-3', '10-1', '10-2', '10-3'];
+  const checkoutPlans = Object.fromEntries(keys.map((key) => [key, `https://checkout.example/${key}`]));
+  assert.equal((await call('/api/admin/payment-plans', user, { checkoutPlans })).status, 403);
+  for (const invalid of ['javascript:alert(1)', 'https://', 'ftp://example.com']) {
+    assert.equal((await call('/api/admin/payment-plans', admin, {
+      checkoutPlans: { ...checkoutPlans, '5-1': invalid }
+    })).status, 400);
+  }
+  assert.equal((await call('/api/admin/payment-plans', admin, {
+    checkoutPlans: { ...checkoutPlans, '5-1': '' }
+  })).status, 200);
+  const missing = await call('/api/positions', user, {
+    amount: 1, positionValue: 5, confirmationId: 'missing', requireCheckout: true
+  });
+  assert.equal(missing.status, 409);
+  assert.equal((await missing.json()).code, 'CHECKOUT_NOT_CONFIGURED');
+  assert.equal((await (await call('/api/state', user)).json()).positionPurchases.length, 0);
+  assert.equal((await call('/api/admin/payment-plans', admin, { checkoutPlans })).status, 200);
+
+  for (let index = 0; index < keys.length; index += 1) {
+    const [unitValue, quantity] = keys[index].split('-').map(Number);
+    const cookie = index === 0 ? user : await register(`checkout${index}@example.com`, 811 + index);
+    const plan = await (await call(`/api/payment-plans/${unitValue * quantity}?unitValue=${unitValue}`, cookie)).json();
+    assert.equal(plan.paymentPlan.checkout_url, checkoutPlans[keys[index]]);
+    const body = { amount: quantity, positionValue: unitValue, confirmationId: `checkout-${index}`, requireCheckout: true };
+    const purchase = await call('/api/positions', cookie, body);
+    assert.equal(purchase.status, 201);
+    assert.equal((await purchase.json()).checkout_url, checkoutPlans[keys[index]]);
+    const duplicate = await call('/api/positions', cookie, body);
+    assert.equal(duplicate.status, 200);
+    assert.equal((await duplicate.json()).checkout_url, checkoutPlans[keys[index]]);
+  }
+  const lockedUser = await register('checkout-locked@example.com', 820);
+  assert.equal((await call('/api/admin/position-locks', admin, { unitValue: 10, locked: true })).status, 200);
+  const locked = await call('/api/positions', lockedUser, {
+    amount: 2, positionValue: 10, confirmationId: 'locked', requireCheckout: true
+  });
+  assert.equal(locked.status, 423);
+  assert.equal((await locked.json()).code, 'POSITION_LOCKED');
+  await close();
+  server = createServer({ usersFilePath });
+  await start();
+  const login = await call('/api/login', null, { email: 'checkout@example.com', password: 'Adm1n!234' });
+  const restartedCookie = login.headers.get('set-cookie').split(';', 1)[0];
+  for (const key of keys) {
+    const [unitValue, quantity] = key.split('-').map(Number);
+    const plan = await (await call(`/api/payment-plans/${unitValue * quantity}?unitValue=${unitValue}`, restartedCookie)).json();
+    assert.equal(plan.paymentPlan.checkout_url, checkoutPlans[key]);
+  }
+});
+
 test('WhatsApp de suporte exige ADM, valida e persiste após reiniciar', async (context) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-support-'));
   const usersFilePath = path.join(directory, 'users.json');
@@ -1548,6 +1622,16 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
     amount: 15,
     ...paymentPlans[15]
   });
+  const checkoutPlans = Object.fromEntries(['5-1', '5-2', '5-3', '10-1', '10-2', '10-3']
+    .map((key) => [key, `https://example.com/supabase-${key}`]));
+  const savedCheckout = await fetch(`${firstUrl}/api/admin/payment-plans`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+    body: JSON.stringify({ checkoutPlans })
+  });
+  assert.equal(savedCheckout.status, 200);
+  assert.equal(supabaseSettingsRows.get('payment_plans').setting_value[10].checkout_url, checkoutPlans['5-2']);
+  assert.equal(supabaseSettingsRows.get('payment_plans').setting_value[10].checkout_url_10, checkoutPlans['10-1']);
 
   supabaseRows.set('external@example.com', {
     email: 'external@example.com',
@@ -1651,6 +1735,12 @@ test('persiste cadastros e chave Pix no Supabase e os carrega no painel ADM apó
     amount: 25,
     ...paymentPlans[25]
   });
+  for (const [unitValue, quantity] of [[5, 2], [10, 1]]) {
+    const response = await fetch(`${restartedUrl}/api/payment-plans/10?unitValue=${unitValue}`, {
+      headers: { Cookie: restartedUserCookie }
+    });
+    assert.equal((await response.json()).paymentPlan.checkout_url, checkoutPlans[`${unitValue}-${quantity}`]);
+  }
 });
 
 test('Caixa restringe acesso, valida e persiste entradas e saídas locais após reiniciar', async (context) => {

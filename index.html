@@ -393,6 +393,7 @@
     .pix-qr-image[hidden] { display: none; }
     .pix-qr-placeholder { margin: 0; color: var(--muted); line-height: 1.5; }
     .pix-copy-code { display: block; width: 100%; min-height: 150px; margin-bottom: 10px; padding: 10px; border: 1px solid #cbd9ef; border-radius: 9px; color: var(--ink); background: #fff; font: .85rem/1.45 ui-monospace, SFMono-Regular, Consolas, monospace; resize: vertical; }
+    .pix-copy-code[hidden] { display: none; }
     .position-payment-screen .pix-copy-code { min-height: 100px; margin-bottom: 8px; padding: 8px; }
     .pix-copy-status { min-height: 22px; margin: 10px 0 0; color: var(--muted); font-size: .88rem; line-height: 1.45; }
     .pix-copy-status:empty { min-height: 0; margin: 0; }
@@ -997,7 +998,7 @@
       </section>
       <section id="admin-section-pix" class="admin-section" role="tabpanel" data-admin-section="pix" aria-labelledby="admin-title" hidden>
         <h2>Configuração de Pix</h2>
-        <p class="admin-section-description">Configure a imagem do QR Code e o Pix Copia e Cola para cada valor total. As alterações ficam disponíveis aos usuários após salvar.</p>
+        <p class="admin-section-description">Configure os links de checkout para cada modelo e quantidade. As alterações ficam disponíveis aos usuários após salvar.</p>
         <form id="admin-pix-form" class="admin-pix-form">
           <div id="admin-pix-plans" class="admin-plan-grid"></div>
           <button type="submit">Salvar configuração de Pix</button>
@@ -1415,7 +1416,6 @@
     const adminPixPlans = document.querySelector('#admin-pix-plans');
     const adminPixMessage = document.querySelector('#admin-pix-message');
     const maxQrImageDataLength = 32768;
-    let pendingPixQrReads = 0;
     const adminTabButtons = [...document.querySelectorAll('[data-admin-tab]')];
     const adminSections = [...document.querySelectorAll('[data-admin-section]')];
     const cashDialog = document.querySelector('#cash-dialog');
@@ -1515,6 +1515,7 @@
     let manualCycleLockActive = false;
     let manualCycleBlockId = '';
     let manualPixReady = false;
+    let currentCheckoutUrl = '';
     let paymentStateVerified = false;
     let accountEvents = null;
     let manualFlowOpening = false;
@@ -2102,183 +2103,37 @@
       });
     }
 
-    function setPixFileStatus(amount, message, status = '') {
-      const fileStatus = document.getElementById(`admin-pix-file-status-${amount}`);
-      if (!fileStatus) return;
-      fileStatus.textContent = message;
-      fileStatus.dataset.status = status;
-    }
-
-    function handleAdminQrFileSelection(fileInput) {
-      const amount = fileInput.dataset.planAmount;
-      const files = fileInput.files;
-      const file = files && (typeof files.item === 'function' ? files.item(0) : files[0]);
-      if (!file) {
-        setPixFileStatus(amount, 'Nenhum arquivo novo foi selecionado; a configuração atual foi mantida.');
-        return;
-      }
-
-      const fileName = file.name || 'imagem selecionada';
-      const fileType = typeof file.type === 'string' ? file.type.toLowerCase() : '';
-      const extension = fileName.toLowerCase().match(/\.(png|jpe?g|webp|gif|avif)$/);
-      const extensionType = extension
-        ? ({ png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif' })[extension[1]]
-        : '';
-      const mimeType = fileType.startsWith('image/')
-        ? fileType
-        : extensionType || (!fileType ? 'image/jpeg' : '');
-      if (!mimeType || file.size === 0 || file.size > 10 * 1024 * 1024) {
-        setPixFileStatus(amount, `Não foi possível carregar "${fileName}". Selecione uma imagem válida de até 10 MB.`, 'error');
-        adminPixMessage.dataset.status = 'error';
-        adminPixMessage.textContent = 'Escolha uma imagem válida de até 10 MB.';
-        fileInput.value = '';
-        return;
-      }
-
-      const fileForReading = file.type === mimeType ? file : new Blob([file], { type: mimeType });
-      setPixFileStatus(amount, `Lendo imagem "${fileName}"...`);
-      adminPixMessage.dataset.status = '';
-      adminPixMessage.textContent = 'Lendo imagem; aguarde antes de salvar.';
-      pendingPixQrReads += 1;
-      let finished = false;
-      const finishReading = () => {
-        if (finished) return;
-        finished = true;
-        pendingPixQrReads -= 1;
-        fileInput.value = '';
-      };
-      let reader;
-      try {
-        reader = new FileReader();
-      } catch (error) {
-        finishReading();
-        setPixFileStatus(amount, `Falha ao ler "${fileName}".`, 'error');
-        adminPixMessage.dataset.status = 'error';
-        adminPixMessage.textContent = 'Este navegador não oferece suporte à leitura do arquivo selecionado.';
-        console.error('Falha ao abrir FileReader para a imagem Pix:', error);
-        return;
-      }
-      reader.onload = async () => {
-        try {
-          if (typeof reader.result !== 'string' || !reader.result.startsWith('data:image/')) {
-            throw new Error('O navegador não reconheceu o arquivo como uma imagem.');
-          }
-          const imageData = await optimizeQrImage(reader.result);
-          document.getElementById(`admin-pix-data-${amount}`).value = imageData;
-          document.getElementById(`admin-pix-url-${amount}`).value = '';
-          const preview = document.getElementById(`admin-pix-preview-${amount}`);
-          preview.src = imageData;
-          preview.hidden = false;
-          setPixFileStatus(amount, `Imagem carregada: ${fileName}`);
-          adminPixMessage.dataset.status = 'success';
-          adminPixMessage.textContent = `Imagem "${fileName}" carregada e pronta para salvar.`;
-        } catch (error) {
-          setPixFileStatus(amount, `Falha ao carregar "${fileName}": ${error.message}`, 'error');
-          adminPixMessage.dataset.status = 'error';
-          adminPixMessage.textContent = error.message;
-          console.error('Falha ao processar imagem de QR Code Pix:', error);
-        } finally {
-          finishReading();
-        }
-      };
-      reader.onerror = () => {
-        finishReading();
-        setPixFileStatus(amount, `Falha ao ler "${fileName}".`, 'error');
-        adminPixMessage.dataset.status = 'error';
-        adminPixMessage.textContent = 'Não foi possível ler o arquivo selecionado. Tente escolher a imagem novamente.';
-        console.error('FileReader falhou ao ler imagem de QR Code Pix:', reader.error);
-      };
-      reader.onabort = () => {
-        finishReading();
-        setPixFileStatus(amount, `Leitura de "${fileName}" cancelada.`, 'error');
-        adminPixMessage.dataset.status = 'error';
-        adminPixMessage.textContent = 'A leitura da imagem foi cancelada.';
-      };
-      try {
-        reader.readAsDataURL(fileForReading);
-      } catch (error) {
-        finishReading();
-        setPixFileStatus(amount, `Falha ao ler "${fileName}": ${error.message}`, 'error');
-        adminPixMessage.dataset.status = 'error';
-        adminPixMessage.textContent = 'Não foi possível ler o arquivo selecionado. Tente escolher a imagem novamente.';
-        console.error('FileReader não iniciou a leitura da imagem Pix:', error);
-      }
-    }
-
     function renderAdminPixSettings(plans, { appendMissingOnly = false } = {}) {
-      if (!appendMissingOnly) adminPixPlans.replaceChildren();
-      plans.forEach((plan) => {
-        const amount = String(plan.unitValue);
-        if (appendMissingOnly && document.getElementById(`admin-pix-url-${amount}`)) return;
-        const qrCodeSrc = typeof plan.qrCodeSrc === 'string' ? plan.qrCodeSrc : '';
-        const isDataUrl = qrCodeSrc.startsWith('data:image/');
+      if (appendMissingOnly) return;
+      adminPixPlans.replaceChildren();
+      const plansByAmount = new Map(plans.map((plan) => [plan.unitValue, plan]));
+      [
+        ['5-1', 5, 'checkout_url'],
+        ['5-2', 10, 'checkout_url'],
+        ['5-3', 15, 'checkout_url'],
+        ['10-1', 10, 'checkout_url_10'],
+        ['10-2', 20, 'checkout_url'],
+        ['10-3', 30, 'checkout_url']
+      ].forEach(([key, amount, field]) => {
+        const plan = plansByAmount.get(amount) || {};
         const card = document.createElement('article');
         card.className = 'admin-pix-card';
         const title = document.createElement('h3');
         title.textContent = `Pagamento de R$ ${amount}`;
-
         const urlLabel = document.createElement('label');
         urlLabel.className = 'field';
-        urlLabel.append(document.createTextNode('URL da imagem do QR Code'));
+        const unitValue = key.startsWith('5-') ? 5 : 10;
+        const quantity = Number(key.split('-')[1]);
+        urlLabel.append(document.createTextNode(`Link de checkout (${quantity} posição(ões) de R$ ${unitValue})`));
         const urlInput = document.createElement('input');
-        urlInput.id = `admin-pix-url-${amount}`;
+        urlInput.id = `admin-checkout-url-${key}`;
         urlInput.type = 'url';
         urlInput.maxLength = 2048;
-        urlInput.placeholder = 'https://exemplo.com/qr-code.png';
-        urlInput.value = isDataUrl ? '' : qrCodeSrc;
-        urlInput.dataset.pixQrUrl = 'true';
-        urlInput.dataset.planAmount = amount;
+        urlInput.placeholder = 'https://...';
+        urlInput.value = typeof plan[field] === 'string' ? plan[field] : '';
+        urlInput.dataset.checkoutPlan = key;
         urlLabel.append(urlInput);
-
-        const dataInput = document.createElement('input');
-        dataInput.type = 'hidden';
-        dataInput.id = `admin-pix-data-${amount}`;
-        dataInput.value = isDataUrl ? qrCodeSrc : '';
-
-        const uploadField = document.createElement('div');
-        uploadField.className = 'field admin-pix-upload';
-        const uploadTitle = document.createElement('span');
-        uploadTitle.textContent = 'Ou selecione a imagem do QR Code';
-        const uploadInput = document.createElement('input');
-        uploadInput.id = `admin-pix-file-${amount}`;
-        uploadInput.className = 'admin-pix-file-input';
-        uploadInput.type = 'file';
-        uploadInput.accept = 'image/*';
-        uploadInput.dataset.pixQrFile = 'true';
-        uploadInput.dataset.planAmount = amount;
-        const uploadButton = document.createElement('label');
-        uploadButton.className = 'admin-pix-file-button';
-        uploadButton.htmlFor = uploadInput.id;
-        uploadButton.textContent = 'Escolher arquivo';
-        const fileStatus = document.createElement('span');
-        fileStatus.className = 'field-hint admin-pix-file-status';
-        fileStatus.id = `admin-pix-file-status-${amount}`;
-        fileStatus.dataset.pixFileStatus = amount;
-        fileStatus.textContent = isDataUrl
-          ? 'Imagem do QR Code salva.'
-          : qrCodeSrc ? 'QR Code configurado por URL.' : 'Nenhum arquivo escolhido.';
-        uploadInput.setAttribute('aria-describedby', fileStatus.id);
-        uploadInput.addEventListener('change', () => handleAdminQrFileSelection(uploadInput));
-
-        const preview = document.createElement('img');
-        preview.className = 'admin-pix-preview';
-        preview.alt = `Prévia do QR Code de R$ ${amount}`;
-        preview.id = `admin-pix-preview-${amount}`;
-        preview.hidden = !qrCodeSrc;
-        if (qrCodeSrc) preview.src = qrCodeSrc;
-
-        const copyLabel = document.createElement('label');
-        copyLabel.className = 'field';
-        copyLabel.append(document.createTextNode('Pix Copia e Cola'));
-        const copyInput = document.createElement('textarea');
-        copyInput.className = 'admin-pix-copy-input';
-        copyInput.maxLength = 2048;
-        copyInput.value = typeof plan.copyPasteCode === 'string' ? plan.copyPasteCode : '';
-        copyInput.dataset.pixCopyCode = amount;
-        copyLabel.append(copyInput);
-
-        card.append(title, urlLabel, dataInput, uploadField, preview, copyLabel);
-        uploadField.append(uploadTitle, uploadInput, uploadButton, fileStatus);
+        card.append(title, urlLabel);
         adminPixPlans.append(card);
       });
     }
@@ -2565,30 +2420,22 @@
 
     async function saveAdminPaymentPlans(event) {
       event.preventDefault();
-      if (pendingPixQrReads > 0) {
-        adminPixMessage.dataset.status = 'error';
-        adminPixMessage.textContent = 'Aguarde a leitura das imagens selecionadas antes de salvar.';
-        return;
-      }
       adminPixMessage.textContent = '';
       adminPixMessage.dataset.status = '';
       const submitButton = adminPixForm.querySelector('button[type="submit"]');
       submitButton.disabled = true;
       try {
-        const paymentPlans = {};
-        adminPixPlans.querySelectorAll('[data-pix-copy-code]').forEach((field) => {
-          const value = field.dataset.pixCopyCode;
-          const imageData = document.getElementById(`admin-pix-data-${value}`).value;
-          const imageUrl = document.getElementById(`admin-pix-url-${value}`).value.trim();
-          const copyPasteCode = adminPixForm.querySelector(`[data-pix-copy-code="${value}"]`).value.trim();
-          paymentPlans[value] = {
-            qrCodeSrc: imageData || imageUrl,
-            copyPasteCode
-          };
+        const checkoutPlans = {};
+        adminPixPlans.querySelectorAll('[data-checkout-plan]').forEach((field) => {
+          const value = field.value.trim();
+          if (value && (!/^https?:\/\//i.test(value) || !['http:', 'https:'].includes(new URL(value).protocol))) {
+            throw new Error('Informe links de checkout válidos iniciados por http:// ou https://.');
+          }
+          checkoutPlans[field.dataset.checkoutPlan] = value;
         });
         const result = await request('/api/admin/payment-plans', {
           method: 'POST',
-          body: JSON.stringify({ paymentPlans })
+          body: JSON.stringify({ checkoutPlans })
         });
         renderAdminPaymentPlanSummary(result.paymentPlans);
         renderAdminPixSettings([...result.paymentPlans, ...(result.extraPaymentPlans || [])]);
@@ -3523,6 +3370,8 @@
     }
 
     function showPositionQuantity(positionValue) {
+      checkoutConfirmationKey = '';
+      checkoutConfirmationId = '';
       selectedPositionValue = positionValue;
       positionQuantityPrice.textContent = `Valor por posição: R$ ${positionValue}`;
       positionQuantityInput.value = '';
@@ -3563,8 +3412,9 @@
       currentPositionQuantity = quantity;
       currentPositionConfirmationId = createPositionConfirmationId();
       manualPixReady = false;
+      currentCheckoutUrl = '';
       paymentStateVerified = !stateLoadError;
-      positionConfirmButton.disabled = manualCycleLockActive;
+      positionConfirmButton.disabled = true;
       positionConfirmButton.textContent = 'Confirmar';
       positionConfirmationStatus.textContent = '';
       positionConfirmationStatus.dataset.status = '';
@@ -3636,7 +3486,7 @@
 
     async function loadPaymentPlan(amount, planId) {
       try {
-        const result = await request(`/api/payment-plans/${amount}`);
+        const result = await request(`/api/payment-plans/${amount}?unitValue=${selectedPositionValue}`);
         if (!result.paymentPlan || result.paymentPlan.amount !== amount) {
           throw new Error('O plano Pix retornado pelo servidor é inválido.');
         }
@@ -3644,7 +3494,8 @@
           detail: {
             planId,
             qrCodeSrc: result.paymentPlan.qrCodeSrc,
-            copyPasteCode: result.paymentPlan.copyPasteCode
+            copyPasteCode: result.paymentPlan.copyPasteCode,
+            checkoutUrl: result.paymentPlan.checkout_url
           }
         });
       } catch (error) {
@@ -3662,6 +3513,13 @@
 
       const qrCodeSrc = typeof data.qrCodeSrc === 'string' ? data.qrCodeSrc.trim() : '';
       const copyPasteCode = typeof data.copyPasteCode === 'string' ? data.copyPasteCode.trim() : '';
+      currentCheckoutUrl = typeof data.checkoutUrl === 'string' ? data.checkoutUrl.trim() : '';
+      const checkoutConfigured = /^https?:\/\//i.test(currentCheckoutUrl);
+      pixQrArea.closest('.position-payment-card').hidden = checkoutConfigured;
+      document.querySelector('#pix-copy-title').hidden = checkoutConfigured;
+      pixCopyPaste.hidden = checkoutConfigured;
+      pixCopyButton.hidden = checkoutConfigured;
+      pixCopyStatus.hidden = checkoutConfigured;
       if (qrCodeSrc) {
         pixQrImage.src = qrCodeSrc;
       } else {
@@ -3671,14 +3529,20 @@
       pixQrPlaceholder.hidden = Boolean(qrCodeSrc);
       pixCopyPaste.value = copyPasteCode;
       pixCopyButton.disabled = !copyPasteCode;
-      const isConfigured = Boolean(qrCodeSrc && copyPasteCode);
+      const isConfigured = checkoutConfigured || Boolean(qrCodeSrc && copyPasteCode);
+      if (!paymentWaitFlowActive && !positionConfirmationInProgress) {
+        positionConfirmButton.disabled = !isConfigured || !paymentStateVerified;
+      }
       if (manualCycleLockActive) {
         manualPixReady = isConfigured && paymentStateVerified;
         if (!paymentWaitFlowActive && !positionConfirmationInProgress) positionConfirmButton.disabled = !manualPixReady;
       }
       positionPaymentNotice.hidden = isConfigured;
-      if (!isConfigured) {
-        positionPaymentNotice.textContent = 'Configuração Pix incompleta para este plano. QR Code e Pix Copia e Cola serão exibidos quando estiverem disponíveis.';
+      if (checkoutConfigured) {
+        positionPaymentNotice.hidden = false;
+        positionPaymentNotice.textContent = 'Confirme para continuar para o checkout.';
+      } else if (!isConfigured) {
+        positionPaymentNotice.textContent = 'O checkout para este pagamento ainda não foi configurado pelo ADM.';
       }
     }
 
@@ -3763,7 +3627,7 @@
       positionConfirmationInProgress = true;
       positionConfirmButton.disabled = true;
       try {
-        const locks = await fetchPositionLocks();
+        const locks = depositLockActive ? {} : await fetchPositionLocks();
         if (locks[positionValue] === true) {
           positionConfirmationStatus.dataset.status = 'error';
           positionConfirmationStatus.textContent = `A compra de posições de R$ ${positionValue} está bloqueada pelo administrador.`;
@@ -3798,7 +3662,8 @@
           body: JSON.stringify({
             amount: quantity,
             positionValue,
-            confirmationId
+            confirmationId,
+            requireCheckout: Boolean(currentCheckoutUrl)
           })
         });
         if (!result || !Number.isFinite(Number(result.balance))) {
@@ -3818,6 +3683,15 @@
         currentBalance = String(result.balance);
         dailyPositionCount = Number(result.dailyPositionCount) || 0;
         updateBalanceDisplay();
+        if (currentCheckoutUrl) {
+          if (typeof result.checkout_url !== 'string' || !/^https?:\/\//i.test(result.checkout_url) ||
+              !['http:', 'https:'].includes(new URL(result.checkout_url).protocol)) {
+            throw new Error('O servidor retornou um link de checkout inválido.');
+          }
+          confirmationSucceeded = true;
+          window.location.assign(result.checkout_url);
+          return;
+        }
         confirmationSucceeded = true;
         if (!paymentWaitFlowActive && positionPurchaseCooldownUntil > Date.now()) {
           startPaymentWaitFlow(
@@ -4284,22 +4158,6 @@
       const tab = window.open(url, '_blank', 'noopener,noreferrer');
       if (!tab) window.location.href = url;
     });
-    adminPixForm.addEventListener('input', (event) => {
-      const urlInput = event.target;
-      if (!urlInput.matches('[data-pix-qr-url]')) return;
-      const amount = urlInput.dataset.planAmount;
-      document.getElementById(`admin-pix-data-${amount}`).value = '';
-      const preview = document.getElementById(`admin-pix-preview-${amount}`);
-      if (/^https?:\/\//i.test(urlInput.value.trim())) {
-        preview.src = urlInput.value.trim();
-        preview.hidden = false;
-        setPixFileStatus(amount, 'Usando a URL informada.');
-      } else {
-        preview.removeAttribute('src');
-        preview.hidden = true;
-        setPixFileStatus(amount, 'Nenhum arquivo escolhido.');
-      }
-    });
     pixToggleButton.addEventListener('click', () => {
       pixFields.hidden = !pixFields.hidden;
       const expanded = !pixFields.hidden;
@@ -4659,11 +4517,61 @@
       buyDialog.querySelector('[data-position-value]').focus();
     });
     document.querySelector('#position-quantity-close').addEventListener('click', () => buyDialog.close());
-    positionPurchaseButton.addEventListener('click', () => {
+    let checkoutConfirmationKey = '';
+    let checkoutConfirmationId = '';
+    let checkoutInProgress = false;
+    positionPurchaseButton.addEventListener('click', async () => {
+      if (checkoutInProgress) return;
       updatePositionQuantity();
       if (positionPurchaseButton.disabled) return;
       const quantity = Number(positionQuantityInput.value);
-      openPixPaymentScreen(quantity);
+      const positionValue = selectedPositionValue;
+      if (depositLockActive) {
+        await openPixPaymentScreen(quantity);
+        return;
+      }
+      const key = `${positionValue}-${quantity}`;
+      if (checkoutConfirmationKey !== key) {
+        checkoutConfirmationKey = key;
+        checkoutConfirmationId = createPositionConfirmationId();
+      }
+      const confirmationId = checkoutConfirmationId;
+      checkoutInProgress = true;
+      positionPurchaseButton.disabled = true;
+      document.querySelector('#position-quantity-back').disabled = true;
+      document.querySelector('#position-quantity-close').disabled = true;
+      positionQuantityChoices.forEach((button) => { button.disabled = true; });
+      positionQuantityInput.disabled = true;
+      try {
+        await refresh();
+        if (!buyDialog.open || selectedPositionValue !== positionValue) return;
+        if (depositLockActive) {
+          await openPixPaymentScreen(quantity);
+          return;
+        }
+        const locks = await fetchPositionLocks();
+        if (locks[positionValue] === true) {
+          throw new Error(`A compra de posições de R$ ${positionValue} está bloqueada pelo administrador.`);
+        }
+        const result = await request('/api/positions', {
+          method: 'POST',
+          body: JSON.stringify({ amount: quantity, positionValue, confirmationId, requireCheckout: true })
+        });
+        if (typeof result.checkout_url !== 'string' || !/^https?:\/\//i.test(result.checkout_url) ||
+            !['http:', 'https:'].includes(new URL(result.checkout_url).protocol)) {
+          throw new Error('O servidor retornou um link de checkout inválido.');
+        }
+        window.location.assign(result.checkout_url);
+      } catch (error) {
+        positionQuantityError.textContent = error.message;
+      } finally {
+        checkoutInProgress = false;
+        document.querySelector('#position-quantity-back').disabled = false;
+        document.querySelector('#position-quantity-close').disabled = false;
+        positionQuantityChoices.forEach((button) => { button.disabled = false; });
+        positionQuantityInput.disabled = false;
+        positionPurchaseButton.disabled = false;
+      }
     });
     positionPaymentBackButton.addEventListener('click', () => {
       if (manualCycleLockActive) return;
@@ -4686,7 +4594,7 @@
     });
     buyDialog.addEventListener('close', returnToPositionOptions);
     buyDialog.addEventListener('cancel', (event) => {
-      if (positionConfirmationInProgress || manualCycleLockActive) event.preventDefault();
+      if (checkoutInProgress || positionConfirmationInProgress || manualCycleLockActive) event.preventDefault();
     });
     document.addEventListener('click', (event) => {
       if (!menuContainer.contains(event.target)) setMenuOpen(false);

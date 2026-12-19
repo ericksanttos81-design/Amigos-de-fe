@@ -337,7 +337,7 @@ test('automático separado calcula as posições de R$ 10, R$ 20 e R$ 30', async
   assert.ok(cash.entries.some((entry) => entry.cycleUnitValue === 10 && entry.type === 'saida' && entry.amount_cents === 2000));
 });
 
-test('etapa 3 do automático de R$ 10 usa a própria reserva e registra o bloqueio', async (context) => {
+test('etapa 3 do automático de R$ 10 aceita checkout e usa a própria reserva', async (context) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-ten-stage3-'));
   const usersFilePath = path.join(directory, 'users.json');
   const users = makeUsers();
@@ -355,7 +355,7 @@ test('etapa 3 do automático de R$ 10 usa a própria reserva e registra o bloque
   fundState.positionPurchases = [{ id: 'fund', unitValue: 10, quantity: 2, status: 'pendente' }];
   users['fund@example.com'] = { name: 'Entrada', email: 'fund@example.com', passwordHash: users[userEmail].passwordHash, state: fundState };
   await fs.writeFile(usersFilePath, JSON.stringify({
-    users, paymentPlans: { 10: { qrCodeSrc: 'https://example.com/qr10.png', copyPasteCode: 'pix-10' } }
+    users, paymentPlans: { 10: { qrCodeSrc: '', copyPasteCode: '', checkout_url_10: 'https://example.com/checkout-ten' } }
   }));
   const server = createServer({ usersFilePath, cashFilePath: path.join(directory, 'cash.json'), supabaseEnabled: false });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -1018,6 +1018,52 @@ test('bloqueio manual usa Pix, permite desbloqueio por compra e mantém o botão
   assert.equal((await get(userCookie, '/api/queues')).status, 200);
   overview = await (await get(adminCookie, '/api/admin/overview')).json();
   assert.equal(overview.queueList[5].length, queueLength);
+});
+
+test('bloqueio manual aceita checkout e preserva a exigência de depósito', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-checkout-block-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  const users = makeUsers();
+  users[userEmail].state.positionPurchases = [
+    { id: 'initial', unitValue: 5, quantity: 2, status: 'aprovado', approvedAt: 1 }
+  ];
+  await fs.writeFile(usersFilePath, JSON.stringify({ users }));
+  const server = createServer({ usersFilePath, supabaseEnabled: false });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const admin = await login(url, adminEmail);
+  const user = await login(url, userEmail);
+  const get = (cookie, route) => fetch(`${url}${route}`, { headers: { Cookie: cookie } });
+  const post = (cookie, route, body) => fetch(`${url}${route}`, {
+    method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+  });
+  const checkoutPlans = {
+    '5-1': '', '5-2': 'https://example.com/cinco-dois', '5-3': '',
+    '10-1': 'https://example.com/dez-um', '10-2': '', '10-3': ''
+  };
+  assert.equal((await post(admin, '/api/admin/payment-plans', { checkoutPlans })).status, 200);
+  const lock = await post(admin, '/api/admin/cycle-block', {
+    email: userEmail, active: true, sourceType: 'purchase', sourceId: 'initial', positionIndex: 0, approvedAt: 1
+  });
+  assert.equal(lock.status, 200);
+  assert.equal((await post(admin, '/api/admin/payment-plans', {
+    checkoutPlans: { ...checkoutPlans, '5-2': '' }
+  })).status, 409);
+  assert.equal((await get(user, '/api/queues')).status, 423);
+  const plan = await (await get(user, '/api/payment-plans/10?unitValue=5')).json();
+  assert.equal(plan.paymentPlan.checkout_url, checkoutPlans['5-2']);
+  const purchase = await post(user, '/api/positions', {
+    amount: 2, positionValue: 5, confirmationId: 'manual-checkout', requireCheckout: true
+  });
+  assert.equal(purchase.status, 201);
+  assert.equal((await purchase.json()).checkout_url, checkoutPlans['5-2']);
+  assert.equal((await get(user, '/api/queues')).status, 423);
+  assert.equal((await post(admin, '/api/admin/purchases/manual-checkout/status', { status: 'aprovado' })).status, 200);
+  assert.equal((await get(user, '/api/queues')).status, 200);
 });
 
 test('desbloqueio manual preserva bloqueio automático anterior', async (context) => {
