@@ -940,7 +940,7 @@
         <h3 class="admin-subtitle">Já processadas (aprovadas ou recusadas)</h3>
         <div class="admin-table-wrap">
           <table class="admin-table">
-            <thead><tr><th>Usuário</th><th>Data</th><th>Valor por posição</th><th>Quantidade</th><th>Total</th><th>Status</th></tr></thead>
+            <thead><tr><th>Usuário</th><th>Data</th><th>Valor por posição</th><th>Quantidade</th><th>Total</th><th>Status</th><th>Ação</th></tr></thead>
             <tbody id="admin-processed-body"></tbody>
           </table>
         </div>
@@ -2190,7 +2190,7 @@
         `R$ ${purchase.totalValue}`,
         renderPurchaseAction(purchase)
       ]);
-      const processedPurchases = allPurchases.filter(isProcessed).map(({ user, purchase }) => [
+      const processedPurchases = allPurchases.filter((item) => isProcessed(item) && !item.purchase.adminHistoryDeleted).map(({ user, purchase }) => [
         buyerLabel(user),
         purchase.date,
         `R$ ${purchase.unitValue}`,
@@ -2198,7 +2198,8 @@
         `R$ ${purchase.totalValue}`,
         purchase.status === 'aprovado'
           ? '<span style="color:#16a34a;font-weight:700;">Aprovado</span>'
-          : '<span style="color:#dc2626;font-weight:700;">Rejeitado</span>'
+          : '<span style="color:#dc2626;font-weight:700;">Rejeitado</span>',
+        `<button type="button" class="adm-btn-rejeitar" data-delete-purchase-id="${encodeURIComponent(purchase.id || '')}" data-delete-purchase-email="${encodeURIComponent(user.email)}" aria-label="Excluir registro do histórico" title="Excluir registro do histórico"${purchase.id ? '' : ' disabled'}>🗑️</button>`
       ]);
       const safeText = (value) => {
         const text = value === null || value === undefined ? '' : String(value);
@@ -2537,6 +2538,35 @@
         buttons.forEach((item) => { item.disabled = false; });
         adminMessage.dataset.status = 'error';
         adminMessage.textContent = `Não foi possível processar o saque: ${error.message}`;
+      }
+    });
+
+    document.querySelector('#admin-processed-body').addEventListener('click', async (event) => {
+      const button = event.target.closest('button[data-delete-purchase-id]');
+      if (!button || button.disabled || !confirm('Excluir este registro do histórico?')) return;
+      const id = decodeURIComponent(button.dataset.deletePurchaseId);
+      const email = decodeURIComponent(button.dataset.deletePurchaseEmail);
+      button.disabled = true;
+      try {
+        await request('/api/admin/purchases/history', {
+          method: 'DELETE',
+          body: JSON.stringify({ email, id })
+        });
+        const tbody = document.querySelector('#admin-processed-body');
+        tbody.querySelectorAll('button[data-delete-purchase-id]').forEach((item) => {
+          if (item.dataset.deletePurchaseId === button.dataset.deletePurchaseId &&
+              item.dataset.deletePurchaseEmail === button.dataset.deletePurchaseEmail) item.closest('tr').remove();
+        });
+        if (!tbody.children.length) {
+          tbody.closest('.admin-table-wrap').hidden = true;
+          document.querySelector('#admin-processed-empty').hidden = false;
+        }
+        adminMessage.dataset.status = 'success';
+        adminMessage.textContent = 'Registro excluído do histórico.';
+      } catch (error) {
+        button.disabled = false;
+        adminMessage.dataset.status = 'error';
+        adminMessage.textContent = error.message;
       }
     });
 

@@ -725,7 +725,9 @@ function getAdminUserOverview(email, user) {
         unitValue: purchase.unitValue,
         quantity: purchase.cycleUnlockBlockId ? purchase.paymentQuantity : purchase.quantity,
         totalValue: purchase.unitValue * (purchase.cycleUnlockBlockId ? purchase.paymentQuantity : purchase.quantity),
-        status: purchase.status || 'pendente'
+        status: purchase.status || 'pendente',
+        adminHistoryDeleted: Array.isArray(user.deletedPurchaseHistoryIds) &&
+          user.deletedPurchaseHistoryIds.includes(purchase.id)
       }))
     : [];
   const referralCode = user.referralCode || null;
@@ -1129,6 +1131,40 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
 
   async function createUser(email, user) {
     await writeRows([userRow(email, user)], true);
+  }
+
+  async function deletePurchaseHistory(email, accountGeneration, purchaseId) {
+    const rows = await request('amigos_usuarios', 'GET',
+      `?email=eq.${encodeURIComponent(email)}&select=user_data`);
+    if (!Array.isArray(rows) || rows.length !== 1 || !rows[0].user_data ||
+        typeof rows[0].user_data !== 'object' || Array.isArray(rows[0].user_data)) {
+      throw new Error('Conta não encontrada no armazenamento.');
+    }
+    const current = rows[0].user_data;
+    if (current.deletedPurchaseHistoryIds !== undefined && !Array.isArray(current.deletedPurchaseHistoryIds)) {
+      throw new Error('Histórico administrativo inválido no armazenamento.');
+    }
+    const matches = Array.isArray(current.state?.positionPurchases)
+      ? current.state.positionPurchases.filter((item) => item && item.id === purchaseId)
+      : [];
+    if (current.accountGeneration !== accountGeneration || matches.length !== 1 ||
+        !['aprovado', 'rejeitado'].includes(matches[0].status) ||
+        matches[0].source === 'referral_bonus' || ![5, 10].includes(matches[0].unitValue) ||
+        !Number.isInteger(matches[0].quantity) || matches[0].quantity <= 0 ||
+        (Array.isArray(current.deletedPurchaseHistoryIds) && current.deletedPurchaseHistoryIds.includes(purchaseId))) {
+      throw new HttpError(409, 'O registro foi alterado. Recarregue o painel.', 'PURCHASE_HISTORY_CHANGED');
+    }
+    const updated = {
+      ...current,
+      deletedPurchaseHistoryIds: [...(current.deletedPurchaseHistoryIds || []), purchaseId]
+    };
+    const saved = await request('amigos_usuarios', 'PATCH',
+      `?email=eq.${encodeURIComponent(email)}&user_data=eq.${encodeURIComponent(JSON.stringify(current))}&select=email`,
+      { user_data: updated }, 'return=representation');
+    if (!Array.isArray(saved) || saved.length !== 1) {
+      throw new HttpError(409, 'O registro foi alterado. Recarregue o painel.', 'PURCHASE_HISTORY_CHANGED');
+    }
+    return updated.deletedPurchaseHistoryIds;
   }
 
   async function load(filePath, { migrateLocal = true } = {}) {
@@ -1564,7 +1600,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
-  return { load, save, createUser, loadPaymentPlans, savePaymentPlans, loadPositionLocks, savePositionLocks, loadAppDownloadUrl, saveAppDownloadUrl, loadSupportWhatsapp, saveSupportWhatsapp, saveRecommitmentConfig, saveRecommitmentRequest, decideRecommitment, loadCash, saveCash, setCashAutomatic, setTenCashAutomatic, resetTestData, approvePurchase, getReferralBonus, setReferralBonus, approveReferredPurchase, processCashStep, approveCyclePosition, approveCycleRepurchase, checkConsolidatedQueueMigration, approveConsolidatedRepurchase, processConsolidatedStage3, approveCycleReentry, approveCycleStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteUser };
+  return { load, save, createUser, deletePurchaseHistory, loadPaymentPlans, savePaymentPlans, loadPositionLocks, savePositionLocks, loadAppDownloadUrl, saveAppDownloadUrl, loadSupportWhatsapp, saveSupportWhatsapp, saveRecommitmentConfig, saveRecommitmentRequest, decideRecommitment, loadCash, saveCash, setCashAutomatic, setTenCashAutomatic, resetTestData, approvePurchase, getReferralBonus, setReferralBonus, approveReferredPurchase, processCashStep, approveCyclePosition, approveCycleRepurchase, checkConsolidatedQueueMigration, approveConsolidatedRepurchase, processConsolidatedStage3, approveCycleReentry, approveCycleStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteUser };
 }
 
 function createRecoveryEmailSender(env = process.env) {
@@ -3464,6 +3500,63 @@ function createServer(options = {}) {
             return cycleQueueList;
           })())
         });
+        return;
+      }
+
+      if (request.method === 'DELETE' && url.pathname === '/api/admin/purchases/history') {
+        if (!email || !users.users[email]) {
+          throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
+        }
+        if (!isAuthorizedAdministrator(users.users[email], email)) {
+          throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
+        }
+        const body = await readBody(request);
+        const ownerEmail = typeof body.email === 'string' ? normalizeEmailAddress(body.email) : '';
+        const purchaseId = body.id;
+        if (!ownerEmail || ownerEmail.length > 254 || typeof purchaseId !== 'string' ||
+            !purchaseId.trim() || purchaseId.length > 128) {
+          throw new HttpError(400, 'Identificador da compra inválido.', 'INVALID_PURCHASE_ID');
+        }
+        await withStoreWrite(async () => {
+          const owner = users.users[ownerEmail];
+          const purchases = owner?.state?.positionPurchases;
+          const matches = Array.isArray(purchases) ? purchases.filter((item) => item && item.id === purchaseId) : [];
+          if (matches.length !== 1 || matches[0].source === 'referral_bonus' ||
+              !['aprovado', 'rejeitado'].includes(matches[0].status) ||
+              ![5, 10].includes(matches[0].unitValue) || !Number.isInteger(matches[0].quantity) || matches[0].quantity <= 0 ||
+              (Array.isArray(owner.deletedPurchaseHistoryIds) && owner.deletedPurchaseHistoryIds.includes(purchaseId))) {
+            throw new HttpError(404, 'Compra processada não encontrada.', 'PURCHASE_HISTORY_NOT_FOUND');
+          }
+          if (owner.deletedPurchaseHistoryIds !== undefined && !Array.isArray(owner.deletedPurchaseHistoryIds)) {
+            throw new Error('Histórico administrativo inválido.');
+          }
+          const previous = owner.deletedPurchaseHistoryIds;
+          if (supabaseStore) {
+            try {
+              owner.deletedPurchaseHistoryIds = await supabaseStore.deletePurchaseHistory(ownerEmail, owner.accountGeneration, purchaseId);
+            } catch (error) {
+              if (error instanceof HttpError) throw error;
+              console.error('Falha ao excluir registro do histórico administrativo:', error);
+              throw new HttpError(503, 'Não foi possível excluir o registro do histórico.', 'PURCHASE_HISTORY_STORAGE_FAILED');
+            }
+            try {
+              await saveUsers(users, usersFilePath);
+            } catch (error) {
+              console.error('Histórico salvo no Supabase, mas a cópia local falhou:', error);
+            }
+          } else {
+            owner.deletedPurchaseHistoryIds = [...(previous || []), purchaseId];
+            try {
+              await saveUsers(users, usersFilePath);
+            } catch (error) {
+              if (previous === undefined) delete owner.deletedPurchaseHistoryIds;
+              else owner.deletedPurchaseHistoryIds = previous;
+              console.error('Falha ao excluir registro do histórico administrativo:', error);
+              throw new HttpError(503, 'Não foi possível excluir o registro do histórico.', 'PURCHASE_HISTORY_STORAGE_FAILED');
+            }
+          }
+        });
+        sendJson(response, 200, { deleted: true });
         return;
       }
 

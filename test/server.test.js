@@ -48,6 +48,123 @@ function cpfForTest(seed) {
   return `${base}${firstDigit}${secondDigit}`;
 }
 
+for (const storage of ['local', 'supabase']) {
+  test(`exclusão de histórico processado preserva dados operacionais (${storage})`, async (context) => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-purchase-history-'));
+    const usersFilePath = path.join(directory, 'users.json');
+    const password = 'senha-segura-123';
+    const salt = randomBytes(16);
+    const passwordHash = `${salt.toString('hex')}:${scryptSync(password, salt, 64).toString('hex')}`;
+    const adminEmail = 'ericksanttos81@gmail.com';
+    const ownerEmail = 'historico@example.com';
+    const otherEmail = 'outra@example.com';
+    const purchase = (id, status) => ({ id, status, date: '2026-01-01', unitValue: 5, quantity: 1, approvedAt: 1 });
+    const account = (email, purchases) => ({
+      name: email, email, passwordHash, accountGeneration: randomUUID(), referralCode: email,
+      referrals: [], state: { ...createInitialState(), balance: 42, positionPurchases: purchases }
+    });
+    const initialUsers = {
+      [adminEmail]: { ...account(adminEmail, []), role: 'admin', adminAccessProvisioned: true },
+      [ownerEmail]: account(ownerEmail, [purchase('same-id', 'aprovado'), purchase('rejected', 'rejeitado'), purchase('pending', 'pendente')]),
+      [otherEmail]: account(otherEmail, [purchase('same-id', 'aprovado')])
+    };
+    const rows = new Map(Object.entries(initialUsers).map(([email, user]) => [email, {
+      email, name: user.name, user_data: structuredClone(user)
+    }]));
+    let conflict = false;
+    let unavailable = false;
+    const fetchImpl = async (input, options) => {
+      const url = new URL(input);
+      if (url.pathname.endsWith('/amigos_usuarios') && options.method === 'GET') {
+        const filter = url.searchParams.get('email');
+        const selected = filter ? [rows.get(filter.slice(3))].filter(Boolean) : [...rows.values()];
+        return new Response(JSON.stringify(selected), { status: 200 });
+      }
+      if (url.pathname.endsWith('/amigos_usuarios') && options.method === 'PATCH') {
+        if (unavailable) return new Response('unavailable', { status: 503 });
+        const email = url.searchParams.get('email').slice(3);
+        const row = rows.get(email);
+        const expected = JSON.parse(url.searchParams.get('user_data').slice(3));
+        if (conflict || JSON.stringify(row.user_data) !== JSON.stringify(expected)) {
+          return new Response('[]', { status: 200 });
+        }
+        row.user_data = JSON.parse(options.body).user_data;
+        return new Response(JSON.stringify([{ email }]), { status: 200 });
+      }
+      if (url.pathname.endsWith('/rpc/amigos_caixa_resumo')) {
+        return new Response(JSON.stringify({ totalEntriesCents: '0', totalExitsCents: '0' }), { status: 200 });
+      }
+      if (url.pathname.endsWith('/amigos_caixa_configuracao')) {
+        return new Response(JSON.stringify([{ automatico: false }]), { status: 200 });
+      }
+      if (options.method === 'GET') return new Response('[]', { status: 200 });
+      throw new Error(`Unexpected Supabase request: ${options.method} ${url.pathname}`);
+    };
+    await fs.writeFile(usersFilePath, JSON.stringify({ users: initialUsers }));
+    const options = storage === 'local'
+      ? { usersFilePath, supabaseEnabled: false }
+      : { usersFilePath, supabaseUrl: 'https://test.supabase.co', supabaseSecretKey: 'test-secret', fetchImpl };
+    let server = createServerWithOptions(options);
+    const start = () => new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const close = () => new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await start();
+    context.after(async () => {
+      if (server.listening) await close();
+      await fs.rm(directory, { recursive: true, force: true });
+    });
+    const call = (route, method, cookie, body) => fetch(`http://127.0.0.1:${server.address().port}${route}`, {
+      method, headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) })
+    });
+    const login = async (email) => {
+      const response = await call('/api/login', 'POST', null, { email, password });
+      assert.equal(response.status, 200);
+      return response.headers.get('set-cookie').split(';', 1)[0];
+    };
+    let admin = await login(adminEmail);
+    const regular = await login(ownerEmail);
+    const remove = (cookie, id, email = ownerEmail) =>
+      call('/api/admin/purchases/history', 'DELETE', cookie, { email, id });
+    const overview = async () => (await (await call('/api/admin/overview', 'GET', admin)).json());
+    const before = await overview();
+    assert.equal((await remove(null, 'same-id')).status, 401);
+    assert.equal((await remove(regular, 'same-id')).status, 403);
+    assert.equal((await remove(admin, '')).status, 400);
+    assert.equal((await remove(admin, 'pending')).status, 404);
+    assert.equal((await remove(admin, 'missing')).status, 404);
+    if (storage === 'supabase') {
+      conflict = true;
+      assert.equal((await remove(admin, 'same-id')).status, 409);
+      conflict = false;
+      unavailable = true;
+      assert.equal((await remove(admin, 'same-id')).status, 503);
+      unavailable = false;
+      assert.deepEqual(rows.get(ownerEmail).user_data, initialUsers[ownerEmail]);
+    }
+    assert.equal((await remove(admin, 'same-id')).status, 200);
+    assert.equal((await remove(admin, 'same-id')).status, 404);
+    let after = await overview();
+    assert.deepEqual(after.queueList, before.queueList);
+    assert.deepEqual(after.cycleQueueList, before.cycleQueueList);
+    assert.deepEqual(after.users.find((item) => item.email === ownerEmail).positionSummary,
+      before.users.find((item) => item.email === ownerEmail).positionSummary);
+    assert.equal(after.users.find((item) => item.email === ownerEmail).purchases.find((item) => item.id === 'same-id').adminHistoryDeleted, true);
+    assert.equal(after.users.find((item) => item.email === otherEmail).purchases[0].adminHistoryDeleted, false);
+    const stored = storage === 'local'
+      ? JSON.parse(await fs.readFile(usersFilePath, 'utf8')).users
+      : Object.fromEntries([...rows].map(([email, row]) => [email, row.user_data]));
+    assert.deepEqual(stored[ownerEmail], { ...initialUsers[ownerEmail], deletedPurchaseHistoryIds: ['same-id'] });
+    assert.deepEqual(stored[otherEmail], initialUsers[otherEmail]);
+    assert.equal((await remove(admin, 'rejected')).status, 200);
+    await close();
+    server = createServerWithOptions(options);
+    await start();
+    admin = await login(adminEmail);
+    after = await overview();
+    assert.deepEqual(after.users.find((item) => item.email === ownerEmail).purchases.map((item) => item.adminHistoryDeleted), [true, true, false]);
+  });
+}
+
 test('checkout persiste por modelo e quantidade sem registrar compra quando ausente', async (context) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-checkout-'));
   const usersFilePath = path.join(directory, 'users.json');
