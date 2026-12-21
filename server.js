@@ -1908,7 +1908,8 @@ function createServer(options = {}) {
           !Number.isSafeInteger(source.quantity) || source.quantity < 1 || source.quantity > 3) {
         throw new Error('Recompra consolidada inválida.');
       }
-      if (getDepositLock(state).active || isAuthorizedAdministrator(owner, email)) {
+      const existingLock = getDepositLock(state).active;
+      if (!existingLock && isAuthorizedAdministrator(owner, email)) {
         deferred = deferred || { status: 'attention', message: 'O usuário da recompra não pode receber outro bloqueio.' };
         continue;
       }
@@ -1927,6 +1928,7 @@ function createServer(options = {}) {
     }
     if (!selected) return deferred;
     const { email, owner, state, entry, source, amount, required } = selected;
+    const existingLock = getDepositLock(state).active;
     const blockId = `stage3:${randomUUID()}`;
     if (supabaseStore) {
       let result;
@@ -1945,8 +1947,11 @@ function createServer(options = {}) {
         const persisted = result.state && getCycleReentries(result.state).find((item) => item.id === entry.id);
         const block = result.state && result.state.manualCycleBlock;
         if (result.email !== email || !persisted || !persisted.stage3Approved ||
-            !block || block.id !== blockId || block.active !== true ||
-            block.quantity !== source.quantity || block.amount !== amount ||
+            (existingLock
+              ? !isDeepStrictEqual(block, state.manualCycleBlock)
+              : !block || block.id !== blockId || block.active !== true ||
+                block.quantity !== source.quantity || block.amount !== amount) ||
+            !isDeepStrictEqual(result.state.needsNextCycle, state.needsNextCycle) ||
             balanceInCents(result.state.balance) !== balanceInCents(state.balance) + required) {
           throw new Error('Estado inválido da etapa 3 automática.');
         }
@@ -1971,10 +1976,12 @@ function createServer(options = {}) {
     state.balance = balance / 100;
     state.cycleReentries = getCycleReentries(state).map((item) =>
       item.id === entry.id ? { ...item, stage3Approved: true } : item);
-    state.manualCycleBlock = {
-      active: true, id: blockId, sourceType: 'reentry', sourceId: entry.id,
-      positionIndex: 0, approvedAt: entry.approvedAt, unitValue: 5, quantity: source.quantity, amount
-    };
+    if (!existingLock) {
+      state.manualCycleBlock = {
+        active: true, id: blockId, sourceType: 'reentry', sourceId: entry.id,
+        positionIndex: 0, approvedAt: entry.approvedAt, unitValue: 5, quantity: source.quantity, amount
+      };
+    }
     const cashEntry = tagLocalTenCash(users, createCycleCashEntry(owner, email, 'Automático — Etapa 3', required), 5);
     users.cashPurchaseEntries = [...(previousCashEntries || []), cashEntry];
     try {
@@ -2057,7 +2064,8 @@ function createServer(options = {}) {
     const owner = users.users[head.email];
     if (!owner || !owner.state) throw new Error('Usuário da primeira posição não encontrado.');
     const state = owner.state;
-    if (getDepositLock(state).active) {
+    const existingLock = getDepositLock(state).active;
+    if (manualPosition && existingLock) {
       return { status: 'attention', message: 'O usuário da primeira posição possui outro bloqueio.' };
     }
     const reentries = getCycleReentries(state);
@@ -2090,7 +2098,7 @@ function createServer(options = {}) {
     const amount = head.unitValue * head.purchasedPositions;
     const plan = users.paymentPlans[amount];
     if (head.entryType === 'reentry' && !manualPosition) {
-      if (isAuthorizedAdministrator(owner, head.email)) {
+      if (!existingLock && isAuthorizedAdministrator(owner, head.email)) {
         return { status: 'attention', message: 'O usuário da primeira posição não pode receber outro bloqueio.' };
       }
       if (!Number.isSafeInteger(amount) || amount > 9999999 ||
@@ -2111,7 +2119,9 @@ function createServer(options = {}) {
         throw new Error('Resposta inválida do processamento automático.');
       }
       if (result.status === 'processed') {
-        if (result.email !== head.email || !result.state || typeof result.state !== 'object') {
+        if (result.email !== head.email || !result.state || typeof result.state !== 'object' ||
+            (existingLock && (!isDeepStrictEqual(result.state.manualCycleBlock, state.manualCycleBlock) ||
+              !isDeepStrictEqual(result.state.needsNextCycle, state.needsNextCycle)))) {
           uncertainSupabaseMutation = true;
           throw new Error('Estado automático retornado pelo Supabase é inválido.');
         }
@@ -2155,7 +2165,7 @@ function createServer(options = {}) {
       if (newReentry) state.cycleReentries = [...reentries, newReentry];
     } else {
       state.cycleReentries = reentries.map((item) => item.id === head.purchaseId ? { ...item, stage3Approved: true } : item);
-      if (!manualPosition) {
+      if (!manualPosition && !existingLock) {
         state.manualCycleBlock = {
           active: true, id: randomUUID(), sourceType: 'reentry', sourceId: head.purchaseId,
           positionIndex: 0, approvedAt: head.approvedAt, unitValue: head.unitValue,

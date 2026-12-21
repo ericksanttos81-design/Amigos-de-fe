@@ -2306,7 +2306,7 @@ test('automação para em empate e retoma com quantidade da compra após excluir
   assert.equal(overview.queueList[5].length, 2);
 });
 
-test('etapa 3 automática espera desbloqueio existente antes de pagar e criar novo bloqueio', async (context) => {
+test('etapa 3 automática preserva o bloqueio existente ao processar a posição', async (context) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-auto-block-'));
   const usersFilePath = path.join(directory, 'users.json');
   const users = makeUsers();
@@ -2350,22 +2350,19 @@ test('etapa 3 automática espera desbloqueio existente antes de pagar e criar no
     assert.fail('A automação não atingiu o estado esperado.');
   };
   assert.equal((await post('/api/admin/cash/automatic', { enabled: true })).status, 200);
-  await waitFor(async () => (await get('/api/admin/cash')).automaticStatus.includes('outro bloqueio'));
-  assert.equal((await get('/api/admin/cash')).totalExitsCents, '0');
-  assert.equal((await post('/api/admin/cycle-block', { email: userEmail, active: false, blockId: 'old-block' })).status, 200);
   await waitFor(async () => {
     const result = await get('/api/admin/cash');
     return result.totalExitsCents === '1000' && result.automaticStatus.includes('Não há posições');
   });
   const overview = await get('/api/admin/overview');
   const block = overview.users.find((item) => item.email === userEmail).manualCycleBlock;
-  assert.equal(block.active, true);
-  assert.equal(block.sourceId, 'reentry');
-  assert.notEqual(block.id, 'old-block');
+  assert.deepEqual(block, state.manualCycleBlock);
   assert.equal(overview.queueList[5].length, 0);
+  const userCookie = await login(url, userEmail);
+  assert.equal((await fetch(`${url}/api/queues`, { headers: { Cookie: userCookie } })).status, 423);
 });
 
-test('etapa 1 automática aguarda compra correspondente desbloquear o primeiro usuário', async (context) => {
+test('etapa 1 automática libera a primeira posição sem alterar o bloqueio existente', async (context) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-auto-block-stage1-'));
   const usersFilePath = path.join(directory, 'users.json');
   const users = makeUsers();
@@ -2407,25 +2404,120 @@ test('etapa 1 automática aguarda compra correspondente desbloquear o primeiro u
   };
 
   assert.equal((await post('/api/admin/cash/automatic', { enabled: true })).status, 200);
-  await waitFor(async () => (await get('/api/admin/cash')).automaticStatus.includes('bloqueio'));
-  assert.equal((await get('/api/admin/cash')).totalExitsCents, '0');
-  assert.equal((await get('/api/admin/overview')).queueList[5][0].purchaseId, 'initial');
-  assert.equal((await fetch(`${url}/api/queues`, { headers: { Cookie: userCookie } })).status, 423);
-
-  assert.equal((await post('/api/admin/purchases/matching/status', { status: 'aprovado' })).status, 200);
   const cash = await waitFor(async () => {
     const result = await get('/api/admin/cash');
-    return result.totalExitsCents === '1000' && result.automaticStatus.includes('Saldo insuficiente') && result;
+    return result.totalExitsCents === '500' && result.automaticStatus.includes('Saldo insuficiente') && result;
   });
-  assert.equal(cash.totalEntriesCents, '1000');
-  assert.equal(cash.entries.filter((item) => item.description.startsWith('Automático — Etapa 1')).length, 2);
+  assert.equal(cash.totalEntriesCents, '500');
+  assert.equal(cash.entries.filter((item) => item.description.startsWith('Automático — Etapa 1')).length, 1);
   const overview = await get('/api/admin/overview');
-  assert.equal(overview.users.find((item) => item.email === userEmail).manualCycleBlock.active, false);
-  assert.deepEqual(overview.queueList[5].map((item) => item.entryType), ['reentry', 'reentry']);
+  assert.deepEqual(overview.users.find((item) => item.email === userEmail).manualCycleBlock, state.manualCycleBlock);
+  assert.deepEqual(overview.queueList[5].map((item) => item.entryType), ['reentry']);
   const userState = await fetch(`${url}/api/state`, { headers: { Cookie: userCookie } });
   assert.equal(userState.status, 200);
-  assert.equal((await userState.json()).balance, 10);
-  assert.equal((await fetch(`${url}/api/queues`, { headers: { Cookie: userCookie } })).status, 200);
+  assert.equal((await userState.json()).balance, 5);
+  assert.equal((await fetch(`${url}/api/queues`, { headers: { Cookie: userCookie } })).status, 423);
+});
+
+test('etapa 3 consolidada preserva bloqueios manuais e de próximo ciclo', async (context) => {
+  for (const kind of ['manual', 'next-cycle']) {
+    await context.test(kind, async (scenario) => {
+      const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-consolidated-block-'));
+      const usersFilePath = path.join(directory, 'users.json');
+      const users = makeUsers();
+      const state = users[userEmail].state;
+      state.balance = 0;
+      state.positionPurchases = [{
+        id: 'initial', unitValue: 5, quantity: 1, status: 'aprovado', approvedAt: 1,
+        balanceCredited: false, consolidatedQueue: true, cycleApprovals: [0], cycleDepartures: [0]
+      }];
+      state.cycleReentries = [{
+        id: 'reentry', sourceType: 'purchase', sourceId: 'initial', sourcePositionIndex: 0,
+        unitValue: 5, quantity: 1, approvedAt: 2, cycleApproved: false
+      }];
+      if (kind === 'manual') {
+        state.manualCycleBlock = {
+          active: true, id: 'existing', sourceType: 'purchase', sourceId: 'initial',
+          positionIndex: 0, approvedAt: 1, unitValue: 5, quantity: 1, amount: 5
+        };
+      } else {
+        state.needsNextCycle = true;
+      }
+      await fs.writeFile(usersFilePath, JSON.stringify({
+        users, paymentPlans: { 5: { checkout_url: 'https://example.test/checkout' } },
+        cashPurchaseEntries: [{ id: 'opening', type: 'entrada', amount_cents: 1500,
+          description: 'Aporte', occurred_at: '2026-01-01T00:00:00.000Z', created_at: '2026-01-01T00:00:00.000Z' }]
+      }));
+      const server = createServer({ usersFilePath, supabaseEnabled: false });
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      scenario.after(async () => {
+        await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+        await fs.rm(directory, { recursive: true, force: true });
+      });
+      const url = `http://127.0.0.1:${server.address().port}`;
+      const adminCookie = await login(url, adminEmail);
+      const userCookie = await login(url, userEmail);
+      assert.equal((await fetch(`${url}/api/admin/cash/automatic`, {
+        method: 'POST', headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: true })
+      })).status, 200);
+      let cash;
+      for (let attempt = 0; attempt < 120; attempt += 1) {
+        cash = await (await fetch(`${url}/api/admin/cash`, { headers: { Cookie: adminCookie } })).json();
+        if (cash.totalExitsCents === '1000') break;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      assert.equal(cash.totalExitsCents, '1000');
+      const persisted = JSON.parse(await fs.readFile(usersFilePath, 'utf8')).users[userEmail].state;
+      assert.deepEqual(persisted.manualCycleBlock, state.manualCycleBlock);
+      assert.equal(persisted.needsNextCycle, state.needsNextCycle);
+      assert.equal(persisted.cycleReentries[0].stage3Approved, true);
+      assert.equal((await fetch(`${url}/api/queues`, { headers: { Cookie: userCookie } })).status, 423);
+    });
+  }
+});
+
+test('automático separado de R$ 10 libera posição e preserva bloqueio existente', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-ten-block-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  const users = makeUsers();
+  const state = users[userEmail].state;
+  state.balance = 0;
+  state.positionPurchases = [{ id: 'head', unitValue: 10, quantity: 1, status: 'aprovado', approvedAt: 1, balanceCredited: false }];
+  state.manualCycleBlock = {
+    active: true, id: 'existing', sourceType: 'purchase', sourceId: 'head',
+    positionIndex: 0, approvedAt: 1, unitValue: 10, quantity: 1, amount: 10
+  };
+  for (let n = 1; n <= 2; n += 1) {
+    const email = `ten-block-${n}@example.com`;
+    const other = createInitialState();
+    other.positionPurchases = [{ id: `other-${n}`, unitValue: 10, quantity: 1,
+      status: 'aprovado', approvedAt: n + 1, balanceCredited: false }];
+    users[email] = { email, name: 'Outro', passwordHash: users[userEmail].passwordHash, state: other };
+  }
+  await fs.writeFile(usersFilePath, JSON.stringify({
+    users, cashTen: { enabled: true, startIndex: 0 },
+    cashPurchaseEntries: [{ id: 'opening', type: 'entrada', amount_cents: 1500, cycleUnitValue: 10,
+      description: 'Aporte', occurred_at: '2026-01-01T00:00:00.000Z', created_at: '2026-01-01T00:00:00.000Z' }]
+  }));
+  const server = createServer({ usersFilePath, supabaseEnabled: false });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const cookie = await login(url, adminEmail);
+  let cash;
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    cash = await (await fetch(`${url}/api/admin/cash`, { headers: { Cookie: cookie } })).json();
+    if (cash.tenExitsCents === '1000') break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(cash.tenExitsCents, '1000');
+  const persisted = JSON.parse(await fs.readFile(usersFilePath, 'utf8')).users[userEmail].state;
+  assert.deepEqual(persisted.manualCycleBlock, state.manualCycleBlock);
+  assert.deepEqual(persisted.positionPurchases[0].cycleDepartures, [0]);
 });
 
 test('modo automático envia a primeira posição ao processamento transacional do Supabase', async (context) => {
