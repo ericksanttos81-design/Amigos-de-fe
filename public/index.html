@@ -985,7 +985,25 @@
           <button id="admin-cash-reset-tests" class="admin-cash-reset" type="button" disabled>Zerar testes (Caixa e Saldos)</button>
           <p id="admin-cash-automatic-status" role="status" aria-live="polite"></p>
           <p id="admin-cash-automatic-ten-status" role="status" aria-live="polite"></p>
-          <p>Saídas antigas não registradas no Caixa não estão incluídas. O histórico mostra até 100 movimentações recentes.</p>
+          <p>O saldo considera entradas e saídas registradas, inclusive compras aprovadas; saídas antigas não registradas não estão incluídas. O automático exige saldo disponível para a primeira posição e, se separado, preserva a reserva de R$ 10. O histórico mostra até 100 movimentações recentes.</p>
+          <form id="admin-cash-adjustment" class="cash-form admin-section">
+            <h3>Ajuste de caixa</h3>
+            <p>Registre somente valores comprovados. O ajuste altera o saldo sem apagar o histórico; não representa uma compra.</p>
+            <label class="field">Tipo
+              <select name="type" required><option value="entrada">Entrada / compensação positiva</option><option value="saida">Saída / compensação negativa</option></select>
+            </label>
+            <label class="field">Destino
+              <select name="cycle" required><option value="general">Caixa geral (fora da reserva de R$ 10)</option><option value="ten">Reserva separada de R$ 10</option></select>
+            </label>
+            <label class="field">Valor (R$)
+              <input name="amount" type="text" inputmode="decimal" pattern="[0-9]{1,7}([.,][0-9]{1,2})?" placeholder="0,00" required>
+            </label>
+            <label class="field">Motivo e referência
+              <input name="description" type="text" maxlength="180" required>
+            </label>
+            <button type="submit">Registrar ajuste</button>
+            <p data-adjustment-message class="admin-message" role="status" aria-live="polite"></p>
+          </form>
           <p id="admin-cash-message" class="admin-message" role="status" aria-live="polite"></p>
           <div id="admin-cash-history-wrap" class="admin-table-wrap" hidden>
             <table class="admin-table">
@@ -1887,6 +1905,41 @@
       purchaseCash.hidden = !purchaseCash.hidden;
       purchaseCashTab.setAttribute('aria-expanded', String(!purchaseCash.hidden));
       if (!purchaseCash.hidden) loadPurchaseCash();
+    });
+    document.querySelector('#admin-cash-adjustment').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (purchaseCashSaving || purchaseCashLoading) return;
+      const form = event.currentTarget;
+      const message = form.querySelector('[data-adjustment-message]');
+      const button = form.querySelector('button[type="submit"]');
+      const data = {
+        type: form.elements.type.value, cycle: form.elements.cycle.value,
+        amount: form.elements.amount.value, description: form.elements.description.value.trim()
+      };
+      if (!data.description) {
+        message.textContent = 'Informe o motivo e a referência do ajuste.';
+        return;
+      }
+      if (!confirm(`Registrar ${data.type === 'entrada' ? 'entrada' : 'saída'} de R$ ${data.amount} no ${data.cycle === 'ten' ? 'caixa geral e reserva de R$ 10' : 'caixa geral'}?\nMotivo: ${data.description}`)) return;
+      purchaseCashSaving = true;
+      button.disabled = true;
+      message.textContent = '';
+      let saved = false;
+      try {
+        await request('/api/admin/cash/adjustment', { method: 'POST', body: JSON.stringify(data) });
+        saved = true;
+        form.reset();
+        purchaseCashSaving = false;
+        if (!await loadPurchaseCash()) throw new Error('Não foi possível atualizar o histórico.');
+        message.textContent = 'Ajuste registrado no histórico.';
+      } catch (error) {
+        message.textContent = saved
+          ? `Ajuste registrado, mas a atualização falhou: ${error.message}`
+          : `Não foi possível confirmar o ajuste: ${error.message} Confira o histórico antes de tentar novamente.`;
+      } finally {
+        purchaseCashSaving = false;
+        button.disabled = false;
+      }
     });
     cashAutomatic.addEventListener('click', async () => {
       purchaseCashSaving = true;

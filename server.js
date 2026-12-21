@@ -3144,19 +3144,54 @@ function createServer(options = {}) {
         return;
       }
 
-      if (['GET', 'POST'].includes(request.method) && url.pathname === '/api/admin/cash') {
+      const cashAdjustment = request.method === 'POST' && url.pathname === '/api/admin/cash/adjustment';
+      if ((['GET', 'POST'].includes(request.method) && url.pathname === '/api/admin/cash') || cashAdjustment) {
         if (!email || !users.users[email]) {
           throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
         }
         if (!isAuthorizedAdministrator(users.users[email], email)) {
           throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
         }
-        const entry = request.method === 'POST' ? validateCashEntry(await readBody(request)) : null;
+        let entry = null;
+        let adjustmentCycle = 'general';
+        if (request.method === 'POST') {
+          if (cashAdjustment && !/^application\/json(?:\s*;|$)/i.test(request.headers['content-type'] || '')) {
+            throw new HttpError(400, 'Envie o ajuste em JSON.', 'INVALID_CASH_ENTRY');
+          }
+          const body = await readBody(request);
+          if (cashAdjustment) {
+            if (!body || !['general', 'ten'].includes(body.cycle) ||
+                typeof body.description !== 'string' || !body.description.trim()) {
+              throw new HttpError(400, 'Informe o destino e o motivo do ajuste.', 'INVALID_CASH_ENTRY');
+            }
+            const prefix = `Ajuste de caixa — ADM ${email} — `;
+            const description = prefix + body.description.trim();
+            if (description.length > 280) {
+              throw new HttpError(400, 'O motivo do ajuste é muito longo.', 'INVALID_CASH_ENTRY');
+            }
+            adjustmentCycle = body.cycle;
+            entry = validateCashEntry({ ...body, description, occurredAt: new Date().toISOString() });
+          } else {
+            entry = validateCashEntry(body);
+          }
+        }
         try {
           const cash = await withStoreWrite(async () => {
             if (supabaseStore) {
               if (entry) {
-                await supabaseStore.saveCash(entry);
+                if (cashAdjustment && adjustmentCycle === 'ten') {
+                  const current = await supabaseStore.loadCash();
+                  if (!current.tenSeparated) {
+                    throw new HttpError(409, 'A reserva de R$ 10 ainda não está separada.', 'CASH_TEN_NOT_SEPARATED');
+                  }
+                  entry.cycle_unit_value = 10;
+                }
+                try {
+                  await supabaseStore.saveCash(entry);
+                } catch (error) {
+                  if (cashAdjustment) markUncertainSupabaseMutation(error);
+                  throw error;
+                }
                 return null;
               }
               return supabaseStore.loadCash();
@@ -3166,14 +3201,23 @@ function createServer(options = {}) {
             }
             const storedEntries = users.cashHistoryInUsers ? [] : await loadCashEntries(cashFilePath);
             if (entry) {
-              if (users.cashHistoryInUsers) {
+              if (cashAdjustment && adjustmentCycle === 'ten') {
+                if (!getLocalTenCash(users).tenSeparated) {
+                  throw new HttpError(409, 'A reserva de R$ 10 ainda não está separada.', 'CASH_TEN_NOT_SEPARATED');
+                }
+                tagLocalTenCash(users, entry, 10);
+              }
+              if (users.cashHistoryInUsers || (cashAdjustment && adjustmentCycle === 'ten')) {
                 const previous = users.cashPurchaseEntries;
-                if (!Array.isArray(previous)) throw new Error('Lançamentos automáticos inválidos.');
-                users.cashPurchaseEntries = [...previous, entry];
+                if (!Array.isArray(previous) && (users.cashHistoryInUsers || previous !== undefined)) {
+                  throw new Error('Lançamentos automáticos inválidos.');
+                }
+                users.cashPurchaseEntries = [...(previous || []), entry];
                 try {
                   await writeUsers(users);
                 } catch (error) {
-                  users.cashPurchaseEntries = previous;
+                  if (previous === undefined) delete users.cashPurchaseEntries;
+                  else users.cashPurchaseEntries = previous;
                   throw error;
                 }
                 return null;
@@ -3206,7 +3250,11 @@ function createServer(options = {}) {
           if (entry) requestAutomaticProcessing(users);
           sendJson(response, entry ? 201 : 200, entry ? { entry } : { ...cash, automaticStatus, automaticTenStatus });
         } catch (error) {
+          if (error instanceof HttpError) throw error;
           console.error('Falha ao acessar o armazenamento do caixa:', error);
+          if (cashAdjustment && uncertainSupabaseMutation) {
+            throw new HttpError(503, 'Resultado do ajuste incerto. Reinicie o servidor e confira o histórico antes de tentar novamente.', 'CASH_ADJUSTMENT_UNCERTAIN');
+          }
           throw new HttpError(503, 'Não foi possível acessar o caixa. Verifique o armazenamento e tente novamente.', 'CASH_STORAGE_FAILED');
         }
         return;
