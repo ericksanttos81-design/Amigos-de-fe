@@ -301,6 +301,85 @@
     }
     .quick-action[data-menu-action="Recompromisso"]:hover:not(:disabled) { background: #1949b0; }
     .quick-action:focus-visible { outline: 2px solid #0a1f44; outline-offset: 2px; }
+    .menu-button {
+      width: 74px;
+      min-height: 74px;
+      border: 0;
+      background: url("/assets/menu-button-2027.png") center / contain no-repeat;
+      box-shadow: none;
+    }
+    .menu-button:hover:not(:disabled), .menu-button[aria-expanded="true"] {
+      background: url("/assets/menu-button-2027.png") center / contain no-repeat;
+      box-shadow: 0 0 0 3px rgb(244 206 114 / 30%);
+    }
+    .menu-button .menu-label, .menu-button .menu-bars { visibility: hidden; }
+    .menu-dropdown {
+      width: min(290px, calc(100vw - 32px));
+      min-height: 290px;
+      padding: 46px 18px 18px;
+      border: 0;
+      border-radius: 18px;
+      background: url("/assets/menu-panel-2027.png") center / 100% 100% no-repeat;
+      box-shadow: 0 16px 36px rgb(10 31 68 / 28%);
+    }
+    .menu-option { background-color: rgb(255 255 255 / 92%); box-shadow: 0 2px 6px rgb(10 31 68 / 14%); }
+    .quick-actions {
+      gap: 8px;
+      padding: 10px max(12px, calc((100vw - 960px) / 2));
+      border: 0;
+      background: transparent;
+      box-shadow: none;
+    }
+    .quick-action {
+      min-height: 66px;
+      padding: 8px 6px;
+      border: 1px solid rgb(255 255 255 / 60%);
+      border-radius: 14px;
+      background-position: center;
+      background-size: cover;
+      color: #fff;
+      font-weight: 800;
+      line-height: 1.15;
+      text-shadow: 0 2px 4px rgb(0 0 0 / 85%);
+      box-shadow: 0 5px 16px rgb(6 25 61 / 28%);
+    }
+    .quick-action[data-menu-action="Comprar posições"] { background-image: linear-gradient(rgb(5 25 65 / 30%), rgb(5 25 65 / 44%)), url("/assets/action-buy-2027.png"); }
+    .quick-action[data-menu-action="Total de posições"] { background-image: linear-gradient(rgb(5 25 65 / 22%), rgb(5 25 65 / 38%)), url("/assets/action-total-2027.png"); }
+    .quick-action[data-menu-action="Recompromisso"] { background-image: linear-gradient(rgb(5 25 65 / 26%), rgb(5 25 65 / 42%)), url("/assets/action-recommitment-2027.png"); }
+    .quick-action[data-menu-action="Comprar posições"]:hover:not(:disabled),
+    .quick-action[data-menu-action="Total de posições"]:hover:not(:disabled),
+    .quick-action[data-menu-action="Recompromisso"]:hover:not(:disabled) { filter: brightness(1.08); }
+    .new-year-greeting {
+      position: fixed;
+      z-index: 999;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      padding: max(18px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-right)) max(18px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
+      background: rgb(3 14 35 / 76%);
+      backdrop-filter: blur(4px);
+    }
+    .new-year-greeting[hidden] { display: none; }
+    .new-year-greeting-card { position: relative; width: min(92vw, 680px); max-height: 88vh; }
+    .new-year-greeting-image { display: block; width: 100%; max-height: 88vh; object-fit: contain; border-radius: 18px; box-shadow: 0 24px 70px rgb(0 0 0 / 45%); }
+    .new-year-greeting-close {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      display: grid;
+      place-items: center;
+      width: 42px;
+      min-height: 42px;
+      padding: 0;
+      border: 2px solid #fff;
+      border-radius: 50%;
+      background: #10254a;
+      color: #fff;
+      font-size: 1.7rem;
+      line-height: 1;
+      box-shadow: 0 2px 10px rgb(0 0 0 / 45%);
+    }
+    .new-year-greeting-close:hover:not(:disabled) { background: #1d4ed8; }
     .buy-dialog {
       width: min(560px, calc(100% - 32px));
       max-width: 560px;
@@ -498,7 +577,7 @@
     .account-actions .secondary:hover:not(:disabled) { background: #ffe29a; }
     .auth-card { width: min(100%, 440px); margin: 36px auto; padding: 28px; }
     body:has(#auth-screen:not([hidden])) .auth-card {
-      margin: clamp(24px, 8vh, 84px) auto 36px;
+      margin: clamp(150px, 28vh, 260px) auto 36px;
       border: 1px solid rgb(255 255 255 / 62%);
       background: rgb(255 255 255 / 94%);
       box-shadow: 0 18px 55px rgb(3 14 35 / 35%);
@@ -694,7 +773,11 @@
 
     @media (max-width: 560px) {
       .quick-actions { grid-template-columns: 1.1fr 1.05fr 1fr; gap: 6px; padding: 12px 6px; }
-      .quick-action { padding: 9px 2px; font-size: .7rem; white-space: nowrap; }
+      .quick-action { min-height: 60px; padding: 8px 2px; font-size: .68rem; white-space: normal; }
+      body:has(#auth-screen:not([hidden])) .auth-card { margin-top: clamp(120px, 22vh, 190px); padding: 22px; }
+      .menu-button { width: 64px; min-height: 64px; }
+      .menu-dropdown { min-height: 270px; padding: 42px 14px 14px; }
+      .new-year-greeting-card, .new-year-greeting-image { max-height: 82vh; }
       header { padding: 16px; }
       .header-inner {
         grid-template-columns: minmax(0, 1fr) auto;
@@ -1538,10 +1621,20 @@
       </div>
     </dialog>
 
+    <section id="new-year-greeting" class="new-year-greeting" role="dialog" aria-modal="true" aria-label="Mensagem de Feliz Ano Novo" hidden>
+      <div class="new-year-greeting-card">
+        <img class="new-year-greeting-image" src="/assets/new-year-greeting-2027.webp" alt="Mensagem de Feliz Ano Novo 2027">
+        <button id="new-year-greeting-close" class="new-year-greeting-close" type="button" aria-label="Fechar mensagem">×</button>
+      </div>
+    </section>
+
   </main>
 
   <script>
     const authScreen = document.querySelector('#auth-screen');
+    const newYearGreeting = document.querySelector('#new-year-greeting');
+    const newYearGreetingClose = document.querySelector('#new-year-greeting-close');
+    let activeNewYearCampaignVersion = 0;
     const siteHeader = document.querySelector('#site-header');
     const accountActions = document.querySelector('#account-actions');
     const accountName = document.querySelector('#account-name');
@@ -1861,6 +1954,38 @@
       document.body.style.overflow = blocked ? 'hidden' : '';
     }
 
+    async function showNewYearGreetingIfNeeded() {
+      try {
+        const campaign = await request('/api/campaigns/new-year-2027');
+        activeNewYearCampaignVersion = Number(campaign.version) || 0;
+        const dismissedKey = `new-year-2027-greeting-dismissed:${withdrawalEmail.toLowerCase()}:${activeNewYearCampaignVersion || 'default'}`;
+        const dismissedLocally = localStorage.getItem(dismissedKey) === 'true';
+        if (activeNewYearCampaignVersion > 0) {
+          if (campaign.available && !campaign.seen && !dismissedLocally) newYearGreeting.hidden = false;
+          return;
+        }
+        if (!campaign.seen && !dismissedLocally) {
+          newYearGreeting.hidden = false;
+        }
+      } catch {
+        // A campanha é opcional: falhas não devem interromper o acesso à conta.
+      }
+    }
+
+    newYearGreetingClose.addEventListener('click', async () => {
+      newYearGreeting.hidden = true;
+      try { localStorage.setItem(`new-year-2027-greeting-dismissed:${withdrawalEmail.toLowerCase()}:${activeNewYearCampaignVersion || 'default'}`, 'true'); } catch { /* armazenamento local indisponível */ }
+      if (activeNewYearCampaignVersion < 1) return;
+      try {
+        await request('/api/campaigns/new-year-2027', {
+          method: 'POST',
+          body: JSON.stringify({ seen: true })
+        });
+      } catch {
+        // A mensagem já foi fechada nesta sessão; uma nova tentativa pode mostrá-la novamente.
+      }
+    });
+
     async function syncMaintenanceStatus() {
       try {
         const status = await request('/api/maintenance/status');
@@ -1914,6 +2039,7 @@
       headerBalance.hidden = false;
       supportAccountActive = true;
       loadSupportWhatsapp();
+      await showNewYearGreetingIfNeeded();
     }
 
     function selectAdminTab(tabName) {
