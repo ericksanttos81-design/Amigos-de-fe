@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="pt-BR">
+<html lang="pt-BR" data-designer-version="old">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -977,6 +977,7 @@
         <button class="admin-tab" type="button" role="tab" data-admin-tab="recommitments" aria-selected="false" aria-controls="admin-section-recommitments">Recompromisso</button>
         <button class="admin-tab" type="button" role="tab" data-admin-tab="referrals" aria-selected="false" aria-controls="admin-section-referrals">Link de indicação</button>
         <button class="admin-tab" type="button" role="tab" data-admin-tab="maintenance" aria-selected="false" aria-controls="admin-section-maintenance">Manutenção</button>
+        <button class="admin-tab" type="button" role="tab" data-admin-tab="designer-update" aria-selected="false" aria-controls="admin-section-designer-update">Atualização</button>
         <button class="admin-tab" type="button" role="tab" data-admin-tab="cash" aria-selected="false" aria-controls="admin-section-cash">Caixa</button>
       </div>
       <section id="admin-section-users" class="admin-section" role="tabpanel" data-admin-section="users" aria-labelledby="admin-title">
@@ -1237,6 +1238,32 @@
           </table>
         </div>
         <p id="admin-referrals-empty" class="admin-empty" hidden>Nenhum usuário ou registro de indicação disponível.</p>
+      </section>
+      <section id="admin-section-designer-update" class="admin-section" role="tabpanel" data-admin-section="designer-update" aria-labelledby="admin-title" hidden>
+        <h2>Atualização do designer</h2>
+        <p class="admin-section-description">Publique o novo visual sem alterar filas, saldos ou regras do aplicativo. A mudança entra após a próxima atualização da página.</p>
+        <p id="designer-update-current" class="delivery-note">Carregando configuração...</p>
+        <form id="designer-update-form" class="admin-pix-form">
+          <label class="field" for="designer-update-mode">Quem receberá o novo designer?
+            <select id="designer-update-mode" name="mode">
+              <option value="all">Todos os usuários</option>
+              <option value="targeted">Somente usuários escolhidos</option>
+            </select>
+          </label>
+          <label class="field" for="designer-update-emails">E-mails dos usuários escolhidos
+            <textarea id="designer-update-emails" class="admin-pix-copy-input" rows="3" placeholder="usuario@exemplo.com, outro@exemplo.com" aria-describedby="designer-update-emails-help"></textarea>
+            <span id="designer-update-emails-help" class="field-hint">Separe vários e-mails por vírgula, espaço ou quebra de linha. Use apenas no modo individual.</span>
+          </label>
+          <label class="field" for="designer-update-scheduled-at">Agendar para todos (opcional)
+            <input id="designer-update-scheduled-at" type="datetime-local">
+            <span class="field-hint">Deixe vazio para publicar imediatamente. O horário usa o fuso local do seu dispositivo.</span>
+          </label>
+          <div class="maintenance-user-tools">
+            <button type="submit">Publicar atualização</button>
+            <button id="designer-update-disable" class="buy-dialog-close" type="button">Desativar atualização global</button>
+          </div>
+        </form>
+        <p id="designer-update-message" class="admin-message" role="status" aria-live="polite"></p>
       </section>
       <section id="admin-section-cash" class="admin-section" role="tabpanel" data-admin-section="cash" aria-labelledby="admin-title" hidden>
         <h2>Caixa</h2>
@@ -1522,6 +1549,13 @@
     const maxQrImageDataLength = 32768;
     const adminTabButtons = [...document.querySelectorAll('[data-admin-tab]')];
     const adminSections = [...document.querySelectorAll('[data-admin-section]')];
+    const designerUpdateForm = document.querySelector('#designer-update-form');
+    const designerUpdateMode = document.querySelector('#designer-update-mode');
+    const designerUpdateEmails = document.querySelector('#designer-update-emails');
+    const designerUpdateSchedule = document.querySelector('#designer-update-scheduled-at');
+    const designerUpdateCurrent = document.querySelector('#designer-update-current');
+    const designerUpdateMessage = document.querySelector('#designer-update-message');
+    let designerUpdateCheckInProgress = false;
     const cashDialog = document.querySelector('#cash-dialog');
     const cashForms = [...cashDialog.querySelectorAll('[data-cash-type]')];
     const cashHistoryBody = document.querySelector('#cash-history-body');
@@ -1864,6 +1898,98 @@
         section.hidden = section.dataset.adminSection !== tabName;
       });
     }
+
+    async function loadDesignerUpdateConfig() {
+      designerUpdateCurrent.textContent = 'Carregando configuração...';
+      try {
+        const { update } = await request('/api/admin/designer-update');
+        designerUpdateMode.value = update.scheduleMode === 'scheduled' ? 'all'
+          : update.targetedEmails.length && !update.activeForAll ? 'targeted' : 'all';
+        designerUpdateSchedule.disabled = designerUpdateMode.value !== 'all';
+        designerUpdateEmails.value = (update.targetedEmails || []).join('\n');
+        designerUpdateSchedule.value = update.scheduledAt
+          ? new Date(update.scheduledAt - new Date(update.scheduledAt).getTimezoneOffset() * 60000).toISOString().slice(0, 16)
+          : '';
+        designerUpdateCurrent.textContent = update.scheduleMode === 'scheduled'
+          ? `Atualização global agendada para ${new Date(update.scheduledAt).toLocaleString('pt-BR')}.`
+          : update.activeForAll ? 'Novo designer publicado para todos.'
+            : update.targetedEmails.length ? `Aplicado a: ${update.targetedEmails.join(', ')}`
+              : 'Nenhuma atualização global ou individual ativa.';
+      } catch (error) {
+        designerUpdateCurrent.textContent = `Não foi possível carregar: ${error.message}`;
+      }
+    }
+
+    async function checkDesignerUpdate() {
+      if (designerUpdateCheckInProgress || !accountName.textContent || authScreen.hidden === false || currentAccountIsAdmin && adminPanel.hidden) return;
+      designerUpdateCheckInProgress = true;
+      try {
+        const update = await request('/api/designer-update/status');
+        const pageHasNewDesigner = document.documentElement.dataset.designerVersion === 'new';
+        if (Boolean(update.shouldApply) !== pageHasNewDesigner) {
+          window.location.reload();
+        }
+      } catch (error) {
+        // Usuários deslogados não precisam receber a atualização visual autenticada.
+      } finally {
+        designerUpdateCheckInProgress = false;
+      }
+    }
+
+    designerUpdateForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const mode = designerUpdateMode.value;
+      const scheduledAt = designerUpdateSchedule.value
+        ? new Date(designerUpdateSchedule.value).getTime()
+        : null;
+      const emails = designerUpdateEmails.value.split(/[\s,;]+/).map((value) => value.trim().toLowerCase()).filter(Boolean);
+      const button = designerUpdateForm.querySelector('button[type="submit"]');
+      button.disabled = true;
+      designerUpdateMessage.textContent = 'Salvando atualização...';
+      try {
+        const result = await request('/api/admin/designer-update', {
+          method: 'POST',
+          body: JSON.stringify({ mode, emails, scheduleMode: scheduledAt ? 'scheduled' : 'none', scheduledAt })
+        });
+        designerUpdateMessage.dataset.status = 'success';
+        designerUpdateMessage.textContent = result.update.scheduleMode === 'scheduled'
+          ? 'Atualização agendada. O designer será aplicado a todos no horário escolhido.'
+          : mode === 'all' ? 'Novo designer publicado para todos.' : 'Novo designer publicado para os e-mails informados.';
+        await loadDesignerUpdateConfig();
+        checkDesignerUpdate();
+      } catch (error) {
+        designerUpdateMessage.dataset.status = 'error';
+        designerUpdateMessage.textContent = error.message;
+      } finally {
+        button.disabled = false;
+      }
+    });
+
+    document.querySelector('#designer-update-disable').addEventListener('click', async () => {
+      const button = document.querySelector('#designer-update-disable');
+      button.disabled = true;
+      try {
+        await request('/api/admin/designer-update', {
+          method: 'POST',
+          body: JSON.stringify({ mode: 'off', scheduleMode: 'none' })
+        });
+        designerUpdateMessage.dataset.status = 'success';
+        designerUpdateMessage.textContent = 'Atualização global e agendamento desativados.';
+        await loadDesignerUpdateConfig();
+      } catch (error) {
+        designerUpdateMessage.dataset.status = 'error';
+        designerUpdateMessage.textContent = error.message;
+      } finally {
+        button.disabled = false;
+      }
+    });
+
+    adminTabButtons.find((button) => button.dataset.adminTab === 'designer-update').addEventListener('click', loadDesignerUpdateConfig);
+    designerUpdateMode.addEventListener('change', () => {
+      designerUpdateSchedule.disabled = designerUpdateMode.value !== 'all';
+      if (designerUpdateSchedule.disabled) designerUpdateSchedule.value = '';
+    });
+    setInterval(checkDesignerUpdate, 15000);
 
     async function loadReferralBonus() {
       adminReferralBonus.disabled = true;
