@@ -605,6 +605,8 @@
     .admin-cycles .cycle-item { display: flex; flex-wrap: wrap; align-items: center; align-content: center; gap: 3px; min-width: 0; min-height: 36px; padding: 3px 4px; white-space: normal; overflow-wrap: anywhere; }
     .admin-cycles .cycle-identity-item { flex-direction: column; align-items: flex-start; justify-content: center; }
     .admin-cycles .cycle-identity-stage { color: var(--muted); font-size: .7rem; }
+    .admin-cycles .cycle-receiver-name { color: #b42318; font-weight: 800; }
+    .admin-cycles .cycle-receiver-badge { display: inline-flex; align-items: center; width: fit-content; padding: 1px 5px; border: 1px solid #f3b4af; border-radius: 999px; background: #fff1f0; color: #b42318; font-size: .62rem; font-weight: 700; line-height: 1.35; }
     .admin-cycles .cycle-item + .cycle-item { margin-top: 0; }
     .admin-cycles .cycle-item button { min-height: 30px; max-width: 100%; padding: 4px 6px; font-size: .7rem; line-height: 1.15; white-space: normal; }
     .admin-cycles .cycle-approved { background: #e4f6e9; color: #176b3a; font-weight: 700; opacity: 1; }
@@ -3261,11 +3263,32 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       };
     }
 
-    function renderAdminCycles(overview) {
+    function getCycleReceiverKey(email, entry, amount) {
+      const emailKey = String(email || '').trim().toLowerCase();
+      const positionIndex = Number.isSafeInteger(entry.purchasePositionIndex)
+        ? entry.purchasePositionIndex
+        : entry.positionIndex;
+      return JSON.stringify([amount, emailKey, entry.entryType, entry.purchaseId, positionIndex, entry.approvedAt]);
+    }
+
+    function getCurrentCycleReceiverKey(overview, amount) {
+      const usersByEmail = new Map(overview.users.map((user) =>
+        [String(user.email || '').trim().toLowerCase(), user]));
+      const receiver = (overview.queueList[amount] || []).find((entry) => {
+        if (entry.position === null) return false;
+        if (amount !== 5) return true;
+        const owner = usersByEmail.get(String(entry.email || '').trim().toLowerCase());
+        return !(owner && owner.depositLock && owner.depositLock.active);
+      });
+      return receiver ? getCycleReceiverKey(receiver.email, receiver, amount) : null;
+    }
+
+    function renderAdminCycles(overview, selectedCycle) {
       if (!Array.isArray(overview.users) || !overview.queueList || !overview.cycleQueueList ||
           ![5, 10].every((amount) => Array.isArray(overview.queueList[amount]) && Array.isArray(overview.cycleQueueList[amount]))) {
         throw new Error('Os dados das filas ou dos usuários estão em formato inválido.');
       }
+      const currentReceiverKey = getCurrentCycleReceiverKey(overview, selectedCycle);
       const queuesByEmail = new Map();
       const queueRanks = new Map();
       [5, 10].forEach((amount) => overview.cycleQueueList[amount].forEach((entry) => {
@@ -3332,7 +3355,8 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         };
         const identity = addCell();
         const queueCell = addCell();
-        const allEntries = queuesByEmail.get(String(user.email || '').trim().toLowerCase()) || [];
+        const userEmail = String(user.email || '').trim().toLowerCase();
+        const allEntries = queuesByEmail.get(userEmail) || [];
         const entries = allEntries.filter((entry) => !entry.deleted);
         if (entries.length) {
           identity.className = 'cycle-identities';
@@ -3341,10 +3365,19 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
             item.className = 'cycle-item cycle-identity-item';
             const name = document.createElement('span');
             name.textContent = user.name || 'Sem nome';
+            const isReceiving = currentReceiverKey === getCycleReceiverKey(userEmail, entry, entry.amount);
+            if (isReceiving) name.className = 'cycle-receiver-name';
             const stage = document.createElement('span');
             stage.className = 'cycle-identity-stage';
             stage.textContent = entry.entryType === 'reentry' ? 'Recompra' : entry.cycleApproved ? 'Fila concluída' : 'Primeira compra';
-            item.append(name, stage);
+            item.append(name);
+            if (isReceiving) {
+              const badge = document.createElement('span');
+              badge.className = 'cycle-receiver-badge';
+              badge.textContent = 'Recebendo';
+              item.append(badge);
+            }
+            item.append(stage);
             identity.append(item);
           });
         } else {
@@ -3515,7 +3548,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         const overview = await request('/api/admin/overview');
         if (version !== adminCyclesVersion || adminCycles.hidden || adminPanel.hidden) return;
         renderAdminPositionLocks(overview.positionLocks);
-        renderAdminCycles(selectedCycleOverview(overview));
+        renderAdminCycles(selectedCycleOverview(overview), adminSelectedCycle);
         adminCyclesMessage.textContent = '';
       } catch (error) {
         if (version === adminCyclesVersion && !adminCycles.hidden && !adminPanel.hidden) {
@@ -3545,7 +3578,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         if (!adminCyclesLoading) {
           try {
             const overview = await request('/api/admin/overview');
-            renderAdminCycles(selectedCycleOverview(overview));
+            renderAdminCycles(selectedCycleOverview(overview), adminSelectedCycle);
           } catch (refreshError) {
             console.error('Falha ao atualizar a tabela de ciclos:', refreshError);
             adminCyclesMessage.textContent += ` Não foi possível atualizar a tabela: ${refreshError.message}`;
@@ -3572,7 +3605,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         if (!adminCyclesLoading) {
           try {
             const overview = await request('/api/admin/overview');
-            renderAdminCycles(selectedCycleOverview(overview));
+            renderAdminCycles(selectedCycleOverview(overview), adminSelectedCycle);
           } catch (refreshError) {
             console.error('Falha ao atualizar a tabela de ciclos:', refreshError);
             adminCyclesMessage.textContent += ` Não foi possível atualizar a tabela: ${refreshError.message}`;

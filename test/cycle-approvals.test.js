@@ -943,9 +943,10 @@ test('ciclo de R$ 10 paga por vaga, bloqueia pelo valor inicial e retorna uma va
 
 test('Ciclos mantém a compra concluída e mostra a recompra com botões independentes', async () => {
   const html = await fs.readFile(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
-  const start = html.indexOf('    function renderAdminCycles(overview) {');
+  const helperStart = html.indexOf('    function getCycleReceiverKey(email, entry, amount) {');
+  const start = html.indexOf('    function renderAdminCycles(overview, selectedCycle) {');
   const end = html.indexOf('    async function loadAdminCycles()', start);
-  assert.ok(start !== -1 && end !== -1);
+  assert.ok(helperStart !== -1 && start !== -1 && end !== -1);
   class Element {
     constructor() { this.children = []; this.attributes = {}; this.listeners = {}; this.hidden = false; this.textContent = ''; }
     get textContent() { return this._text + this.children.map((child) => typeof child === 'string' ? child : child.textContent).join(''); }
@@ -967,7 +968,10 @@ test('Ciclos mantém a compra concluída e mostra a recompra com botões indepen
     createDocumentFragment: () => new Element(),
     querySelector: () => empty
   };
-  const render = vm.runInNewContext(`(${html.slice(start, end).trim()})`, {
+  const render = vm.runInNewContext(`(() => {
+    ${html.slice(helperStart, start)}
+    return (${html.slice(start, end).trim()});
+  })()`, {
     document, adminCyclesBody: body, adminCyclesSaving: false,
     approveCyclePurchase: (...args) => clicks.push(args),
     toggleCycleBlock: (block) => blockClicks.push(block),
@@ -989,6 +993,16 @@ test('Ciclos mantém a compra concluída e mostra a recompra com botões indepen
       original, entry('bruno@example.com', 4, 'purchase', 'bruno')], 10: [] }
   };
   overview.cycleQueueList = { 5: [...overview.queueList[5]], 10: [] };
+  render(overview, 5);
+  const brunoIdentities = body.children[0].children[0].children;
+  assert.equal(brunoIdentities[0].children[0].className, 'cycle-receiver-name');
+  assert.equal(brunoIdentities[0].children[1].textContent, 'Recebendo');
+  assert.notEqual(brunoIdentities[1].children[0].className, 'cycle-receiver-name');
+  overview.users[1].depositLock = { active: true };
+  render(overview, 5);
+  assert.notEqual(body.children[0].children[0].children[0].children[0].className, 'cycle-receiver-name');
+  assert.equal(body.children[1].children[0].children[0].children[0].className, 'cycle-receiver-name');
+  delete overview.users[1].depositLock;
   render(overview);
   assert.match(body.children[0].children[0].textContent, /^Bruno/);
   const alice = body.children[1];
@@ -1130,6 +1144,42 @@ test('as duas páginas removem bloqueados da fila ativa de R$ 5 sem alterar R$ 1
       { position: 1, name: 'Elegível', blocked: false }
     ]);
     assert.deepEqual(JSON.parse(JSON.stringify(getActiveQueueEntries(entries, 10))), entries);
+  }
+});
+
+test('fallback do recebedor do painel ignora bloqueados na fila de R$ 5 nas duas páginas', async () => {
+  for (const file of ['index.html', path.join('public', 'index.html')]) {
+    const html = await fs.readFile(path.join(__dirname, '..', file), 'utf8');
+    const start = html.indexOf('    function getCycleReceiverKey(email, entry, amount) {');
+    const end = html.indexOf('    function renderAdminCycles', start);
+    assert.ok(start !== -1 && end !== -1);
+    const helpers = vm.runInNewContext(`(() => {
+      ${html.slice(start, end)}
+      return { getCycleReceiverKey, getCurrentCycleReceiverKey };
+    })()`);
+    const blockedEntry = {
+      position: 1, email: 'blocked@example.com', entryType: 'purchase',
+      purchaseId: 'blocked', purchasePositionIndex: 0, approvedAt: 1
+    };
+    const eligibleEntry = {
+      position: 2, email: 'eligible@example.com', entryType: 'purchase',
+      purchaseId: 'eligible', purchasePositionIndex: 0, approvedAt: 2
+    };
+    const overview = {
+      users: [
+        { email: blockedEntry.email, depositLock: { active: true } },
+        { email: eligibleEntry.email, depositLock: { active: false } }
+      ],
+      queueList: { 5: [blockedEntry, eligibleEntry], 10: [blockedEntry] }
+    };
+    assert.equal(
+      helpers.getCurrentCycleReceiverKey(overview, 5),
+      helpers.getCycleReceiverKey(eligibleEntry.email, eligibleEntry, 5)
+    );
+    assert.equal(
+      helpers.getCurrentCycleReceiverKey(overview, 10),
+      helpers.getCycleReceiverKey(blockedEntry.email, blockedEntry, 10)
+    );
   }
 });
 
