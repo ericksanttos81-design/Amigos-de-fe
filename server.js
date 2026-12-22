@@ -361,6 +361,11 @@ function getDepositLock(state) {
   return { active: true, ...getDepositRequirement(state) };
 }
 
+function isFiveValueQueueEntryBlocked(users, entry) {
+  const owner = users.users[entry.email];
+  return Boolean(owner && getDepositLock(owner.state).active);
+}
+
 function getPositionPurchaseCooldown(state, now = Date.now()) {
   const startedAt = Number(state.positionPurchaseCooldownStartedAt);
   const until = Number(state.positionPurchaseCooldownUntil);
@@ -2009,6 +2014,7 @@ function createServer(options = {}) {
           !Number.isSafeInteger(source.quantity) || source.quantity < 1 || source.quantity > 3) {
         throw new Error('Recompra consolidada inválida.');
       }
+      if (isFiveValueQueueEntryBlocked(users, { email })) continue;
       const existingLock = getDepositLock(state).active;
       if (!existingLock && isAuthorizedAdministrator(owner, email)) {
         deferred = deferred || { status: 'attention', message: 'O usuário da recompra não pode receber outro bloqueio.' };
@@ -2148,7 +2154,8 @@ function createServer(options = {}) {
         const purchases = owner && owner.state && owner.state.positionPurchases;
         return !Array.isArray(purchases) || !purchases.some((purchase) =>
           purchase.id === entry.sourceId && purchase.consolidatedQueue === true);
-      });
+      })
+      .filter((entry) => entry.unitValue !== 5 || !isFiveValueQueueEntryBlocked(users, entry));
     if (!candidates.length) return deferredStage3 || { status: 'empty' };
     candidates.sort((a, b) => a.approvedAt - b.approvedAt);
     const head = candidates[0];
@@ -4805,6 +4812,13 @@ function createServer(options = {}) {
             client.response.write('data: bloqueio-atualizado\n\n');
           }
         }
+        for (const client of queueEventClients) {
+          if (!readSession(client.request, authenticatedSessions)) {
+            client.response.end();
+            continue;
+          }
+          client.response.write('data: fila-atualizada\n\n');
+        }
         requestAutomaticProcessing(users);
         sendJson(response, 200, { block: result, depositLock: getDepositLock(users.users[ownerEmail].state) });
         return;
@@ -5366,13 +5380,14 @@ function createServer(options = {}) {
 
       if (request.method === 'GET' && url.pathname === '/api/queues') {
         const queues = buildQueues(users);
-        const toView = (list) => list.map((entry) => ({
+        const toView = (list, unitValue) => list.map((entry) => ({
           position: entry.position,
           name: entry.name,
           isMine: entry.email === email,
-          purchasedPositions: entry.purchasedPositions
+          purchasedPositions: entry.purchasedPositions,
+          ...(unitValue === 5 ? { blocked: isFiveValueQueueEntryBlocked(users, entry) } : {})
         }));
-        sendJson(response, 200, { 5: toView(queues[5]), 10: toView(queues[10]) });
+        sendJson(response, 200, { 5: toView(queues[5], 5), 10: toView(queues[10], 10) });
         return;
       }
 
