@@ -1115,6 +1115,24 @@ test('Ciclos mantém a compra concluída e mostra a recompra com botões indepen
   assert.equal(body.children.length, 0);
 });
 
+test('as duas páginas removem bloqueados da fila ativa de R$ 5 sem alterar R$ 10', async () => {
+  for (const file of ['index.html', path.join('public', 'index.html')]) {
+    const html = await fs.readFile(path.join(__dirname, '..', file), 'utf8');
+    const start = html.indexOf('    function getActiveQueueEntries(entries, amount) {');
+    const end = html.indexOf('    function renderQueueSummary', start);
+    assert.ok(start !== -1 && end !== -1);
+    const getActiveQueueEntries = vm.runInNewContext(`(${html.slice(start, end).trim()})`);
+    const entries = [
+      { position: 1, name: 'Bloqueada', blocked: true },
+      { position: 2, name: 'Elegível', blocked: false }
+    ];
+    assert.deepEqual(JSON.parse(JSON.stringify(getActiveQueueEntries(entries, 5))), [
+      { position: 1, name: 'Elegível', blocked: false }
+    ]);
+    assert.deepEqual(JSON.parse(JSON.stringify(getActiveQueueEntries(entries, 10))), entries);
+  }
+});
+
 test('botão de reset solicita confirmação antes de chamar a rota', async () => {
   const html = await fs.readFile(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
   const start = html.indexOf("    cashResetTests.addEventListener('click'");
@@ -2306,7 +2324,7 @@ test('automação para em empate e retoma com quantidade da compra após excluir
   assert.equal(overview.queueList[5].length, 2);
 });
 
-test('etapa 3 automática preserva o bloqueio existente ao processar a posição', async (context) => {
+test('etapa 3 automática não processa posição bloqueada no topo', async (context) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-auto-block-'));
   const usersFilePath = path.join(directory, 'users.json');
   const users = makeUsers();
@@ -2352,17 +2370,19 @@ test('etapa 3 automática preserva o bloqueio existente ao processar a posição
   assert.equal((await post('/api/admin/cash/automatic', { enabled: true })).status, 200);
   await waitFor(async () => {
     const result = await get('/api/admin/cash');
-    return result.totalExitsCents === '1000' && result.automaticStatus.includes('Não há posições');
+    return result.automaticStatus.includes('Não há posições');
   });
+  assert.equal((await get('/api/admin/cash')).totalExitsCents, '0');
   const overview = await get('/api/admin/overview');
   const block = overview.users.find((item) => item.email === userEmail).manualCycleBlock;
   assert.deepEqual(block, state.manualCycleBlock);
-  assert.equal(overview.queueList[5].length, 0);
+  assert.equal(overview.queueList[5].length, 1);
+  assert.equal(overview.queueList[5][0].stage3Approved, false);
   const userCookie = await login(url, userEmail);
   assert.equal((await fetch(`${url}/api/queues`, { headers: { Cookie: userCookie } })).status, 423);
 });
 
-test('etapa 1 automática libera a primeira posição sem alterar o bloqueio existente', async (context) => {
+test('fila pública e automático de R$ 5 pulam topo bloqueado sem alterar R$ 10 ou o histórico', async (context) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-auto-block-stage1-'));
   const usersFilePath = path.join(directory, 'users.json');
   const users = makeUsers();
@@ -2370,11 +2390,20 @@ test('etapa 1 automática libera a primeira posição sem alterar o bloqueio exi
   state.balance = 0;
   state.positionPurchases = [
     { id: 'initial', unitValue: 5, quantity: 1, status: 'aprovado', approvedAt: 1, balanceCredited: false },
+    { id: 'ten', unitValue: 10, quantity: 1, status: 'aprovado', approvedAt: 3, balanceCredited: false },
     { id: 'matching', unitValue: 5, quantity: 1, status: 'rejeitado', everApproved: true }
   ];
   state.manualCycleBlock = {
     active: true, id: 'block', sourceType: 'purchase', sourceId: 'initial',
     positionIndex: 0, approvedAt: 1, unitValue: 5, quantity: 1, amount: 5
+  };
+  const nextState = createInitialState();
+  nextState.balance = 0;
+  nextState.positionPurchases = [{
+    id: 'next', unitValue: 5, quantity: 1, status: 'aprovado', approvedAt: 2, balanceCredited: false
+  }];
+  users['next@example.com'] = {
+    name: 'Próximo', email: 'next@example.com', passwordHash: users[userEmail].passwordHash, state: nextState
   };
   await fs.writeFile(usersFilePath, JSON.stringify({
     users,
@@ -2390,6 +2419,7 @@ test('etapa 1 automática libera a primeira posição sem alterar o bloqueio exi
   const url = `http://127.0.0.1:${server.address().port}`;
   const cookie = await login(url, adminEmail);
   const userCookie = await login(url, userEmail);
+  const nextCookie = await login(url, 'next@example.com');
   const get = (route) => fetch(`${url}${route}`, { headers: { Cookie: cookie } }).then((response) => response.json());
   const post = (route, body) => fetch(`${url}${route}`, {
     method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify(body)
@@ -2403,6 +2433,12 @@ test('etapa 1 automática libera a primeira posição sem alterar o bloqueio exi
     assert.fail('A automação não atingiu o estado esperado.');
   };
 
+  const queuesWhileBlocked = await get('/api/queues');
+  assert.deepEqual(queuesWhileBlocked[5].map((entry) => [entry.position, entry.name, entry.blocked]), [
+    [1, 'Pessoa', true], [2, 'Próximo', false]
+  ]);
+  assert.deepEqual(queuesWhileBlocked[10].map((entry) => [entry.position, entry.name]), [[1, 'Pessoa']]);
+  assert.equal(Object.hasOwn(queuesWhileBlocked[10][0], 'blocked'), false);
   assert.equal((await post('/api/admin/cash/automatic', { enabled: true })).status, 200);
   const cash = await waitFor(async () => {
     const result = await get('/api/admin/cash');
@@ -2410,13 +2446,27 @@ test('etapa 1 automática libera a primeira posição sem alterar o bloqueio exi
   });
   assert.equal(cash.totalEntriesCents, '500');
   assert.equal(cash.entries.filter((item) => item.description.startsWith('Automático — Etapa 1')).length, 1);
-  const overview = await get('/api/admin/overview');
+  let overview = await get('/api/admin/overview');
   assert.deepEqual(overview.users.find((item) => item.email === userEmail).manualCycleBlock, state.manualCycleBlock);
-  assert.deepEqual(overview.queueList[5].map((item) => item.entryType), ['reentry']);
+  assert.deepEqual(overview.queueList[5].map((item) => item.email), [userEmail, 'next@example.com']);
   const userState = await fetch(`${url}/api/state`, { headers: { Cookie: userCookie } });
   assert.equal(userState.status, 200);
-  assert.equal((await userState.json()).balance, 5);
+  assert.equal((await userState.json()).balance, 0);
+  const nextUserState = await fetch(`${url}/api/state`, { headers: { Cookie: nextCookie } });
+  assert.equal((await nextUserState.json()).balance, 5);
+  const queuesAfterAutomatic = await get('/api/queues');
+  assert.deepEqual(queuesAfterAutomatic[5].map((entry) => [entry.position, entry.name, entry.blocked]), [
+    [1, 'Pessoa', true], [2, 'Próximo', false]
+  ]);
   assert.equal((await fetch(`${url}/api/queues`, { headers: { Cookie: userCookie } })).status, 423);
+  assert.equal((await post('/api/admin/cycle-block', {
+    email: userEmail, active: false, blockId: 'block'
+  })).status, 200);
+  const queuesAfterUnlock = await get('/api/queues');
+  assert.deepEqual(queuesAfterUnlock[5].map((entry) => [entry.position, entry.blocked]), [[1, false], [2, false]]);
+  overview = await get('/api/admin/overview');
+  assert.ok(overview.cycleQueueList[5].some((entry) => entry.purchaseId === 'initial'));
+  assert.ok(overview.cycleQueueList[5].some((entry) => entry.purchaseId === 'next' && entry.position === null));
 });
 
 test('etapa 3 consolidada preserva bloqueios manuais e de próximo ciclo', async (context) => {
@@ -2464,14 +2514,16 @@ test('etapa 3 consolidada preserva bloqueios manuais e de próximo ciclo', async
       let cash;
       for (let attempt = 0; attempt < 120; attempt += 1) {
         cash = await (await fetch(`${url}/api/admin/cash`, { headers: { Cookie: adminCookie } })).json();
-        if (cash.totalExitsCents === '1000') break;
+        if (cash.automaticStatus.includes('Não há posições')) break;
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
-      assert.equal(cash.totalExitsCents, '1000');
+      assert.equal(cash.totalExitsCents, '0');
       const persisted = JSON.parse(await fs.readFile(usersFilePath, 'utf8')).users[userEmail].state;
       assert.deepEqual(persisted.manualCycleBlock, state.manualCycleBlock);
       assert.equal(persisted.needsNextCycle, state.needsNextCycle);
-      assert.equal(persisted.cycleReentries[0].stage3Approved, true);
+      assert.notEqual(persisted.cycleReentries[0].stage3Approved, true);
+      const overview = await (await fetch(`${url}/api/admin/overview`, { headers: { Cookie: adminCookie } })).json();
+      assert.equal(overview.queueList[5].length, 1);
       assert.equal((await fetch(`${url}/api/queues`, { headers: { Cookie: userCookie } })).status, 423);
     });
   }
