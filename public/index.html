@@ -3447,9 +3447,17 @@
       }
     }, 10000);
 
+    function getActiveQueueEntries(entries, amount) {
+      if (!Array.isArray(entries)) return [];
+      if (amount !== 5) return entries;
+      return entries
+        .filter((entry) => entry.blocked !== true)
+        .map((entry, index) => ({ ...entry, position: index + 1 }));
+    }
+
     function renderQueueSummary(queues, amount) {
       const summary = document.querySelector('#queue-my-positions');
-      const first = (queues[amount] || []).find((entry) => entry.position === 1);
+      const first = getActiveQueueEntries(queues[amount], amount)[0];
       if (!first) {
         summary.textContent = 'Nenhuma pessoa na fila no momento.';
         return;
@@ -3462,7 +3470,8 @@
 
     function renderQueueList(entries, amount) {
       const list = document.querySelector('#queue-list');
-      const visibleEntries = onlyMyQueueEntries ? entries.filter((entry) => entry.isMine) : entries;
+      const activeEntries = getActiveQueueEntries(entries, amount);
+      const visibleEntries = onlyMyQueueEntries ? activeEntries.filter((entry) => entry.isMine) : activeEntries;
       list.replaceChildren();
       if (!visibleEntries.length) {
         list.textContent = onlyMyQueueEntries
