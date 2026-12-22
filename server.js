@@ -618,6 +618,19 @@ function normalizePositionLocks(value) {
   return locks;
 }
 
+function normalizeMaintenanceConfig(value) {
+  const config = { active: false, allowedEmails: [] };
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return config;
+  config.active = value.active === true;
+  if (Array.isArray(value.allowedEmails)) {
+    config.allowedEmails = [...new Set(value.allowedEmails
+      .filter((email) => typeof email === 'string')
+      .map(normalizeEmailAddress)
+      .filter(Boolean))];
+  }
+  return config;
+}
+
 function createReferralCode(users) {
   let referralCode;
   do {
@@ -1390,6 +1403,25 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     );
   }
 
+  async function loadMaintenance() {
+    const rows = await request('amigos_configuracoes', 'GET',
+      '?setting_name=eq.maintenance_mode&select=setting_value');
+    if (!Array.isArray(rows) || rows.length > 1) {
+      throw new Error('Configuração de manutenção inválida no Supabase.');
+    }
+    return rows.length ? rows[0].setting_value : null;
+  }
+
+  async function saveMaintenance(config) {
+    await request(
+      'amigos_configuracoes',
+      'POST',
+      '?on_conflict=setting_name',
+      [{ setting_name: 'maintenance_mode', setting_value: config, updated_at: new Date().toISOString() }],
+      'resolution=merge-duplicates,return=minimal'
+    );
+  }
+
   async function loadCash() {
     const [rows, totals, settings] = await Promise.all([
       request('amigos_caixa', 'GET',
@@ -1600,7 +1632,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
-  return { load, save, createUser, deletePurchaseHistory, loadPaymentPlans, savePaymentPlans, loadPositionLocks, savePositionLocks, loadAppDownloadUrl, saveAppDownloadUrl, loadSupportWhatsapp, saveSupportWhatsapp, saveRecommitmentConfig, saveRecommitmentRequest, decideRecommitment, loadCash, saveCash, setCashAutomatic, setTenCashAutomatic, resetTestData, approvePurchase, getReferralBonus, setReferralBonus, approveReferredPurchase, processCashStep, approveCyclePosition, approveCycleRepurchase, checkConsolidatedQueueMigration, approveConsolidatedRepurchase, processConsolidatedStage3, approveCycleReentry, approveCycleStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteUser };
+  return { load, save, createUser, deletePurchaseHistory, loadPaymentPlans, savePaymentPlans, loadPositionLocks, savePositionLocks, loadMaintenance, saveMaintenance, loadAppDownloadUrl, saveAppDownloadUrl, loadSupportWhatsapp, saveSupportWhatsapp, saveRecommitmentConfig, saveRecommitmentRequest, decideRecommitment, loadCash, saveCash, setCashAutomatic, setTenCashAutomatic, resetTestData, approvePurchase, getReferralBonus, setReferralBonus, approveReferredPurchase, processCashStep, approveCyclePosition, approveCycleRepurchase, checkConsolidatedQueueMigration, approveConsolidatedRepurchase, processConsolidatedStage3, approveCycleReentry, approveCycleStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteUser };
 }
 
 function createRecoveryEmailSender(env = process.env) {
@@ -1841,6 +1873,7 @@ function createServer(options = {}) {
     ? options.sendRecoveryEmail
     : createRecoveryEmailSender();
   let positionLocks = normalizePositionLocks(null);
+  let maintenanceConfig = normalizeMaintenanceConfig(null);
   const loadPersistentUsers = supabaseStore
     ? supabaseStore.load(usersFilePath)
     : loadUsers(usersFilePath);
@@ -1857,6 +1890,12 @@ function createServer(options = {}) {
           return null;
         })
         : users.positionLocks);
+      maintenanceConfig = normalizeMaintenanceConfig(supabaseStore
+        ? await supabaseStore.loadMaintenance().catch((error) => {
+          console.error('Falha ao carregar o modo de manutenção:', error);
+          return null;
+        })
+        : users.maintenanceMode);
       const idsBackfilled = backfillPurchaseIds(users);
       if (synchronizeAdministratorRoles(users) || idsBackfilled) {
         await persistUsers(users);
@@ -2589,6 +2628,14 @@ function createServer(options = {}) {
       }
 
       if (request.method === 'POST' && url.pathname === '/api/register') {
+        if (maintenanceConfig.active) {
+          throw new HttpError(
+            503,
+            'Novos cadastros estão suspensos durante a manutenção.',
+            'MAINTENANCE_MODE',
+            { maintenance: true }
+          );
+        }
         const body = await readBody(request);
         const name = typeof body.name === 'string' ? body.name.trim() : '';
         const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
@@ -2801,6 +2848,10 @@ function createServer(options = {}) {
       const email = readSession(request, authenticatedSessions);
       if (request.method === 'GET' && url.pathname === '/api/session') {
         const user = email && users.users[email];
+        const maintenanceAllowed = Boolean(
+          user && (isAuthorizedAdministrator(user, email) ||
+            maintenanceConfig.allowedEmails.includes(normalizeEmailAddress(email)))
+        );
         sendJson(response, 200, user
           ? {
             authenticated: true,
@@ -2808,14 +2859,45 @@ function createServer(options = {}) {
               name: user.name,
               email: user.email,
               role: isAuthorizedAdministrator(user, email) ? 'admin' : 'user'
+            },
+            maintenance: {
+              active: maintenanceConfig.active,
+              blocked: maintenanceConfig.active && !maintenanceAllowed
             }
           }
           : { authenticated: false });
         return;
       }
 
+      if (request.method === 'GET' && url.pathname === '/api/maintenance/status') {
+        const user = email && users.users[email];
+        const maintenanceAllowed = Boolean(
+          user && (isAuthorizedAdministrator(user, email) ||
+            maintenanceConfig.allowedEmails.includes(normalizeEmailAddress(email)))
+        );
+        sendJson(response, 200, {
+          active: maintenanceConfig.active,
+          blocked: maintenanceConfig.active && !maintenanceAllowed
+        });
+        return;
+      }
+
       const currentUser = email && users.users[email];
       const administrator = currentUser && isAuthorizedAdministrator(currentUser, email);
+      if (
+        currentUser &&
+        maintenanceConfig.active &&
+        !administrator &&
+        !maintenanceConfig.allowedEmails.includes(normalizeEmailAddress(email)) &&
+        !['/api/session', '/api/maintenance/status', '/api/logout'].includes(url.pathname)
+      ) {
+        throw new HttpError(
+          503,
+          'O sistema está em manutenção. Volte novamente em breve.',
+          'MAINTENANCE_MODE',
+          { maintenance: true }
+        );
+      }
       const recommitmentConfig = users.users[ADMIN_EMAIL]?.recommitmentConfig || null;
       const getRecommitmentStatus = (user) => recommitment.status(
         users.users[ADMIN_EMAIL]?.recommitmentConfig || null,
@@ -4871,6 +4953,42 @@ function createServer(options = {}) {
         return;
       }
 
+      if (['GET', 'POST'].includes(request.method) && url.pathname === '/api/admin/maintenance') {
+        if (!email || !users.users[email]) {
+          throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
+        }
+        if (!isAuthorizedAdministrator(users.users[email], email)) {
+          throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
+        }
+        if (request.method === 'GET') {
+          sendJson(response, 200, normalizeMaintenanceConfig(maintenanceConfig));
+          return;
+        }
+        const body = await readBody(request);
+        if (!body || typeof body.active !== 'boolean' || !Array.isArray(body.allowedEmails)) {
+          throw new HttpError(400, 'Configuração de manutenção inválida.', 'INVALID_MAINTENANCE_CONFIG');
+        }
+        const allowedEmails = [...new Set(body.allowedEmails
+          .filter((allowedEmail) => typeof allowedEmail === 'string')
+          .map(normalizeEmailAddress)
+          .filter((allowedEmail) => Object.prototype.hasOwnProperty.call(users.users, allowedEmail)))];
+        const next = normalizeMaintenanceConfig({ active: body.active, allowedEmails });
+        try {
+          if (supabaseStore) {
+            await supabaseStore.saveMaintenance(next);
+          } else {
+            users.maintenanceMode = next;
+            await writeUsers(users);
+          }
+        } catch (error) {
+          console.error('Falha ao salvar o modo de manutenção:', error);
+          throw new HttpError(503, 'Não foi possível salvar o modo de manutenção.', 'MAINTENANCE_STORAGE_FAILED');
+        }
+        maintenanceConfig = next;
+        sendJson(response, 200, next);
+        return;
+      }
+
       if (request.method === 'GET' && url.pathname === '/api/admin/overview') {
         if (!email || !users.users[email]) {
           throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
@@ -4892,6 +5010,7 @@ function createServer(options = {}) {
         sendJson(response, 200, {
           queueList,
           positionLocks: normalizePositionLocks(positionLocks),
+          maintenance: normalizeMaintenanceConfig(maintenanceConfig),
           cycleQueueList,
           extraPaymentPlans: getExtraPaymentPlans(users, cycleQueueList),
           users: Object.entries(users.users).map(([userEmail, user]) => ({

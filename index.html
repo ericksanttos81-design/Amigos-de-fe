@@ -604,6 +604,72 @@
 
     .admin-subtitle { margin: 22px 0 8px; color: var(--navy); font-size: 1.05rem; }
 
+    .maintenance-screen {
+      position: fixed;
+      z-index: 10000;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      background:
+        radial-gradient(circle at 20% 20%, rgb(59 130 246 / 18%), transparent 28%),
+        linear-gradient(145deg, #071a38 0%, #102e63 58%, #174a91 100%);
+      color: #fff;
+    }
+    .maintenance-screen[hidden] { display: none; }
+    .maintenance-card {
+      width: min(520px, 100%);
+      padding: clamp(28px, 6vw, 44px);
+      text-align: center;
+      border: 1px solid rgb(255 255 255 / 16%);
+      border-radius: 24px;
+      background: rgb(255 255 255 / 10%);
+      box-shadow: 0 24px 70px rgb(0 0 0 / 28%);
+      backdrop-filter: blur(12px);
+      animation: maintenance-in .6s ease-out both;
+    }
+    .maintenance-icon {
+      display: grid;
+      width: 82px;
+      height: 82px;
+      margin: 0 auto 18px;
+      place-items: center;
+      border-radius: 50%;
+      background: #f4ce72;
+      color: #071a38;
+      font-size: 42px;
+      box-shadow: 0 12px 30px rgb(244 206 114 / 28%);
+      animation: maintenance-pulse 2.2s ease-in-out infinite;
+    }
+    .maintenance-card h1 { margin: 0 0 12px; color: #fff; font-size: clamp(1.7rem, 7vw, 2.5rem); }
+    .maintenance-card p { margin: 0; color: #dbe8ff; line-height: 1.65; }
+    @keyframes maintenance-in { from { opacity: 0; transform: translateY(16px) scale(.98); } to { opacity: 1; transform: none; } }
+    @keyframes maintenance-pulse { 50% { transform: rotate(8deg) scale(1.04); } }
+
+    .maintenance-admin-grid { display: grid; gap: 16px; }
+    .maintenance-control-card {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 16px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: #f8fbff;
+    }
+    .maintenance-status { display: flex; align-items: center; gap: 9px; font-weight: 800; }
+    .maintenance-status-dot { width: 12px; height: 12px; border-radius: 50%; background: #16a34a; box-shadow: 0 0 0 4px #dcfce7; }
+    .maintenance-status-dot.is-active { background: #dc2626; box-shadow: 0 0 0 4px #fee2e2; }
+    .maintenance-switch { min-width: 150px; }
+    .maintenance-user-tools { display: flex; flex-wrap: wrap; gap: 8px; }
+    .maintenance-user-tools input { flex: 1 1 220px; }
+    .maintenance-user-list { max-height: 360px; overflow: auto; border: 1px solid var(--border); border-radius: 12px; }
+    .maintenance-user-row { display: grid; grid-template-columns: 24px minmax(0, 1fr) minmax(180px, .7fr); align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid #edf2f8; }
+    .maintenance-user-row:last-child { border-bottom: 0; }
+    .maintenance-user-row strong { overflow-wrap: anywhere; }
+    .maintenance-user-row small { color: var(--muted); overflow-wrap: anywhere; }
+
     .queue-list { margin-top: 12px; }
     .queue-entries { list-style: none; margin: 0; padding: 0; max-height: 340px; overflow: auto; border: 1px solid var(--border); border-radius: 10px; background: #fff; }
     .queue-entries li { padding: 9px 12px; border-bottom: 1px solid #e6edf7; color: var(--ink); }
@@ -665,6 +731,13 @@
   </style>
 </head>
 <body>
+  <div id="maintenance-screen" class="maintenance-screen" role="alertdialog" aria-modal="true" aria-labelledby="maintenance-title" hidden>
+    <div class="maintenance-card">
+      <div class="maintenance-icon" aria-hidden="true">🛠️</div>
+      <h1 id="maintenance-title">Estamos em manutenção!</h1>
+      <p>Estamos realizando melhorias para oferecer uma experiência ainda melhor. Voltaremos em breve!</p>
+    </div>
+  </div>
   <header id="site-header" class="auth-mode">
     <div class="header-inner">
       <div id="brand-block" class="brand-block" hidden>
@@ -913,6 +986,7 @@
         <button class="admin-tab" type="button" role="tab" data-admin-tab="withdrawals" aria-selected="false" aria-controls="admin-section-withdrawals">Saques</button>
         <button class="admin-tab" type="button" role="tab" data-admin-tab="recommitments" aria-selected="false" aria-controls="admin-section-recommitments">Recompromisso</button>
         <button class="admin-tab" type="button" role="tab" data-admin-tab="referrals" aria-selected="false" aria-controls="admin-section-referrals">Link de indicação</button>
+        <button class="admin-tab" type="button" role="tab" data-admin-tab="maintenance" aria-selected="false" aria-controls="admin-section-maintenance">Manutenção</button>
         <button class="admin-tab" type="button" role="tab" data-admin-tab="cash" aria-selected="false" aria-controls="admin-section-cash">Caixa</button>
       </div>
       <section id="admin-section-users" class="admin-section" role="tabpanel" data-admin-section="users" aria-labelledby="admin-title">
@@ -1138,6 +1212,26 @@
           </table>
         </div>
         <p id="admin-recommitments-empty" class="admin-empty" hidden>Nenhum recompromisso pendente ou registrado.</p>
+      </section>
+      <section id="admin-section-maintenance" class="admin-section" role="tabpanel" data-admin-section="maintenance" aria-labelledby="admin-title" hidden>
+        <h2>Modo de Manutenção</h2>
+        <p class="admin-section-description">Bloqueie o acesso dos usuários comuns e mantenha contas selecionadas disponíveis para testes.</p>
+        <div class="maintenance-admin-grid">
+          <div class="maintenance-control-card">
+            <div class="maintenance-status" aria-live="polite">
+              <span id="maintenance-status-dot" class="maintenance-status-dot"></span>
+              <span id="maintenance-status-text">Manutenção desativada</span>
+            </div>
+            <button id="maintenance-toggle" class="admin-tab maintenance-switch" type="button" aria-pressed="false">Ativar manutenção</button>
+          </div>
+          <div class="maintenance-user-tools">
+            <input id="maintenance-user-search" type="search" placeholder="Pesquisar usuário por nome ou e-mail" aria-label="Pesquisar usuários">
+            <button id="maintenance-liberar-todos" class="buy-dialog-close" type="button">Liberar todos</button>
+          </div>
+          <div id="maintenance-user-list" class="maintenance-user-list" aria-label="Usuários com acesso durante a manutenção"></div>
+          <button id="maintenance-save" type="button">Salvar alterações</button>
+          <p id="maintenance-admin-message" class="admin-message" role="status" aria-live="polite"></p>
+        </div>
       </section>
       <section id="admin-section-referrals" class="admin-section" role="tabpanel" data-admin-section="referrals" aria-labelledby="admin-title" hidden>
         <h2>Links e indicações</h2>
@@ -1712,7 +1806,22 @@
       }
     }
 
+    function setMaintenanceScreen(blocked) {
+      document.querySelector('#maintenance-screen').hidden = !blocked;
+      document.body.style.overflow = blocked ? 'hidden' : '';
+    }
+
+    async function syncMaintenanceStatus() {
+      try {
+        const status = await request('/api/maintenance/status');
+        setMaintenanceScreen(Boolean(status.blocked));
+      } catch (error) {
+        if (error.code === 'MAINTENANCE_MODE') setMaintenanceScreen(true);
+      }
+    }
+
     async function showAccount(user) {
+      await syncMaintenanceStatus();
       supportAccountActive = false;
       supportWhatsapp.hidden = true;
       supportLoadVersion++;
@@ -2336,8 +2445,85 @@
       renderAdminTable(document.querySelector('#admin-referrals-body'), document.querySelector('#admin-referrals-empty'), referrals);
 
       renderAdminPaymentPlanSummary(overview.paymentPlans);
+      if (renderPix) renderMaintenance(overview.maintenance, overview.users);
       if (renderPix) renderAdminPixSettings([...overview.paymentPlans, ...(overview.extraPaymentPlans || [])]);
       else renderAdminPixSettings(overview.extraPaymentPlans || [], { appendMissingOnly: true });
+    }
+
+    let maintenanceDraft = { active: false, allowedEmails: [] };
+    let maintenanceUsers = [];
+
+    function renderMaintenanceUsers() {
+      const list = document.querySelector('#maintenance-user-list');
+      const search = document.querySelector('#maintenance-user-search').value.trim().toLowerCase();
+      const allowed = new Set(maintenanceDraft.allowedEmails);
+      list.replaceChildren();
+      for (const user of maintenanceUsers) {
+        if (user.role === 'admin') continue;
+        const email = String(user.email || '').trim().toLowerCase();
+        const name = String(user.name || 'Sem nome');
+        if (search && !`${name} ${email}`.toLowerCase().includes(search)) continue;
+        const row = document.createElement('label');
+        row.className = 'maintenance-user-row';
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.checked = allowed.has(email);
+        checkbox.dataset.maintenanceEmail = email;
+        checkbox.addEventListener('change', () => {
+          if (checkbox.checked) {
+            if (!maintenanceDraft.allowedEmails.includes(email)) maintenanceDraft.allowedEmails.push(email);
+          } else {
+            maintenanceDraft.allowedEmails = maintenanceDraft.allowedEmails.filter((item) => item !== email);
+          }
+        });
+        const identity = document.createElement('strong');
+        identity.textContent = name;
+        const address = document.createElement('small');
+        address.textContent = email;
+        row.append(checkbox, identity, address);
+        list.append(row);
+      }
+    }
+
+    function renderMaintenance(maintenance, users) {
+      maintenanceDraft = {
+        active: maintenance && maintenance.active === true,
+        allowedEmails: maintenance && Array.isArray(maintenance.allowedEmails)
+          ? [...maintenance.allowedEmails] : []
+      };
+      maintenanceUsers = Array.isArray(users) ? users : [];
+      const toggle = document.querySelector('#maintenance-toggle');
+      const dot = document.querySelector('#maintenance-status-dot');
+      const text = document.querySelector('#maintenance-status-text');
+      toggle.setAttribute('aria-pressed', String(maintenanceDraft.active));
+      toggle.textContent = maintenanceDraft.active ? 'Desativar manutenção' : 'Ativar manutenção';
+      dot.classList.toggle('is-active', maintenanceDraft.active);
+      text.textContent = maintenanceDraft.active ? 'Manutenção ativa' : 'Manutenção desativada';
+      renderMaintenanceUsers();
+    }
+
+    async function saveMaintenanceConfig() {
+      const message = document.querySelector('#maintenance-admin-message');
+      const saveButton = document.querySelector('#maintenance-save');
+      saveButton.disabled = true;
+      message.textContent = 'Salvando manutenção...';
+      try {
+        const result = await request('/api/admin/maintenance', {
+          method: 'POST',
+          body: JSON.stringify(maintenanceDraft)
+        });
+        renderMaintenance(result, maintenanceUsers);
+        message.dataset.status = 'success';
+        message.textContent = result.active
+          ? 'Modo de manutenção ativado.'
+          : 'Modo de manutenção desativado. Todos podem acessar normalmente.';
+        await syncMaintenanceStatus();
+      } catch (error) {
+        message.dataset.status = 'error';
+        message.textContent = error.message;
+      } finally {
+        saveButton.disabled = false;
+      }
     }
 
     async function loadAdminOverview({ silent = false } = {}) {
@@ -4122,6 +4308,24 @@
         }
       });
     });
+    document.querySelector('#maintenance-toggle').addEventListener('click', () => {
+      maintenanceDraft.active = !maintenanceDraft.active;
+      const toggle = document.querySelector('#maintenance-toggle');
+      toggle.setAttribute('aria-pressed', String(maintenanceDraft.active));
+      toggle.textContent = maintenanceDraft.active ? 'Desativar manutenção' : 'Ativar manutenção';
+      document.querySelector('#maintenance-status-dot').classList.toggle('is-active', maintenanceDraft.active);
+      document.querySelector('#maintenance-status-text').textContent =
+        maintenanceDraft.active ? 'Manutenção ativa' : 'Manutenção desativada';
+    });
+    document.querySelector('#maintenance-user-search').addEventListener('input', renderMaintenanceUsers);
+    document.querySelector('#maintenance-liberar-todos').addEventListener('click', () => {
+      maintenanceDraft.allowedEmails = maintenanceUsers
+        .filter((user) => user.role !== 'admin')
+        .map((user) => String(user.email || '').trim().toLowerCase())
+        .filter(Boolean);
+      renderMaintenanceUsers();
+    });
+    document.querySelector('#maintenance-save').addEventListener('click', saveMaintenanceConfig);
     document.querySelector('#cash-close').addEventListener('click', () => cashDialog.close());
     cashDialog.addEventListener('close', () => selectAdminTab(previousAdminTab));
     cashForms.forEach((form) => form.addEventListener('submit', saveCashEntry));
@@ -4891,6 +5095,7 @@
         logoutButton.disabled = false;
       }
     });
+    setInterval(syncMaintenanceStatus, 10000);
     setInterval(() => {
       if (!adminPanel.hidden && !document.hidden) {
         loadAdminOverview({ silent: true });
