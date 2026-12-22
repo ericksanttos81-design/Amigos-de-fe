@@ -3478,6 +3478,7 @@
         form.reset();
         await showAccount(result.user);
       } catch (error) {
+        if (error.code === 'MAINTENANCE_MODE') setMaintenanceScreen(true);
         authMessage.textContent = error.message;
       } finally {
         submitButton.disabled = false;
@@ -5093,6 +5094,7 @@
 
     request('/api/session').then((session) => {
       if (session.authenticated) return showAccount(session.user);
+      setMaintenanceScreen(Boolean(session.maintenance && session.maintenance.blocked));
     }).catch((error) => {
       authMessage.textContent = error.message;
     });
