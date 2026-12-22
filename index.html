@@ -57,6 +57,15 @@
       min-height: 100vh;
       background: linear-gradient(180deg, #eaf2ff 0%, #f5f8ff 52%, #fff 100%);
     }
+    body:has(#auth-screen:not([hidden])) {
+      min-height: 100vh;
+      background-color: #071a3b;
+      background-image: linear-gradient(180deg, rgb(7 26 59 / 12%) 0%, rgb(7 26 59 / 24%) 46%, rgb(7 26 59 / 72%) 100%), url("/assets/login-background-2027.webp");
+      background-position: center;
+      background-repeat: no-repeat;
+      background-size: cover;
+      background-attachment: fixed;
+    }
     body:has(#quick-actions:not([hidden])):not(:has(#withdrawal-screen:not([hidden]))) {
       background-image:
         linear-gradient(rgb(255 255 255 / 86%), rgb(255 255 255 / 86%)),
@@ -488,6 +497,13 @@
     .account-actions .secondary { background: var(--gold); color: var(--navy); }
     .account-actions .secondary:hover:not(:disabled) { background: #ffe29a; }
     .auth-card { width: min(100%, 440px); margin: 36px auto; padding: 28px; }
+    body:has(#auth-screen:not([hidden])) .auth-card {
+      margin: clamp(24px, 8vh, 84px) auto 36px;
+      border: 1px solid rgb(255 255 255 / 62%);
+      background: rgb(255 255 255 / 94%);
+      box-shadow: 0 18px 55px rgb(3 14 35 / 35%);
+      backdrop-filter: blur(8px);
+    }
     .auth-card h1 { margin: 0 0 8px; font-size: 1.6rem; letter-spacing: -.03em; }
     .auth-card > .subtle { margin: 0 0 22px; }
     .auth-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 20px; }
