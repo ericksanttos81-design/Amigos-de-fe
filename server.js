@@ -231,6 +231,23 @@ function normalizeNewYearCampaignConfig(value) {
   };
 }
 
+function normalizeMaintenanceConfig(value) {
+  return {
+    active: Boolean(value && value.active === true),
+    allowedEmails: Array.isArray(value && value.allowedEmails)
+      ? [...new Set(value.allowedEmails.map(normalizeEmailAddress).filter(Boolean))]
+      : []
+  };
+}
+
+function localCampaignDate(now = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit'
+  }).formatToParts(now);
+  const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+  return `${values.year}-${values.month}-${values.day}`;
+}
+
 function normalizeDesignerUpdate(value) {
   const config = {
     version: '2027-designer-1',
@@ -2418,7 +2435,7 @@ function createServer(options = {}) {
         const administrator = loadedStore ? loadedStore.users?.[ADMIN_EMAIL] : null;
         const update = normalizeDesignerUpdate((administrator || {}).designerUpdate);
         const scheduleDue = update.scheduleMode === 'scheduled' && update.scheduledAt && update.scheduledAt <= Date.now();
-        const useNewDesigner = Boolean(update.activeForAll || scheduleDue ||
+        const useNewDesigner = Boolean(user && isAuthorizedAdministrator(user, sessionEmail) || update.activeForAll || scheduleDue ||
           (user && update.targetedEmails.includes(normalizeEmailAddress(sessionEmail))));
         const html = await fs.readFile(path.join(__dirname, useNewDesigner ? 'index.html' : 'public/index.html'));
         response.writeHead(200, {
@@ -2729,6 +2746,10 @@ function createServer(options = {}) {
         if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
           throw new HttpError(400, 'Informe um e-mail válido.', 'INVALID_EMAIL');
         }
+        const maintenance = normalizeMaintenanceConfig(users.users[ADMIN_EMAIL]?.maintenanceConfig);
+        if (maintenance.active && !maintenance.allowedEmails.includes(email)) {
+          throw new HttpError(503, 'O sistema está em manutenção. Tente novamente mais tarde.', 'MAINTENANCE_MODE');
+        }
         if (!isValidCpf(cpf)) {
           throw new HttpError(400, 'Informe um CPF válido, com ou sem pontuação.', 'INVALID_CPF');
         }
@@ -2904,6 +2925,10 @@ function createServer(options = {}) {
         if (!timingSafeEqual(expected, actual)) {
           throw new HttpError(401, 'E-mail ou senha incorretos.', 'INVALID_CREDENTIALS');
         }
+        const maintenance = normalizeMaintenanceConfig(users.users[ADMIN_EMAIL]?.maintenanceConfig);
+        if (maintenance.active && !isAuthorizedAdministrator(user, email) && !maintenance.allowedEmails.includes(email)) {
+          throw new HttpError(503, 'O sistema está em manutenção. Tente novamente mais tarde.', 'MAINTENANCE_MODE');
+        }
         setSession(response, request, authenticatedSessions, email, body.rememberMe === true || body.rememberMe === 'true');
         sendJson(response, 200, {
           authenticated: true,
@@ -2939,6 +2964,52 @@ function createServer(options = {}) {
       }
 
       const currentUser = email && users.users[email];
+      if (request.method === 'GET' && url.pathname === '/api/maintenance/status') {
+        const maintenance = normalizeMaintenanceConfig(users.users[ADMIN_EMAIL]?.maintenanceConfig);
+        const blocked = maintenance.active && Boolean(currentUser) &&
+          !isAuthorizedAdministrator(currentUser, email) && !maintenance.allowedEmails.includes(email);
+        sendJson(response, 200, { active: maintenance.active, blocked });
+        return;
+      }
+
+      if (url.pathname === '/api/admin/maintenance' && ['GET', 'POST'].includes(request.method)) {
+        if (!currentUser || !isAuthorizedAdministrator(currentUser, email)) {
+          throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
+        }
+        if (request.method === 'GET') {
+          sendJson(response, 200, normalizeMaintenanceConfig(currentUser.maintenanceConfig));
+          return;
+        }
+        const body = await readBody(request);
+        if (!body || typeof body !== 'object' || Array.isArray(body) || typeof body.active !== 'boolean' ||
+            !Array.isArray(body.allowedEmails) || body.allowedEmails.length > 500) {
+          throw new HttpError(400, 'Confira o estado e a lista de usuários liberados.', 'INVALID_MAINTENANCE_CONFIG');
+        }
+        const allowedEmails = [...new Set(body.allowedEmails.map(normalizeEmailAddress))];
+        if (allowedEmails.some((allowedEmail) => !allowedEmail || !users.users[allowedEmail] ||
+            isAuthorizedAdministrator(users.users[allowedEmail], allowedEmail))) {
+          throw new HttpError(400, 'A lista contém usuário inexistente ou conta administrativa.', 'INVALID_MAINTENANCE_USERS');
+        }
+        const maintenance = { active: body.active, allowedEmails };
+        const previous = currentUser.maintenanceConfig;
+        currentUser.maintenanceConfig = maintenance;
+        try {
+          await persistUsers(users);
+        } catch (error) {
+          if (previous === undefined) delete currentUser.maintenanceConfig;
+          else currentUser.maintenanceConfig = previous;
+          throw error;
+        }
+        sendJson(response, 200, maintenance);
+        return;
+      }
+
+      const maintenance = normalizeMaintenanceConfig(users.users[ADMIN_EMAIL]?.maintenanceConfig);
+      if (maintenance.active && currentUser && !isAuthorizedAdministrator(currentUser, email) &&
+          !maintenance.allowedEmails.includes(email)) {
+        throw new HttpError(503, 'O sistema está em manutenção. Tente novamente mais tarde.', 'MAINTENANCE_MODE');
+      }
+
       if (url.pathname === '/api/admin/new-year-campaign' && ['GET', 'POST'].includes(request.method)) {
         if (!currentUser || !isAuthorizedAdministrator(currentUser, email)) {
           throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
@@ -2968,17 +3039,22 @@ function createServer(options = {}) {
       if (url.pathname === '/api/campaigns/new-year-2027' && ['GET', 'POST'].includes(request.method)) {
         if (!currentUser) throw new HttpError(401, 'Entre na conta para continuar.', 'AUTHENTICATION_REQUIRED');
         const campaign = normalizeNewYearCampaignConfig(users.newYearCampaign);
-        const available = isNewYearCampaignAvailable(campaign, email);
+        const update = normalizeDesignerUpdate(users.users[ADMIN_EMAIL]?.designerUpdate);
+        const scheduleDue = update.scheduleMode === 'scheduled' && update.scheduledAt !== null && update.scheduledAt <= Date.now();
+        const designerAvailable = update.activeForAll || scheduleDue || update.targetedEmails.includes(email);
+        const available = designerAvailable || isNewYearCampaignAvailable(campaign, email);
         if (request.method === 'GET') {
-          const seen = campaign.version > 0
-            ? currentUser.campaigns?.new_year_2027_seen_version === campaign.version
-            : Boolean(currentUser.campaigns && currentUser.campaigns.new_year_2027_seen);
+          const seen = designerAvailable
+            ? currentUser.campaigns?.new_year_2027_seen_date === localCampaignDate()
+            : campaign.version > 0
+              ? currentUser.campaigns?.new_year_2027_seen_version === campaign.version
+              : Boolean(currentUser.campaigns?.new_year_2027_seen);
           sendJson(response, 200, { available, seen, startsAt: campaign.startsAt, version: campaign.version });
           return;
         }
         const body = await readBody(request);
         if (body.seen !== true) throw new HttpError(400, 'Confirmação inválida.', 'INVALID_CAMPAIGN_STATE');
-        if (!available || campaign.version < 1) {
+        if (!available) {
           sendJson(response, 200, { seen: false });
           return;
         }
@@ -2989,7 +3065,8 @@ function createServer(options = {}) {
           latestUser.campaigns = {
             ...(latestUser.campaigns || {}),
             new_year_2027_seen: true,
-            new_year_2027_seen_version: campaign.version
+            new_year_2027_seen_version: campaign.version,
+            new_year_2027_seen_date: localCampaignDate()
           };
           latestUsers.users[email] = latestUser;
           await writeUsers(latestUsers);
@@ -5155,6 +5232,7 @@ function createServer(options = {}) {
         const queueList = buildQueues(users, cycleQueueList);
         sendJson(response, 200, {
           newYearCampaign: normalizeNewYearCampaignConfig(users.newYearCampaign),
+          maintenance: normalizeMaintenanceConfig(users.users[ADMIN_EMAIL]?.maintenanceConfig),
           queueList,
           positionLocks: normalizePositionLocks(positionLocks),
           cycleQueueList,

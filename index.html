@@ -57,15 +57,6 @@
       min-height: 100vh;
       background: linear-gradient(180deg, #eaf2ff 0%, #f5f8ff 52%, #fff 100%);
     }
-    body:has(#auth-screen:not([hidden])) {
-      min-height: 100vh;
-      background-color: #071a3b;
-      background-image: linear-gradient(180deg, rgb(7 26 59 / 12%) 0%, rgb(7 26 59 / 24%) 46%, rgb(7 26 59 / 72%) 100%), url("/assets/login-background-2027.webp");
-      background-position: center;
-      background-repeat: no-repeat;
-      background-size: cover;
-      background-attachment: fixed;
-    }
     body:has(#quick-actions:not([hidden])):not(:has(#withdrawal-screen:not([hidden]))) {
       background-image:
         linear-gradient(rgb(255 255 255 / 86%), rgb(255 255 255 / 86%)),
@@ -301,85 +292,6 @@
     }
     .quick-action[data-menu-action="Recompromisso"]:hover:not(:disabled) { background: #1949b0; }
     .quick-action:focus-visible { outline: 2px solid #0a1f44; outline-offset: 2px; }
-    .menu-button {
-      width: 74px;
-      min-height: 74px;
-      border: 0;
-      background: url("/assets/menu-button-2027.png") center / contain no-repeat;
-      box-shadow: none;
-    }
-    .menu-button:hover:not(:disabled), .menu-button[aria-expanded="true"] {
-      background: url("/assets/menu-button-2027.png") center / contain no-repeat;
-      box-shadow: 0 0 0 3px rgb(244 206 114 / 30%);
-    }
-    .menu-button .menu-label, .menu-button .menu-bars { visibility: hidden; }
-    .menu-dropdown {
-      width: min(290px, calc(100vw - 32px));
-      min-height: 290px;
-      padding: 46px 18px 18px;
-      border: 0;
-      border-radius: 18px;
-      background: url("/assets/menu-panel-2027.png") center / 100% 100% no-repeat;
-      box-shadow: 0 16px 36px rgb(10 31 68 / 28%);
-    }
-    .menu-option { background-color: rgb(255 255 255 / 92%); box-shadow: 0 2px 6px rgb(10 31 68 / 14%); }
-    .quick-actions {
-      gap: 8px;
-      padding: 10px max(12px, calc((100vw - 960px) / 2));
-      border: 0;
-      background: transparent;
-      box-shadow: none;
-    }
-    .quick-action {
-      min-height: 66px;
-      padding: 8px 6px;
-      border: 1px solid rgb(255 255 255 / 60%);
-      border-radius: 14px;
-      background-position: center;
-      background-size: cover;
-      color: #fff;
-      font-weight: 800;
-      line-height: 1.15;
-      text-shadow: 0 2px 4px rgb(0 0 0 / 85%);
-      box-shadow: 0 5px 16px rgb(6 25 61 / 28%);
-    }
-    .quick-action[data-menu-action="Comprar posições"] { background-image: linear-gradient(rgb(5 25 65 / 30%), rgb(5 25 65 / 44%)), url("/assets/action-buy-2027.png"); }
-    .quick-action[data-menu-action="Total de posições"] { background-image: linear-gradient(rgb(5 25 65 / 22%), rgb(5 25 65 / 38%)), url("/assets/action-total-2027.png"); }
-    .quick-action[data-menu-action="Recompromisso"] { background-image: linear-gradient(rgb(5 25 65 / 26%), rgb(5 25 65 / 42%)), url("/assets/action-recommitment-2027.png"); }
-    .quick-action[data-menu-action="Comprar posições"]:hover:not(:disabled),
-    .quick-action[data-menu-action="Total de posições"]:hover:not(:disabled),
-    .quick-action[data-menu-action="Recompromisso"]:hover:not(:disabled) { filter: brightness(1.08); }
-    .new-year-greeting {
-      position: fixed;
-      z-index: 999;
-      inset: 0;
-      display: grid;
-      place-items: center;
-      padding: max(18px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-right)) max(18px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
-      background: rgb(3 14 35 / 76%);
-      backdrop-filter: blur(4px);
-    }
-    .new-year-greeting[hidden] { display: none; }
-    .new-year-greeting-card { position: relative; width: min(92vw, 680px); max-height: 88vh; }
-    .new-year-greeting-image { display: block; width: 100%; max-height: 88vh; object-fit: contain; border-radius: 18px; box-shadow: 0 24px 70px rgb(0 0 0 / 45%); }
-    .new-year-greeting-close {
-      position: absolute;
-      top: 10px;
-      right: 10px;
-      display: grid;
-      place-items: center;
-      width: 42px;
-      min-height: 42px;
-      padding: 0;
-      border: 2px solid #fff;
-      border-radius: 50%;
-      background: #10254a;
-      color: #fff;
-      font-size: 1.7rem;
-      line-height: 1;
-      box-shadow: 0 2px 10px rgb(0 0 0 / 45%);
-    }
-    .new-year-greeting-close:hover:not(:disabled) { background: #1d4ed8; }
     .buy-dialog {
       width: min(560px, calc(100% - 32px));
       max-width: 560px;
@@ -414,6 +326,8 @@
     .buy-option:hover:not(:disabled) { background: #173fae; }
     .buy-option[data-position-value="10"] { border-color: #b89337; background: #f4ce72; color: var(--navy); }
     .buy-option[data-position-value="10"]:hover:not(:disabled) { background: #ffe29a; }
+    .buy-option.is-locked { opacity: 0.55; }
+    .buy-lock-message { color: #a12c2c; font-weight: 700; margin: 12px 0 0; }
     .queue-dialog { width: min(440px, calc(100% - 32px)); max-width: 440px; }
     .queue-dialog-header.is-selected { align-items: center; gap: 4px; }
     .queue-dialog-header.is-selected .queue-header-side { flex: 1 1 0; min-width: 75px; }
@@ -576,13 +490,6 @@
     .account-actions .secondary { background: var(--gold); color: var(--navy); }
     .account-actions .secondary:hover:not(:disabled) { background: #ffe29a; }
     .auth-card { width: min(100%, 440px); margin: 36px auto; padding: 28px; }
-    body:has(#auth-screen:not([hidden])) .auth-card {
-      margin: clamp(150px, 28vh, 260px) auto 36px;
-      border: 1px solid rgb(255 255 255 / 62%);
-      background: rgb(255 255 255 / 94%);
-      box-shadow: 0 18px 55px rgb(3 14 35 / 35%);
-      backdrop-filter: blur(8px);
-    }
     .auth-card h1 { margin: 0 0 8px; font-size: 1.6rem; letter-spacing: -.03em; }
     .auth-card > .subtle { margin: 0 0 22px; }
     .auth-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 20px; }
@@ -620,6 +527,25 @@
     .admin-heading { margin-bottom: 20px; }
     .admin-heading h1 { margin: 0 0 6px; color: var(--navy); font-size: clamp(1.7rem, 5vw, 2.2rem); }
     .admin-heading p, .admin-section-description { margin: 0; color: var(--muted); line-height: 1.5; }
+      .maintenance-screen[hidden] { display: none; }
+      .maintenance-screen { position: fixed; z-index: 1000; inset: 0; display: grid; place-items: center; padding: 20px; background: radial-gradient(circle at 50% 20%, #153b76, #06152f 72%); }
+      .maintenance-card { width: min(100%, 520px); padding: 32px 26px; border: 1px solid #e2bd60; border-radius: 20px; background: linear-gradient(155deg, #102d62, #07142e); color: #fff; text-align: center; box-shadow: 0 24px 70px #0008; }
+      .maintenance-icon { margin-bottom: 12px; font-size: 2.8rem; }
+      .maintenance-card h1 { margin: 0 0 12px; color: #ffe09a; font-size: clamp(1.7rem, 7vw, 2.5rem); }
+      .maintenance-card p { margin: 0; color: #dbe8ff; line-height: 1.65; }
+      .maintenance-admin-grid { display: grid; gap: 16px; }
+      .maintenance-control-card { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; padding: 16px; border: 1px solid var(--border); border-radius: 12px; background: #f8fbff; }
+      .maintenance-status { display: flex; align-items: center; gap: 9px; font-weight: 800; }
+      .maintenance-status-dot { width: 12px; height: 12px; border-radius: 50%; background: #16a34a; box-shadow: 0 0 0 4px #dcfce7; }
+      .maintenance-status-dot.is-active { background: #dc2626; box-shadow: 0 0 0 4px #fee2e2; }
+      .maintenance-switch { min-width: 150px; }
+      .maintenance-user-tools { display: flex; flex-wrap: wrap; gap: 8px; }
+      .maintenance-user-tools input { flex: 1 1 220px; }
+      .maintenance-user-list { max-height: 360px; overflow: auto; border: 1px solid var(--border); border-radius: 12px; }
+      .maintenance-user-row { display: grid; grid-template-columns: 24px minmax(0, 1fr) minmax(180px, .7fr); align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid #edf2f8; }
+      .maintenance-user-row:last-child { border-bottom: 0; }
+      .maintenance-user-row strong, .maintenance-user-row small { overflow-wrap: anywhere; }
+      .maintenance-user-row small { color: var(--muted); }
     .admin-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
     .admin-tab { min-height: 40px; padding: 8px 12px; border: 1px solid #cbd9ef; background: #e8effb; color: var(--navy); font-size: .9rem; }
     .admin-tab:hover:not(:disabled), .admin-tab[aria-selected="true"] { border-color: #173fae; background: #1d4ed8; color: #fff; }
@@ -699,72 +625,6 @@
 
     .admin-subtitle { margin: 22px 0 8px; color: var(--navy); font-size: 1.05rem; }
 
-    .maintenance-screen {
-      position: fixed;
-      z-index: 10000;
-      inset: 0;
-      display: grid;
-      place-items: center;
-      padding: 24px;
-      background:
-        radial-gradient(circle at 20% 20%, rgb(59 130 246 / 18%), transparent 28%),
-        linear-gradient(145deg, #071a38 0%, #102e63 58%, #174a91 100%);
-      color: #fff;
-    }
-    .maintenance-screen[hidden] { display: none; }
-    .maintenance-card {
-      width: min(520px, 100%);
-      padding: clamp(28px, 6vw, 44px);
-      text-align: center;
-      border: 1px solid rgb(255 255 255 / 16%);
-      border-radius: 24px;
-      background: rgb(255 255 255 / 10%);
-      box-shadow: 0 24px 70px rgb(0 0 0 / 28%);
-      backdrop-filter: blur(12px);
-      animation: maintenance-in .6s ease-out both;
-    }
-    .maintenance-icon {
-      display: grid;
-      width: 82px;
-      height: 82px;
-      margin: 0 auto 18px;
-      place-items: center;
-      border-radius: 50%;
-      background: #f4ce72;
-      color: #071a38;
-      font-size: 42px;
-      box-shadow: 0 12px 30px rgb(244 206 114 / 28%);
-      animation: maintenance-pulse 2.2s ease-in-out infinite;
-    }
-    .maintenance-card h1 { margin: 0 0 12px; color: #fff; font-size: clamp(1.7rem, 7vw, 2.5rem); }
-    .maintenance-card p { margin: 0; color: #dbe8ff; line-height: 1.65; }
-    @keyframes maintenance-in { from { opacity: 0; transform: translateY(16px) scale(.98); } to { opacity: 1; transform: none; } }
-    @keyframes maintenance-pulse { 50% { transform: rotate(8deg) scale(1.04); } }
-
-    .maintenance-admin-grid { display: grid; gap: 16px; }
-    .maintenance-control-card {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 14px;
-      padding: 16px;
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      background: #f8fbff;
-    }
-    .maintenance-status { display: flex; align-items: center; gap: 9px; font-weight: 800; }
-    .maintenance-status-dot { width: 12px; height: 12px; border-radius: 50%; background: #16a34a; box-shadow: 0 0 0 4px #dcfce7; }
-    .maintenance-status-dot.is-active { background: #dc2626; box-shadow: 0 0 0 4px #fee2e2; }
-    .maintenance-switch { min-width: 150px; }
-    .maintenance-user-tools { display: flex; flex-wrap: wrap; gap: 8px; }
-    .maintenance-user-tools input { flex: 1 1 220px; }
-    .maintenance-user-list { max-height: 360px; overflow: auto; border: 1px solid var(--border); border-radius: 12px; }
-    .maintenance-user-row { display: grid; grid-template-columns: 24px minmax(0, 1fr) minmax(180px, .7fr); align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid #edf2f8; }
-    .maintenance-user-row:last-child { border-bottom: 0; }
-    .maintenance-user-row strong { overflow-wrap: anywhere; }
-    .maintenance-user-row small { color: var(--muted); overflow-wrap: anywhere; }
-
     .queue-list { margin-top: 12px; }
     .queue-entries { list-style: none; margin: 0; padding: 0; max-height: 340px; overflow: auto; border: 1px solid var(--border); border-radius: 10px; background: #fff; }
     .queue-entries li { padding: 9px 12px; border-bottom: 1px solid #e6edf7; color: var(--ink); }
@@ -773,11 +633,7 @@
 
     @media (max-width: 560px) {
       .quick-actions { grid-template-columns: 1.1fr 1.05fr 1fr; gap: 6px; padding: 12px 6px; }
-      .quick-action { min-height: 60px; padding: 8px 2px; font-size: .68rem; white-space: normal; }
-      body:has(#auth-screen:not([hidden])) .auth-card { margin-top: clamp(120px, 22vh, 190px); padding: 22px; }
-      .menu-button { width: 64px; min-height: 64px; }
-      .menu-dropdown { min-height: 270px; padding: 42px 14px 14px; }
-      .new-year-greeting-card, .new-year-greeting-image { max-height: 82vh; }
+      .quick-action { padding: 9px 2px; font-size: .7rem; white-space: nowrap; }
       header { padding: 16px; }
       .header-inner {
         grid-template-columns: minmax(0, 1fr) auto;
@@ -825,8 +681,145 @@
       .admin-tab { flex: 1 1 calc(50% - 6px); padding: 8px; }
       .admin-plan-grid { grid-template-columns: 1fr; }
     }
-.buy-option.is-locked { opacity: 0.55; }
-    .buy-lock-message { color: #a12c2c; font-weight: 700; margin: 12px 0 0; }
+
+/* ===== Atualização visual Ano Novo 2027 ===== */
+.auth-card { position: relative; }
+.auth-legal-links { display:flex; flex-wrap:wrap; justify-content:center; gap:8px 18px; margin:18px 0 2px; padding-top:14px; border-top:1px solid #ead9a9; }
+.auth-legal-links button { border:0; background:transparent; color:#b8860b; padding:4px 2px; min-height:30px; font-size:.84rem; font-weight:750; text-decoration:underline; text-underline-offset:3px; }
+.auth-legal-links button:hover { color:#8a6200; background:transparent; }
+.remember-login { display:flex; align-items:center; gap:9px; margin:2px 0 8px; color:#5d4a1c; font-size:.9rem; font-weight:650; }
+.remember-login input { width:18px; height:18px; min-height:18px; accent-color:#b8860b; }
+.legal-dialog { width:min(620px,calc(100% - 28px)); max-height:min(82svh,760px); padding:22px; border:1px solid #d7b65b; border-radius:18px; color:#14264b; box-shadow:0 24px 80px #071a3b66; }
+.legal-dialog::backdrop { background:#06152dcc; backdrop-filter:blur(4px); }
+.legal-dialog h2 { margin:0 0 12px; color:#9b710d; }
+.legal-dialog h3 { margin:18px 0 6px; font-size:1rem; }
+.legal-dialog p,.legal-dialog li { line-height:1.55; color:#40516d; }
+.legal-dialog .legal-close { display:block; margin:18px 0 0 auto; background:#173f9e; color:#fff; }
+.menu-button { width:108px; height:108px; min-height:108px; padding:0; border:0; border-radius:0; background:transparent url('/assets/menu-button-2027.png') center/contain no-repeat; box-shadow:none; }
+.menu-button:hover:not(:disabled),.menu-button[aria-expanded="true"] { background-color:transparent; background-image:url('/assets/menu-button-2027.png'); box-shadow:0 0 18px #f4ce7270; transform:translateY(-1px); }
+.menu-label,.menu-bars { display:none; }
+.menu-dropdown { position:fixed; z-index:100; top:50%; left:50%; transform:translate(-50%,-50%); width:min( min(88vw, 430px), calc(82svh * .572)); aspect-ratio:735 / 1284; height:auto; margin:0; padding:0; border:0; border-radius:0; background:transparent url('/assets/menu-panel-2027.png') center/100% 100% no-repeat; box-shadow:none; display:block; overflow:hidden; }
+.menu-dropdown[hidden] { display:none; }
+.menu-option,.menu-option:nth-of-type(n),.menu-option:nth-of-type(n):hover:not(:disabled) { position:absolute; min-height:0; width:80%; height:7.2%; left:10%; margin:0; padding:0; border:0; border-radius:999px; background:transparent; color:transparent; font-size:0; box-shadow:none; }
+.menu-option[data-menu-action="Comprar posições"] { top:21.8%; }
+.menu-option[data-menu-action="Total de posições"] { top:30.4%; }
+.menu-option[data-menu-action="Filas"] { top:39.0%; }
+.menu-option[data-menu-action="Saques"] { top:47.5%; }
+.menu-option[data-menu-action="Recompromisso"] { top:55.5%; }
+.menu-option[data-menu-action="Histórico"] { top:63.5%; }
+.menu-option[data-menu-action="Link de indicação"] { top:71.7%; }
+.menu-option#download-app-menu-option { top:80.0%; }
+.menu-panel-close { position:absolute; top:1.5%; right:2%; width:13%; height:7%; padding:0; border:0; border-radius:50%; background:transparent; color:transparent; font-size:0; }
+.quick-actions { background:linear-gradient(180deg,#071a3b,#102d69); border-top:2px solid #e5b83f; padding:7px max(8px,calc((100vw - 960px)/2)); gap:5px; }
+.quick-action { min-height:76px; border:0!important; border-radius:0!important; background-color:transparent!important; background-position:center!important; background-repeat:no-repeat!important; background-size:100% 100%!important; color:transparent!important; font-size:0!important; box-shadow:none!important; }
+.quick-action[data-menu-action="Comprar posições"] { background-image:url('/assets/action-buy-2027.png')!important; }
+.quick-action[data-menu-action="Total de posições"] { background-image:url('/assets/action-total-2027.png')!important; }
+.quick-action[data-menu-action="Recompromisso"] { background-image:url('/assets/action-recommitment-2027.png')!important; }
+.quick-action:focus-visible { outline:3px solid #ffe08a; outline-offset:2px; }
+.new-year-dialog { width:min( min(92vw, 560px), calc(88svh * .914)); max-width:none; max-height:88svh; padding:0; border:0; border-radius:18px; background:transparent; overflow:visible; box-shadow:0 24px 90px #0009; }
+.new-year-dialog::backdrop { background:linear-gradient(#02091dbb,#02091de8),url('/assets/new-year-background-2027.webp') center/cover no-repeat; backdrop-filter:blur(5px); }
+.new-year-art { display:block; width:100%; max-height:88svh; object-fit:contain; filter:drop-shadow(0 14px 30px #0008); }
+.new-year-close { position:absolute; top:7.5%; right:3.5%; width:10%; aspect-ratio:1; min-height:0; padding:0; border:0; border-radius:50%; background:transparent; color:transparent; font-size:0; }
+.new-year-dialog[open] { animation:newYearIn .42s cubic-bezier(.2,.85,.25,1) both; }
+@keyframes newYearIn { from { opacity:0; transform:translateY(18px) scale(.94); } to { opacity:1; transform:translateY(0) scale(1); } }
+@media(max-width:560px) {
+ .menu-button { width:88px; height:88px; min-height:88px; }
+ .menu-dropdown { width:min(92vw, calc(84svh * .572)); }
+ .quick-actions { grid-template-columns:repeat(3,minmax(0,1fr)); gap:2px; padding:5px 3px max(5px,env(safe-area-inset-bottom)); }
+ .quick-action { min-height:48px; padding:0; }
+ .auth-legal-links { gap:5px 12px; }
+ .auth-legal-links button { font-size:.78rem; }
+ .legal-dialog { padding:18px; }
+}
+@media(prefers-reduced-motion:reduce) { .new-year-dialog[open] { animation:none; } }
+
+
+/* Ajustes finais: login completo, menu estavel e botoes X alinhados */
+#auth-screen.auth-card {
+  width:min(100% - 28px, 470px); margin:clamp(18px,5vh,48px) auto;
+  padding:clamp(22px,4vw,34px); border:1px solid #d9b95f; border-radius:22px;
+  color:#f7f3e9; background:radial-gradient(ellipse at 50% 0%,#173f82 0%,#0a1d43 62%,#07142e 100%);
+  box-shadow:0 18px 55px #02081766, inset 0 0 0 2px #f2cf7040;
+}
+#auth-screen.auth-card h1 { color:#ffe09a; text-shadow:0 2px 12px #e2ac3b55; }
+#auth-screen.auth-card > .subtle { color:#d7e2f5; }
+#auth-screen .auth-tabs { padding:5px; border:1px solid #d3ad4e; border-radius:13px; background:#061632; }
+#auth-screen .auth-tabs button { color:#e8d9b4; border-radius:9px; }
+#auth-screen .auth-tabs button[aria-selected="true"] { color:#10244a; background:linear-gradient(180deg,#ffe9ad,#d8a936); }
+#auth-screen .field { color:#f6e8c5; }
+#auth-screen .field input { color:#14264b; background:#fffdf8; border-color:#d5b45e; }
+#auth-screen .remember-login { color:#f6e4b5; }
+#auth-screen .auth-form > button[type="submit"] { color:#10244a; background:linear-gradient(180deg,#ffe6a0,#dba82f); border:1px solid #fff0bd; box-shadow:0 5px 14px #0005; }
+#auth-screen .auth-links .auth-link { color:#ffdc82; }
+#auth-screen .auth-legal-links { border-top:1px solid #c69c3d; }
+#auth-screen .auth-legal-links button { color:#ffda79; }
+.menu-button, .menu-button:hover:not(:disabled), .menu-button[aria-expanded="true"] { transform:none!important; box-shadow:none!important; filter:none!important; }
+.menu-button:active { transform:none!important; }
+.menu-dropdown { touch-action:pan-y; overscroll-behavior:contain; }
+.menu-option { touch-action:manipulation; -webkit-tap-highlight-color:transparent; }
+.menu-panel-close { top:7.2%; right:3.4%; width:14%; height:8%; z-index:5; cursor:pointer; touch-action:manipulation; }
+.new-year-dialog { position:fixed; inset:50% auto auto 50%; transform:translate(-50%,-50%); margin:0; }
+.new-year-close { top:7.5%; right:2.5%; width:11.5%; height:auto; aspect-ratio:1; z-index:10; cursor:pointer; touch-action:manipulation; }
+@media (hover:hover) and (pointer:fine) {
+  .menu-option:hover { filter:brightness(1.03); }
+}
+@media(max-width:560px) {
+ #auth-screen.auth-card { width:calc(100% - 24px); margin:16px auto; padding:22px 18px; }
+ .maintenance-user-row { grid-template-columns:24px minmax(0,1fr); }
+ .maintenance-user-row small { grid-column:2; }
+ .menu-panel-close { top:7.2%; right:3.4%; width:14%; height:8%; }
+ .new-year-close { top:7.5%; right:2.5%; width:11.5%; }
+}
+
+/* Fundo da tela de acesso: mantém a arte visível e posiciona o painel abaixo dela. */
+body:has(#site-header.auth-mode) {
+  display: flex;
+  min-height: 100vh;
+  min-height: 100svh;
+  flex-direction: column;
+  background-color: #081b3c;
+  background-image: url('/assets/new-year-background-2027.webp');
+  background-repeat: no-repeat;
+  background-position: center top;
+  background-size: 100% auto;
+  background-attachment: fixed;
+}
+body:has(#site-header.auth-mode) #site-header {
+  flex: 0 0 auto;
+  min-height: 0;
+  padding: 0;
+}
+body:has(#site-header.auth-mode) #site-header .header-inner { min-height: 0; }
+body:has(#site-header.auth-mode) > main {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  width: 100%;
+  padding: 0 0 clamp(16px, 3vh, 30px);
+}
+body:has(#site-header.auth-mode) #auth-screen.auth-card {
+  flex: 0 0 auto;
+  width: min(calc(100% - 28px), 470px);
+  margin: auto auto 0;
+  background: linear-gradient(155deg, rgb(7 25 57 / 88%), rgb(5 17 40 / 93%));
+  border: 1px solid #e2bd60;
+  box-shadow: 0 18px 55px rgb(0 0 0 / 48%), inset 0 0 0 1px rgb(255 224 154 / 14%);
+  backdrop-filter: blur(6px);
+}
+@media (max-width: 560px) {
+  body:has(#site-header.auth-mode) {
+    background-size: auto 100svh;
+    background-position: center top;
+    background-attachment: scroll;
+  }
+  body:has(#site-header.auth-mode) > main { padding-bottom: max(14px, env(safe-area-inset-bottom)); }
+  body:has(#site-header.auth-mode) #auth-screen.auth-card {
+    width: calc(100% - 24px);
+    margin-top: auto;
+    padding: 20px 17px;
+  }
+}
+
   </style>
 </head>
 <body>
@@ -866,6 +859,7 @@
         <span class="menu-bars" aria-hidden="true"><span></span><span></span><span></span></span>
       </button>
       <div id="menu-dropdown" class="menu-dropdown" role="menu" hidden>
+        <button id="menu-panel-close" class="menu-panel-close" type="button" aria-label="Fechar menu" title="Fechar menu"></button>
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Comprar posições">Comprar posições</button>
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Total de posições">Total de posições</button>
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Filas">Filas</button>
@@ -897,6 +891,7 @@
             </button>
           </span>
         </div>
+        <label class="remember-login"><input id="remember-login" name="rememberMe" type="checkbox" value="true"> Manter minha sessão neste aparelho</label>
         <button type="submit">Entrar</button>
         <div class="auth-links">
           <button id="forgot-password-button" class="auth-link" type="button">Esqueci a senha</button>
@@ -956,7 +951,38 @@
         <button type="submit">Criar conta</button>
       </form>
       <p id="auth-message" class="auth-message" role="alert" aria-live="polite"></p>
+      <nav class="auth-legal-links" aria-label="Informações legais">
+        <button type="button" data-legal="privacy">Política de Privacidade</button>
+        <button type="button" data-legal="terms">Termos de Uso</button>
+        <button type="button" data-legal="cookies">Cookies</button>
+      </nav>
     </section>
+
+    <dialog id="legal-dialog" class="legal-dialog" aria-labelledby="legal-title">
+      <h2 id="legal-title">Informações legais</h2>
+      <section data-legal-content="privacy" hidden>
+        <h3>Política de Privacidade</h3>
+        <p>O Amigos de Fé utiliza os dados informados no cadastro e os dados gerados pelo uso da conta para autenticar o acesso, manter o funcionamento das funcionalidades e prestar suporte.</p>
+        <h3>Dados tratados</h3><p>Podem ser tratados nome, e-mail, CPF, telefone, chave Pix informada pelo usuário, dados de conta, registros de posições, solicitações e histórico operacional. Senhas não são armazenadas em texto puro: o servidor mantém um hash derivado com salt.</p>
+        <h3>Armazenamento e compartilhamento</h3><p>Os dados são armazenados no ambiente de servidor configurado pelo operador e, quando habilitado, no Supabase utilizado pelo serviço. Não vendemos dados pessoais. Dados podem ser processados por provedores técnicos necessários à hospedagem, banco de dados e envio de mensagens de recuperação.</p>
+        <h3>Permissões</h3><p>O site não solicita automaticamente acesso à câmera, microfone, contatos ou localização. O navegador pode solicitar permissões apenas se uma funcionalidade futura e explícita exigir. Links externos, como suporte por WhatsApp e download, abrem serviços de terceiros sujeitos às próprias políticas.</p>
+        <h3>Direitos e contato</h3><p>O usuário pode solicitar informações, correção ou exclusão de dados por meio do suporte disponibilizado no aplicativo, observadas obrigações legais e a necessidade de manter registros operacionais legítimos.</p>
+      </section>
+      <section data-legal-content="terms" hidden>
+        <h3>Termos de Uso</h3>
+        <p>Ao criar uma conta ou utilizar o Amigos de Fé, o usuário concorda em fornecer informações corretas, proteger suas credenciais e utilizar o serviço de forma lícita.</p>
+        <h3>Conta e segurança</h3><p>O usuário é responsável pela segurança do aparelho e por não compartilhar sua sessão. O acesso pode ser suspenso em caso de uso indevido, tentativa de fraude ou violação das regras da plataforma.</p>
+        <h3>Funcionamento</h3><p>As funcionalidades, saldos, posições, filas, histórico e recompromissos são regidos pelas regras apresentadas dentro do próprio aplicativo e podem ser atualizados para corrigir erros ou melhorar o serviço.</p>
+        <h3>Limites</h3><p>Não utilize o aplicativo para atividades ilegais, acesso não autorizado, interferência nos sistemas ou envio de informações de terceiros sem autorização. O serviço é fornecido conforme disponibilidade técnica, sem garantia de funcionamento ininterrupto.</p>
+      </section>
+      <section data-legal-content="cookies" hidden>
+        <h3>Política de Cookies</h3>
+        <p>O serviço utiliza um cookie técnico chamado <strong>sid</strong> para manter a sessão autenticada. Esse cookie é HttpOnly e SameSite=Lax. Quando a opção de manter sessão é marcada, o cookie recebe duração estendida; caso contrário, é um cookie de sessão do navegador.</p>
+        <p>O site também pode utilizar armazenamento local do navegador para lembrar o e-mail quando essa opção for ativada. Não há instalação de cookies publicitários ou rastreadores de anúncios pelo código desta versão.</p>
+        <p>O usuário pode apagar cookies e dados do site nas configurações do navegador. Isso poderá encerrar a sessão e exigir novo login.</p>
+      </section>
+      <button class="legal-close" type="button" id="legal-close">Fechar</button>
+    </dialog>
 
     <dialog id="whatsapp-reset-dialog" class="card" aria-labelledby="whatsapp-reset-title" style="max-width:420px;width:calc(100% - 32px)">
       <h2 id="whatsapp-reset-title">Recuperar senha</h2>
@@ -1313,26 +1339,6 @@
         </div>
         <p id="admin-recommitments-empty" class="admin-empty" hidden>Nenhum recompromisso pendente ou registrado.</p>
       </section>
-      <section id="admin-section-maintenance" class="admin-section" role="tabpanel" data-admin-section="maintenance" aria-labelledby="admin-title" hidden>
-        <h2>Modo de Manutenção</h2>
-        <p class="admin-section-description">Bloqueie o acesso dos usuários comuns e mantenha contas selecionadas disponíveis para testes.</p>
-        <div class="maintenance-admin-grid">
-          <div class="maintenance-control-card">
-            <div class="maintenance-status" aria-live="polite">
-              <span id="maintenance-status-dot" class="maintenance-status-dot"></span>
-              <span id="maintenance-status-text">Manutenção desativada</span>
-            </div>
-            <button id="maintenance-toggle" class="admin-tab maintenance-switch" type="button" aria-pressed="false">Ativar manutenção</button>
-          </div>
-          <div class="maintenance-user-tools">
-            <input id="maintenance-user-search" type="search" placeholder="Pesquisar usuário por nome ou e-mail" aria-label="Pesquisar usuários">
-            <button id="maintenance-liberar-todos" class="buy-dialog-close" type="button">Liberar todos</button>
-          </div>
-          <div id="maintenance-user-list" class="maintenance-user-list" aria-label="Usuários com acesso durante a manutenção"></div>
-          <button id="maintenance-save" type="button">Salvar alterações</button>
-          <p id="maintenance-admin-message" class="admin-message" role="status" aria-live="polite"></p>
-        </div>
-      </section>
       <section id="admin-section-referrals" class="admin-section" role="tabpanel" data-admin-section="referrals" aria-labelledby="admin-title" hidden>
         <h2>Links e indicações</h2>
         <button id="admin-own-referrals" class="buy-dialog-close" type="button">Meu link de indicação</button>
@@ -1348,20 +1354,41 @@
         </div>
         <p id="admin-referrals-empty" class="admin-empty" hidden>Nenhum usuário ou registro de indicação disponível.</p>
       </section>
+      <section id="admin-section-maintenance" class="admin-section" role="tabpanel" data-admin-section="maintenance" aria-labelledby="admin-title" hidden>
+        <h2>Modo de Manutenção</h2>
+        <p class="admin-section-description">Bloqueia o acesso de todos, exceto o ADM e as contas marcadas na lista abaixo.</p>
+        <div class="maintenance-admin-grid">
+          <div class="maintenance-control-card">
+            <div class="maintenance-status" aria-live="polite">
+              <span id="maintenance-status-dot" class="maintenance-status-dot"></span>
+              <span id="maintenance-status-text">Manutenção desativada</span>
+            </div>
+            <button id="maintenance-toggle" class="admin-tab maintenance-switch" type="button" aria-pressed="false">Ativar manutenção</button>
+          </div>
+          <div class="maintenance-user-tools">
+            <input id="maintenance-user-search" type="search" placeholder="Pesquisar usuário por nome ou e-mail" aria-label="Pesquisar usuários">
+            <button id="maintenance-liberar-todos" class="buy-dialog-close" type="button">Liberar todos</button>
+          </div>
+          <div id="maintenance-user-list" class="maintenance-user-list" aria-label="Usuários liberados durante a manutenção"></div>
+          <button id="maintenance-save" type="button">Salvar alterações</button>
+          <p id="maintenance-admin-message" class="admin-message" role="status" aria-live="polite"></p>
+        </div>
+      </section>
       <section id="admin-section-designer-update" class="admin-section" role="tabpanel" data-admin-section="designer-update" aria-labelledby="admin-title" hidden>
         <h2>Atualização do designer</h2>
-        <p class="admin-section-description">Publique o novo visual sem alterar filas, saldos ou regras do aplicativo. A mudança entra após a próxima atualização da página.</p>
+        <p class="admin-section-description">Publique o novo visual para todos, agende uma data ou aplique somente a contas escolhidas.</p>
         <p id="designer-update-current" class="delivery-note">Carregando configuração...</p>
         <form id="designer-update-form" class="admin-pix-form">
           <label class="field" for="designer-update-mode">Quem receberá o novo designer?
             <select id="designer-update-mode" name="mode">
               <option value="all">Todos os usuários</option>
               <option value="targeted">Somente usuários escolhidos</option>
+              <option value="off">Desativar atualização</option>
             </select>
           </label>
           <label class="field" for="designer-update-emails">E-mails dos usuários escolhidos
-            <textarea id="designer-update-emails" class="admin-pix-copy-input" rows="3" placeholder="usuario@exemplo.com, outro@exemplo.com" aria-describedby="designer-update-emails-help"></textarea>
-            <span id="designer-update-emails-help" class="field-hint">Separe vários e-mails por vírgula, espaço ou quebra de linha. Use apenas no modo individual.</span>
+            <textarea id="designer-update-emails" class="admin-pix-copy-input" rows="3" placeholder="usuario@exemplo.com, outro@exemplo.com"></textarea>
+            <span class="field-hint">Separe vários e-mails por vírgula, espaço ou quebra de linha. Use no modo individual.</span>
           </label>
           <label class="field" for="designer-update-scheduled-at">Agendar para todos (opcional)
             <input id="designer-update-scheduled-at" type="datetime-local">
@@ -1369,7 +1396,7 @@
           </label>
           <div class="maintenance-user-tools">
             <button type="submit">Publicar atualização</button>
-            <button id="designer-update-disable" class="buy-dialog-close" type="button">Desativar atualização global</button>
+            <button id="designer-update-disable" class="buy-dialog-close" type="button">Desativar atualização</button>
           </div>
         </form>
         <p id="designer-update-message" class="admin-message" role="status" aria-live="polite"></p>
@@ -1621,20 +1648,19 @@
       </div>
     </dialog>
 
-    <section id="new-year-greeting" class="new-year-greeting" role="dialog" aria-modal="true" aria-label="Mensagem de Feliz Ano Novo" hidden>
-      <div class="new-year-greeting-card">
-        <img class="new-year-greeting-image" src="/assets/new-year-greeting-2027.webp" alt="Mensagem de Feliz Ano Novo 2027">
-        <button id="new-year-greeting-close" class="new-year-greeting-close" type="button" aria-label="Fechar mensagem">×</button>
-      </div>
-    </section>
+    <dialog id="new-year-dialog" class="new-year-dialog" aria-label="Feliz Ano Novo 2027">
+      <img class="new-year-art" src="/assets/new-year-greeting-2027.webp" alt="Feliz Ano Novo 2027, Amigos de Fé. Que o novo ano seja repleto de bênçãos, conquistas e vitórias!">
+      <button id="new-year-close" class="new-year-close" type="button" aria-label="Fechar mensagem de Ano Novo" title="Fechar mensagem"></button>
+    </dialog>
 
   </main>
 
   <script>
     const authScreen = document.querySelector('#auth-screen');
-    const newYearGreeting = document.querySelector('#new-year-greeting');
-    const newYearGreetingClose = document.querySelector('#new-year-greeting-close');
-    let activeNewYearCampaignVersion = 0;
+    const rememberLogin = document.querySelector('#remember-login');
+    const legalDialog = document.querySelector('#legal-dialog');
+    const newYearDialog = document.querySelector('#new-year-dialog');
+    const newYearClose = document.querySelector('#new-year-close');
     const siteHeader = document.querySelector('#site-header');
     const accountActions = document.querySelector('#account-actions');
     const accountName = document.querySelector('#account-name');
@@ -1665,16 +1691,19 @@
     const adminPixForm = document.querySelector('#admin-pix-form');
     const adminPixPlans = document.querySelector('#admin-pix-plans');
     const adminPixMessage = document.querySelector('#admin-pix-message');
-    const maxQrImageDataLength = 32768;
-    const adminTabButtons = [...document.querySelectorAll('[data-admin-tab]')];
-    const adminSections = [...document.querySelectorAll('[data-admin-section]')];
+    const maintenanceScreen = document.querySelector('#maintenance-screen');
     const designerUpdateForm = document.querySelector('#designer-update-form');
     const designerUpdateMode = document.querySelector('#designer-update-mode');
     const designerUpdateEmails = document.querySelector('#designer-update-emails');
     const designerUpdateSchedule = document.querySelector('#designer-update-scheduled-at');
     const designerUpdateCurrent = document.querySelector('#designer-update-current');
     const designerUpdateMessage = document.querySelector('#designer-update-message');
+    let maintenanceDraft = { active: false, allowedEmails: [] };
+    let maintenanceUsers = [];
     let designerUpdateCheckInProgress = false;
+    const maxQrImageDataLength = 32768;
+    const adminTabButtons = [...document.querySelectorAll('[data-admin-tab]')];
+    const adminSections = [...document.querySelectorAll('[data-admin-section]')];
     const cashDialog = document.querySelector('#cash-dialog');
     const cashForms = [...cashDialog.querySelectorAll('[data-cash-type]')];
     const cashHistoryBody = document.querySelector('#cash-history-body');
@@ -1818,10 +1847,21 @@
       if (!response.ok) {
         const error = new Error(data.error || 'Não foi possível concluir a ação.');
         Object.assign(error, data);
+        if (error.code === 'MAINTENANCE_MODE') setMaintenanceScreen(true);
         throw error;
       }
       return data;
     }
+
+    document.querySelectorAll('[data-legal]').forEach((button) => {
+      button.addEventListener('click', () => {
+        const selected = button.dataset.legal;
+        document.querySelectorAll('[data-legal-content]').forEach((section) => { section.hidden = section.dataset.legalContent !== selected; });
+        document.querySelector('#legal-title').textContent = button.textContent;
+        legalDialog.showModal();
+      });
+    });
+    document.querySelector('#legal-close').addEventListener('click', () => legalDialog.close());
 
     function selectAuthTab(tab) {
       const registering = tab === 'register';
@@ -1949,54 +1989,27 @@
       }
     }
 
-    function setMaintenanceScreen(blocked) {
-      document.querySelector('#maintenance-screen').hidden = !blocked;
-      document.body.style.overflow = blocked ? 'hidden' : '';
-    }
-
-    async function showNewYearGreetingIfNeeded() {
+    async function maybeShowNewYearCampaign(user) {
+      if (!user || !user.email) return;
       try {
-        const campaign = await request('/api/campaigns/new-year-2027');
-        activeNewYearCampaignVersion = Number(campaign.version) || 0;
-        const dismissedKey = `new-year-2027-greeting-dismissed:${withdrawalEmail.toLowerCase()}:${activeNewYearCampaignVersion || 'default'}`;
-        const dismissedLocally = localStorage.getItem(dismissedKey) === 'true';
-        if (activeNewYearCampaignVersion > 0) {
-          if (campaign.available && !campaign.seen && !dismissedLocally) newYearGreeting.hidden = false;
-          return;
-        }
-        if (!campaign.seen && !dismissedLocally) {
-          newYearGreeting.hidden = false;
-        }
-      } catch {
-        // A campanha é opcional: falhas não devem interromper o acesso à conta.
-      }
-    }
-
-    newYearGreetingClose.addEventListener('click', async () => {
-      newYearGreeting.hidden = true;
-      try { localStorage.setItem(`new-year-2027-greeting-dismissed:${withdrawalEmail.toLowerCase()}:${activeNewYearCampaignVersion || 'default'}`, 'true'); } catch { /* armazenamento local indisponível */ }
-      if (activeNewYearCampaignVersion < 1) return;
-      try {
-        await request('/api/campaigns/new-year-2027', {
-          method: 'POST',
-          body: JSON.stringify({ seen: true })
-        });
-      } catch {
-        // A mensagem já foi fechada nesta sessão; uma nova tentativa pode mostrá-la novamente.
-      }
-    });
-
-    async function syncMaintenanceStatus() {
-      try {
-        const status = await request('/api/maintenance/status');
-        setMaintenanceScreen(Boolean(status.blocked));
+        const status = await request('/api/campaigns/new-year-2027');
+        if (status.available && !status.seen && !newYearDialog.open) newYearDialog.showModal();
       } catch (error) {
-        if (error.code === 'MAINTENANCE_MODE') setMaintenanceScreen(true);
+        console.warn('Não foi possível verificar a campanha de Ano Novo:', error);
       }
     }
+    async function closeNewYearCampaign() {
+      if (newYearDialog.open) newYearDialog.close();
+      try { await request('/api/campaigns/new-year-2027', { method: 'POST', body: JSON.stringify({ seen: true }) }); }
+      catch (error) { console.warn('Não foi possível registrar a visualização da campanha:', error); }
+    }
+    newYearClose.addEventListener('click', closeNewYearCampaign);
+    newYearDialog.addEventListener('click', (event) => { if (event.target === newYearDialog) closeNewYearCampaign(); });
+    newYearDialog.addEventListener('cancel', (event) => { event.preventDefault(); closeNewYearCampaign(); });
+    document.querySelector('#menu-panel-close').addEventListener('click', () => setMenuOpen(false));
 
     async function showAccount(user) {
-      await syncMaintenanceStatus();
+      if (await syncMaintenanceStatus()) return;
       supportAccountActive = false;
       supportWhatsapp.hidden = true;
       supportLoadVersion++;
@@ -2019,6 +2032,8 @@
         adminPanel.hidden = false;
         selectAdminTab('users');
         await loadAdminOverview();
+        maybeShowNewYearCampaign(user);
+        checkDesignerUpdate();
         return;
       }
 
@@ -2039,7 +2054,8 @@
       headerBalance.hidden = false;
       supportAccountActive = true;
       loadSupportWhatsapp();
-      await showNewYearGreetingIfNeeded();
+      maybeShowNewYearCampaign(user);
+      checkDesignerUpdate();
     }
 
     function selectAdminTab(tabName) {
@@ -2051,12 +2067,97 @@
       });
     }
 
+    function setMaintenanceScreen(blocked) {
+      maintenanceScreen.hidden = !blocked;
+    }
+
+    async function syncMaintenanceStatus() {
+      try {
+        const status = await request('/api/maintenance/status');
+        setMaintenanceScreen(Boolean(status.blocked));
+        return Boolean(status.blocked);
+      } catch (error) {
+        const blocked = error.code === 'MAINTENANCE_MODE';
+        if (blocked) setMaintenanceScreen(true);
+        return blocked;
+      }
+    }
+
+    function renderMaintenanceUsers() {
+      const list = document.querySelector('#maintenance-user-list');
+      const search = document.querySelector('#maintenance-user-search').value.trim().toLowerCase();
+      const allowed = new Set(maintenanceDraft.allowedEmails);
+      list.replaceChildren();
+      for (const user of maintenanceUsers) {
+        if (user.role === 'admin') continue;
+        const email = String(user.email || '').trim().toLowerCase();
+        const name = String(user.name || 'Sem nome');
+        if (search && !`${name} ${email}`.toLowerCase().includes(search)) continue;
+        const row = document.createElement('label');
+        row.className = 'maintenance-user-row';
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.checked = allowed.has(email);
+        checkbox.addEventListener('change', () => {
+          maintenanceDraft.allowedEmails = checkbox.checked
+            ? [...new Set([...maintenanceDraft.allowedEmails, email])]
+            : maintenanceDraft.allowedEmails.filter((item) => item !== email);
+        });
+        const identity = document.createElement('strong');
+        identity.textContent = name;
+        const address = document.createElement('small');
+        address.textContent = email;
+        row.append(checkbox, identity, address);
+        list.append(row);
+      }
+    }
+
+    function renderMaintenance(maintenance, users) {
+      maintenanceDraft = {
+        active: maintenance && maintenance.active === true,
+        allowedEmails: maintenance && Array.isArray(maintenance.allowedEmails)
+          ? [...maintenance.allowedEmails] : []
+      };
+      maintenanceUsers = Array.isArray(users) ? users : [];
+      const toggle = document.querySelector('#maintenance-toggle');
+      toggle.setAttribute('aria-pressed', String(maintenanceDraft.active));
+      toggle.textContent = maintenanceDraft.active ? 'Desativar manutenção' : 'Ativar manutenção';
+      document.querySelector('#maintenance-status-dot').classList.toggle('is-active', maintenanceDraft.active);
+      document.querySelector('#maintenance-status-text').textContent = maintenanceDraft.active
+        ? 'Manutenção ativa' : 'Manutenção desativada';
+      renderMaintenanceUsers();
+    }
+
+    async function saveMaintenanceConfig() {
+      const message = document.querySelector('#maintenance-admin-message');
+      const saveButton = document.querySelector('#maintenance-save');
+      saveButton.disabled = true;
+      message.textContent = 'Salvando manutenção...';
+      try {
+        const result = await request('/api/admin/maintenance', {
+          method: 'POST',
+          body: JSON.stringify(maintenanceDraft)
+        });
+        renderMaintenance(result, maintenanceUsers);
+        message.dataset.status = 'success';
+        message.textContent = result.active
+          ? 'Modo de manutenção ativado.'
+          : 'Modo de manutenção desativado. Todos podem acessar normalmente.';
+        await syncMaintenanceStatus();
+      } catch (error) {
+        message.dataset.status = 'error';
+        message.textContent = error.message;
+      } finally {
+        saveButton.disabled = false;
+      }
+    }
+
     async function loadDesignerUpdateConfig() {
       designerUpdateCurrent.textContent = 'Carregando configuração...';
       try {
         const { update } = await request('/api/admin/designer-update');
         designerUpdateMode.value = update.scheduleMode === 'scheduled' ? 'all'
-          : update.targetedEmails.length && !update.activeForAll ? 'targeted' : 'all';
+          : update.targetedEmails.length && !update.activeForAll ? 'targeted' : update.activeForAll ? 'all' : 'off';
         designerUpdateSchedule.disabled = designerUpdateMode.value !== 'all';
         designerUpdateEmails.value = (update.targetedEmails || []).join('\n');
         designerUpdateSchedule.value = update.scheduledAt
@@ -2073,14 +2174,18 @@
     }
 
     async function checkDesignerUpdate() {
-      if (designerUpdateCheckInProgress || !accountName.textContent || !authScreen.hidden || currentAccountIsAdmin && adminPanel.hidden) return;
+      if (designerUpdateCheckInProgress || !accountName.textContent || authScreen.hidden === false || currentAccountIsAdmin) return;
       designerUpdateCheckInProgress = true;
       try {
         const update = await request('/api/designer-update/status');
         const pageHasNewDesigner = document.documentElement.dataset.designerVersion === 'new';
-        if (Boolean(update.shouldApply) !== pageHasNewDesigner) window.location.reload();
+        if (Boolean(update.shouldApply) !== pageHasNewDesigner) {
+          window.location.reload();
+          return;
+        }
+        if (update.shouldApply) maybeShowNewYearCampaign({ email: withdrawalEmail });
       } catch (error) {
-        // Usuários deslogados não precisam receber a atualização visual autenticada.
+        // A verificação é repetida; falhas temporárias não encerram a sessão.
       } finally {
         designerUpdateCheckInProgress = false;
       }
@@ -2089,9 +2194,7 @@
     designerUpdateForm.addEventListener('submit', async (event) => {
       event.preventDefault();
       const mode = designerUpdateMode.value;
-      const scheduledAt = designerUpdateSchedule.value
-        ? new Date(designerUpdateSchedule.value).getTime()
-        : null;
+      const scheduledAt = designerUpdateSchedule.value ? new Date(designerUpdateSchedule.value).getTime() : null;
       const emails = designerUpdateEmails.value.split(/[\s,;]+/).map((value) => value.trim().toLowerCase()).filter(Boolean);
       const button = designerUpdateForm.querySelector('button[type="submit"]');
       button.disabled = true;
@@ -2103,8 +2206,9 @@
         });
         designerUpdateMessage.dataset.status = 'success';
         designerUpdateMessage.textContent = result.update.scheduleMode === 'scheduled'
-          ? 'Atualização agendada. O designer será aplicado a todos no horário escolhido.'
-          : mode === 'all' ? 'Novo designer publicado para todos.' : 'Novo designer publicado para os e-mails informados.';
+          ? 'Atualização agendada para todos no horário escolhido.'
+          : mode === 'all' ? 'Novo designer publicado para todos.'
+            : mode === 'targeted' ? 'Novo designer publicado para os e-mails informados.' : 'Atualização desativada.';
         await loadDesignerUpdateConfig();
         checkDesignerUpdate();
       } catch (error) {
@@ -2120,12 +2224,12 @@
       button.disabled = true;
       try {
         await request('/api/admin/designer-update', {
-          method: 'POST',
-          body: JSON.stringify({ mode: 'off', scheduleMode: 'none' })
+          method: 'POST', body: JSON.stringify({ mode: 'off', scheduleMode: 'none' })
         });
         designerUpdateMessage.dataset.status = 'success';
         designerUpdateMessage.textContent = 'Atualização global e agendamento desativados.';
         await loadDesignerUpdateConfig();
+        checkDesignerUpdate();
       } catch (error) {
         designerUpdateMessage.dataset.status = 'error';
         designerUpdateMessage.textContent = error.message;
@@ -2134,11 +2238,27 @@
       }
     });
 
-    adminTabButtons.find((button) => button.dataset.adminTab === 'designer-update').addEventListener('click', loadDesignerUpdateConfig);
     designerUpdateMode.addEventListener('change', () => {
       designerUpdateSchedule.disabled = designerUpdateMode.value !== 'all';
       if (designerUpdateSchedule.disabled) designerUpdateSchedule.value = '';
     });
+    document.querySelector('#maintenance-toggle').addEventListener('click', () => {
+      maintenanceDraft.active = !maintenanceDraft.active;
+      const toggle = document.querySelector('#maintenance-toggle');
+      toggle.setAttribute('aria-pressed', String(maintenanceDraft.active));
+      toggle.textContent = maintenanceDraft.active ? 'Desativar manutenção' : 'Ativar manutenção';
+      document.querySelector('#maintenance-status-dot').classList.toggle('is-active', maintenanceDraft.active);
+      document.querySelector('#maintenance-status-text').textContent = maintenanceDraft.active
+        ? 'Manutenção ativa' : 'Manutenção desativada';
+    });
+    document.querySelector('#maintenance-user-search').addEventListener('input', renderMaintenanceUsers);
+    document.querySelector('#maintenance-liberar-todos').addEventListener('click', () => {
+      maintenanceDraft.allowedEmails = maintenanceUsers.filter((user) => user.role !== 'admin')
+        .map((user) => String(user.email || '').trim().toLowerCase()).filter(Boolean);
+      renderMaintenanceUsers();
+    });
+    document.querySelector('#maintenance-save').addEventListener('click', saveMaintenanceConfig);
+    adminTabButtons.find((button) => button.dataset.adminTab === 'designer-update').addEventListener('click', loadDesignerUpdateConfig);
     setInterval(checkDesignerUpdate, 15000);
 
     async function loadReferralBonus() {
@@ -2711,85 +2831,9 @@
       renderAdminTable(document.querySelector('#admin-referrals-body'), document.querySelector('#admin-referrals-empty'), referrals);
 
       renderAdminPaymentPlanSummary(overview.paymentPlans);
-      if (renderPix) renderMaintenance(overview.maintenance, overview.users);
+      renderMaintenance(overview.maintenance, users);
       if (renderPix) renderAdminPixSettings([...overview.paymentPlans, ...(overview.extraPaymentPlans || [])]);
       else renderAdminPixSettings(overview.extraPaymentPlans || [], { appendMissingOnly: true });
-    }
-
-    let maintenanceDraft = { active: false, allowedEmails: [] };
-    let maintenanceUsers = [];
-
-    function renderMaintenanceUsers() {
-      const list = document.querySelector('#maintenance-user-list');
-      const search = document.querySelector('#maintenance-user-search').value.trim().toLowerCase();
-      const allowed = new Set(maintenanceDraft.allowedEmails);
-      list.replaceChildren();
-      for (const user of maintenanceUsers) {
-        if (user.role === 'admin') continue;
-        const email = String(user.email || '').trim().toLowerCase();
-        const name = String(user.name || 'Sem nome');
-        if (search && !`${name} ${email}`.toLowerCase().includes(search)) continue;
-        const row = document.createElement('label');
-        row.className = 'maintenance-user-row';
-        const checkbox = document.createElement('input');
-        checkbox.type = 'checkbox';
-        checkbox.checked = allowed.has(email);
-        checkbox.dataset.maintenanceEmail = email;
-        checkbox.addEventListener('change', () => {
-          if (checkbox.checked) {
-            if (!maintenanceDraft.allowedEmails.includes(email)) maintenanceDraft.allowedEmails.push(email);
-          } else {
-            maintenanceDraft.allowedEmails = maintenanceDraft.allowedEmails.filter((item) => item !== email);
-          }
-        });
-        const identity = document.createElement('strong');
-        identity.textContent = name;
-        const address = document.createElement('small');
-        address.textContent = email;
-        row.append(checkbox, identity, address);
-        list.append(row);
-      }
-    }
-
-    function renderMaintenance(maintenance, users) {
-      maintenanceDraft = {
-        active: maintenance && maintenance.active === true,
-        allowedEmails: maintenance && Array.isArray(maintenance.allowedEmails)
-          ? [...maintenance.allowedEmails] : []
-      };
-      maintenanceUsers = Array.isArray(users) ? users : [];
-      const toggle = document.querySelector('#maintenance-toggle');
-      const dot = document.querySelector('#maintenance-status-dot');
-      const text = document.querySelector('#maintenance-status-text');
-      toggle.setAttribute('aria-pressed', String(maintenanceDraft.active));
-      toggle.textContent = maintenanceDraft.active ? 'Desativar manutenção' : 'Ativar manutenção';
-      dot.classList.toggle('is-active', maintenanceDraft.active);
-      text.textContent = maintenanceDraft.active ? 'Manutenção ativa' : 'Manutenção desativada';
-      renderMaintenanceUsers();
-    }
-
-    async function saveMaintenanceConfig() {
-      const message = document.querySelector('#maintenance-admin-message');
-      const saveButton = document.querySelector('#maintenance-save');
-      saveButton.disabled = true;
-      message.textContent = 'Salvando manutenção...';
-      try {
-        const result = await request('/api/admin/maintenance', {
-          method: 'POST',
-          body: JSON.stringify(maintenanceDraft)
-        });
-        renderMaintenance(result, maintenanceUsers);
-        message.dataset.status = 'success';
-        message.textContent = result.active
-          ? 'Modo de manutenção ativado.'
-          : 'Modo de manutenção desativado. Todos podem acessar normalmente.';
-        await syncMaintenanceStatus();
-      } catch (error) {
-        message.dataset.status = 'error';
-        message.textContent = error.message;
-      } finally {
-        saveButton.disabled = false;
-      }
     }
 
     async function loadAdminOverview({ silent = false } = {}) {
@@ -3751,10 +3795,15 @@
           if (url.pathname.startsWith('/register/')) url.pathname = '/';
           history.replaceState(history.state, '', url);
         }
+        if (endpoint === '/api/login') {
+          try {
+            if (rememberLogin.checked) localStorage.setItem('amigos-fe-remembered-email', String(values.email || '').trim());
+            else localStorage.removeItem('amigos-fe-remembered-email');
+          } catch { /* o recurso de lembrar e-mail é opcional */ }
+        }
         form.reset();
         await showAccount(result.user);
       } catch (error) {
-        if (error.code === 'MAINTENANCE_MODE') setMaintenanceScreen(true);
         authMessage.textContent = error.message;
       } finally {
         submitButton.disabled = false;
@@ -4575,24 +4624,6 @@
         }
       });
     });
-    document.querySelector('#maintenance-toggle').addEventListener('click', () => {
-      maintenanceDraft.active = !maintenanceDraft.active;
-      const toggle = document.querySelector('#maintenance-toggle');
-      toggle.setAttribute('aria-pressed', String(maintenanceDraft.active));
-      toggle.textContent = maintenanceDraft.active ? 'Desativar manutenção' : 'Ativar manutenção';
-      document.querySelector('#maintenance-status-dot').classList.toggle('is-active', maintenanceDraft.active);
-      document.querySelector('#maintenance-status-text').textContent =
-        maintenanceDraft.active ? 'Manutenção ativa' : 'Manutenção desativada';
-    });
-    document.querySelector('#maintenance-user-search').addEventListener('input', renderMaintenanceUsers);
-    document.querySelector('#maintenance-liberar-todos').addEventListener('click', () => {
-      maintenanceDraft.allowedEmails = maintenanceUsers
-        .filter((user) => user.role !== 'admin')
-        .map((user) => String(user.email || '').trim().toLowerCase())
-        .filter(Boolean);
-      renderMaintenanceUsers();
-    });
-    document.querySelector('#maintenance-save').addEventListener('click', saveMaintenanceConfig);
     document.querySelector('#cash-close').addEventListener('click', () => cashDialog.close());
     cashDialog.addEventListener('close', () => selectAdminTab(previousAdminTab));
     cashForms.forEach((form) => form.addEventListener('submit', saveCashEntry));
@@ -4816,6 +4847,10 @@
       if (expanded) pixKeyTypeInput.focus();
     });
     pixKeyTypeInput.addEventListener('change', updatePixKeyHint);
+    try {
+      const rememberedEmail = localStorage.getItem('amigos-fe-remembered-email');
+      if (rememberedEmail) { loginForm.elements.email.value = rememberedEmail; rememberLogin.checked = true; }
+    } catch { /* armazenamento local indisponível: login continua normalmente */ }
     loginForm.addEventListener('submit', (event) => {
       event.preventDefault();
       submitAuth(loginForm, '/api/login');
@@ -5079,8 +5114,6 @@
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) syncAccountLock();
     });
-
-
     setInterval(() => {
       if (!queueDialog.open || queueRequestInProgress) return;
       const selected = queueOptionButtons.find((button) => button.getAttribute('aria-pressed') === 'true');
@@ -5362,7 +5395,6 @@
         logoutButton.disabled = false;
       }
     });
-    setInterval(syncMaintenanceStatus, 10000);
     setInterval(() => {
       if (!adminPanel.hidden && !document.hidden) {
         loadAdminOverview({ silent: true });
@@ -5371,8 +5403,8 @@
     }, 10000);
 
     request('/api/session').then((session) => {
+      syncMaintenanceStatus();
       if (session.authenticated) return showAccount(session.user);
-      setMaintenanceScreen(Boolean(session.maintenance && session.maintenance.blocked));
     }).catch((error) => {
       authMessage.textContent = error.message;
     });
