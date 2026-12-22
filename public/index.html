@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="pt-BR" data-designer-version="old">
+<html lang="pt-BR" data-designer-version="new">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -326,8 +326,6 @@
     .buy-option:hover:not(:disabled) { background: #173fae; }
     .buy-option[data-position-value="10"] { border-color: #b89337; background: #f4ce72; color: var(--navy); }
     .buy-option[data-position-value="10"]:hover:not(:disabled) { background: #ffe29a; }
-    .buy-option.is-locked { opacity: 0.55; }
-    .buy-lock-message { color: #a12c2c; font-weight: 700; margin: 12px 0 0; }
     .queue-dialog { width: min(440px, calc(100% - 32px)); max-width: 440px; }
     .queue-dialog-header.is-selected { align-items: center; gap: 4px; }
     .queue-dialog-header.is-selected .queue-header-side { flex: 1 1 0; min-width: 75px; }
@@ -649,7 +647,17 @@
     @keyframes maintenance-pulse { 50% { transform: rotate(8deg) scale(1.04); } }
 
     .maintenance-admin-grid { display: grid; gap: 16px; }
-    .maintenance-control-card { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; padding: 16px; border: 1px solid var(--border); border-radius: 12px; background: #f8fbff; }
+    .maintenance-control-card {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 16px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: #f8fbff;
+    }
     .maintenance-status { display: flex; align-items: center; gap: 9px; font-weight: 800; }
     .maintenance-status-dot { width: 12px; height: 12px; border-radius: 50%; background: #16a34a; box-shadow: 0 0 0 4px #dcfce7; }
     .maintenance-status-dot.is-active { background: #dc2626; box-shadow: 0 0 0 4px #fee2e2; }
@@ -718,6 +726,8 @@
       .admin-tab { flex: 1 1 calc(50% - 6px); padding: 8px; }
       .admin-plan-grid { grid-template-columns: 1fr; }
     }
+.buy-option.is-locked { opacity: 0.55; }
+    .buy-lock-message { color: #a12c2c; font-weight: 700; margin: 12px 0 0; }
   </style>
 </head>
 <body>
@@ -1921,14 +1931,12 @@
     }
 
     async function checkDesignerUpdate() {
-      if (designerUpdateCheckInProgress || !accountName.textContent || authScreen.hidden === false || currentAccountIsAdmin && adminPanel.hidden) return;
+      if (designerUpdateCheckInProgress || !accountName.textContent || !authScreen.hidden || currentAccountIsAdmin && adminPanel.hidden) return;
       designerUpdateCheckInProgress = true;
       try {
         const update = await request('/api/designer-update/status');
         const pageHasNewDesigner = document.documentElement.dataset.designerVersion === 'new';
-        if (Boolean(update.shouldApply) !== pageHasNewDesigner) {
-          window.location.reload();
-        }
+        if (Boolean(update.shouldApply) !== pageHasNewDesigner) window.location.reload();
       } catch (error) {
         // Usuários deslogados não precisam receber a atualização visual autenticada.
       } finally {
@@ -4929,6 +4937,8 @@
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) syncAccountLock();
     });
+
+
     setInterval(() => {
       if (!queueDialog.open || queueRequestInProgress) return;
       const selected = queueOptionButtons.find((button) => button.getAttribute('aria-pressed') === 'true');
