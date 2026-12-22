@@ -194,6 +194,67 @@ function validateSupportWhatsapp(value) {
   return digits;
 }
 
+function validateNewYearCampaignConfig(value, users) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      typeof value.releaseToAll !== 'boolean' || !Array.isArray(value.allowedEmails) ||
+      value.allowedEmails.length > 500) {
+    throw new HttpError(400, 'Confira as opções de público da atualização.', 'INVALID_CAMPAIGN_CONFIG');
+  }
+  const startsAt = typeof value.startsAt === 'string' ? value.startsAt.trim() : '';
+  const timestamp = Date.parse(startsAt);
+  if (startsAt && (!Number.isFinite(timestamp) || new Date(timestamp).toISOString() !== startsAt)) {
+    throw new HttpError(400, 'Informe uma data e hora válidas para liberar a atualização.', 'INVALID_CAMPAIGN_DATE');
+  }
+  const allowedEmails = [...new Set(value.allowedEmails.map((email) => normalizeEmailAddress(email)))];
+  if (allowedEmails.some((email) => !email || !users[email] || isAuthorizedAdministrator(users[email], email))) {
+    throw new HttpError(400, 'A lista contém usuário inválido ou conta administrativa.', 'INVALID_CAMPAIGN_USERS');
+  }
+  return { releaseToAll: value.releaseToAll, startsAt, allowedEmails };
+}
+
+function isNewYearCampaignAvailable(config, email, now = Date.now()) {
+  if (!config || (config.startsAt && Date.parse(config.startsAt) > now)) return false;
+  return config.releaseToAll === true || (Array.isArray(config.allowedEmails) && config.allowedEmails.includes(email));
+}
+
+function normalizeNewYearCampaignConfig(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return { releaseToAll: false, startsAt: '', allowedEmails: [], version: 0 };
+  }
+  return {
+    releaseToAll: value.releaseToAll === true,
+    startsAt: typeof value.startsAt === 'string' ? value.startsAt : '',
+    allowedEmails: Array.isArray(value.allowedEmails)
+      ? [...new Set(value.allowedEmails.map(normalizeEmailAddress).filter(Boolean))]
+      : [],
+    version: Number.isSafeInteger(value.version) && value.version >= 0 ? value.version : 0
+  };
+}
+
+function normalizeDesignerUpdate(value) {
+  const config = {
+    version: '2027-designer-1',
+    activeForAll: false,
+    targetedEmails: [],
+    scheduledAt: null,
+    scheduleMode: 'none'
+  };
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return config;
+  if (typeof value.version === 'string' && value.version.trim()) config.version = value.version.trim().slice(0, 80);
+  config.activeForAll = value.activeForAll === true;
+  if (Array.isArray(value.targetedEmails)) {
+    config.targetedEmails = [...new Set(value.targetedEmails
+      .filter((email) => typeof email === 'string')
+      .map(normalizeEmailAddress)
+      .filter(Boolean))];
+  }
+  if (Number.isFinite(Number(value.scheduledAt)) && Number(value.scheduledAt) > 0) {
+    config.scheduledAt = Number(value.scheduledAt);
+  }
+  if (value.scheduleMode === 'scheduled') config.scheduleMode = 'scheduled';
+  return config;
+}
+
 function hasConfiguredPaymentPlans(paymentPlans) {
   return Object.values(paymentPlans).some((plan) =>
     plan.qrCodeSrc || plan.copyPasteCode || plan.checkout_url || plan.checkout_url_10
@@ -616,19 +677,6 @@ function normalizePositionLocks(value) {
     }
   }
   return locks;
-}
-
-function normalizeMaintenanceConfig(value) {
-  const config = { active: false, allowedEmails: [] };
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return config;
-  config.active = value.active === true;
-  if (Array.isArray(value.allowedEmails)) {
-    config.allowedEmails = [...new Set(value.allowedEmails
-      .filter((email) => typeof email === 'string')
-      .map(normalizeEmailAddress)
-      .filter(Boolean))];
-  }
-  return config;
 }
 
 function createReferralCode(users) {
@@ -1354,6 +1402,23 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     }], 'resolution=merge-duplicates,return=minimal');
   }
 
+  async function loadNewYearCampaignConfig(filePath) {
+    const rows = await request('amigos_configuracoes', 'GET',
+      '?setting_name=eq.new_year_campaign&select=setting_value');
+    if (!Array.isArray(rows) || rows.length > 1) throw new Error('Configuração da campanha inválida no Supabase.');
+    if (rows.length) return normalizeNewYearCampaignConfig(rows[0].setting_value);
+    const localStore = await loadUsers(filePath);
+    return normalizeNewYearCampaignConfig(localStore.newYearCampaign);
+  }
+
+  async function saveNewYearCampaignConfig(config) {
+    await request('amigos_configuracoes', 'POST', '?on_conflict=setting_name', [{
+      setting_name: 'new_year_campaign',
+      setting_value: config,
+      updated_at: new Date().toISOString()
+    }], 'resolution=merge-duplicates,return=minimal');
+  }
+
   async function savePaymentPlans(store) {
     await request(
       paymentPlanStorageTable,
@@ -1399,25 +1464,6 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
       'POST',
       '?on_conflict=setting_name',
       [{ setting_name: 'position_locks', setting_value: locks, updated_at: new Date().toISOString() }],
-      'resolution=merge-duplicates,return=minimal'
-    );
-  }
-
-  async function loadMaintenance() {
-    const rows = await request('amigos_configuracoes', 'GET',
-      '?setting_name=eq.maintenance_mode&select=setting_value');
-    if (!Array.isArray(rows) || rows.length > 1) {
-      throw new Error('Configuração de manutenção inválida no Supabase.');
-    }
-    return rows.length ? rows[0].setting_value : null;
-  }
-
-  async function saveMaintenance(config) {
-    await request(
-      'amigos_configuracoes',
-      'POST',
-      '?on_conflict=setting_name',
-      [{ setting_name: 'maintenance_mode', setting_value: config, updated_at: new Date().toISOString() }],
       'resolution=merge-duplicates,return=minimal'
     );
   }
@@ -1632,7 +1678,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
-  return { load, save, createUser, deletePurchaseHistory, loadPaymentPlans, savePaymentPlans, loadPositionLocks, savePositionLocks, loadMaintenance, saveMaintenance, loadAppDownloadUrl, saveAppDownloadUrl, loadSupportWhatsapp, saveSupportWhatsapp, saveRecommitmentConfig, saveRecommitmentRequest, decideRecommitment, loadCash, saveCash, setCashAutomatic, setTenCashAutomatic, resetTestData, approvePurchase, getReferralBonus, setReferralBonus, approveReferredPurchase, processCashStep, approveCyclePosition, approveCycleRepurchase, checkConsolidatedQueueMigration, approveConsolidatedRepurchase, processConsolidatedStage3, approveCycleReentry, approveCycleStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteUser };
+  return { load, save, createUser, deletePurchaseHistory, loadPaymentPlans, savePaymentPlans, loadPositionLocks, savePositionLocks, loadAppDownloadUrl, saveAppDownloadUrl, loadSupportWhatsapp, saveSupportWhatsapp, loadNewYearCampaignConfig, saveNewYearCampaignConfig, saveRecommitmentConfig, saveRecommitmentRequest, decideRecommitment, loadCash, saveCash, setCashAutomatic, setTenCashAutomatic, resetTestData, approvePurchase, getReferralBonus, setReferralBonus, approveReferredPurchase, processCashStep, approveCyclePosition, approveCycleRepurchase, checkConsolidatedQueueMigration, approveConsolidatedRepurchase, processConsolidatedStage3, approveCycleReentry, approveCycleStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteUser };
 }
 
 function createRecoveryEmailSender(env = process.env) {
@@ -1677,11 +1723,11 @@ function readSession(request, sessions) {
   return match ? sessions.get(match[1]) : null;
 }
 
-function setSession(response, request, sessions, email) {
+function setSession(response, request, sessions, email, rememberMe = false) {
   const id = randomBytes(32).toString('hex');
   sessions.set(id, email);
   const secure = request.socket.encrypted ? '; Secure' : '';
-  response.setHeader('Set-Cookie', `sid=${id}; HttpOnly; SameSite=Lax; Path=/${secure}`);
+  response.setHeader('Set-Cookie', `sid=${id}; HttpOnly; SameSite=Lax; Path=/${rememberMe ? '; Max-Age=2592000' : ''}${secure}`);
 }
 
 function clearSession(request, response, sessions) {
@@ -1873,7 +1919,6 @@ function createServer(options = {}) {
     ? options.sendRecoveryEmail
     : createRecoveryEmailSender();
   let positionLocks = normalizePositionLocks(null);
-  let maintenanceConfig = normalizeMaintenanceConfig(null);
   const loadPersistentUsers = supabaseStore
     ? supabaseStore.load(usersFilePath)
     : loadUsers(usersFilePath);
@@ -1882,6 +1927,12 @@ function createServer(options = {}) {
       users.paymentPlans = supabaseStore
         ? await supabaseStore.loadPaymentPlans(usersFilePath)
         : normalizeStoredPaymentPlans(users.paymentPlans);
+      users.newYearCampaign = supabaseStore
+        ? await supabaseStore.loadNewYearCampaignConfig(usersFilePath).catch((error) => {
+          console.error('Falha ao carregar a configuração da campanha; usando a cópia local:', error);
+          return normalizeNewYearCampaignConfig(users.newYearCampaign);
+        })
+        : normalizeNewYearCampaignConfig(users.newYearCampaign);
       if (supabaseStore) users.appDownloadUrl = await supabaseStore.loadAppDownloadUrl();
       else if (typeof users.appDownloadUrl !== 'string') users.appDownloadUrl = '';
       positionLocks = normalizePositionLocks(supabaseStore
@@ -1890,12 +1941,6 @@ function createServer(options = {}) {
           return null;
         })
         : users.positionLocks);
-      maintenanceConfig = normalizeMaintenanceConfig(supabaseStore
-        ? await supabaseStore.loadMaintenance().catch((error) => {
-          console.error('Falha ao carregar o modo de manutenção:', error);
-          return null;
-        })
-        : users.maintenanceMode);
       const idsBackfilled = backfillPurchaseIds(users);
       if (synchronizeAdministratorRoles(users) || idsBackfilled) {
         await persistUsers(users);
@@ -2367,12 +2412,52 @@ function createServer(options = {}) {
       const url = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
 
       if (request.method === 'GET' && url.pathname === '/') {
-        const html = await fs.readFile(path.join(__dirname, 'public', 'index.html'));
+        const sessionEmail = readSession(request, authenticatedSessions);
+        const loadedStore = usersPromise ? (await usersPromise).users : null;
+        const user = sessionEmail && loadedStore ? loadedStore.users?.[sessionEmail] : null;
+        const administrator = loadedStore ? loadedStore.users?.[ADMIN_EMAIL] : null;
+        const update = normalizeDesignerUpdate((administrator || {}).designerUpdate);
+        const scheduleDue = update.scheduleMode === 'scheduled' && update.scheduledAt && update.scheduledAt <= Date.now();
+        const useNewDesigner = Boolean(user && (update.activeForAll || scheduleDue ||
+          update.targetedEmails.includes(normalizeEmailAddress(sessionEmail))));
+        const html = await fs.readFile(path.join(__dirname, useNewDesigner ? 'index.html' : 'public/index.html'));
         response.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': 'no-store'
         });
         response.end(html);
+        return;
+      }
+
+      // Servir todos os arquivos de /public/assets, incluindo as artes da atualização 2027.
+      if (request.method === 'GET' && url.pathname.startsWith('/assets/')) {
+        const assetName = decodeURIComponent(url.pathname.slice('/assets/'.length));
+        if (!assetName || assetName.includes('/') || assetName.includes('\\\\') || assetName.includes('..')) {
+          sendJson(response, 400, { error: 'Caminho de imagem inválido.' });
+          return;
+        }
+        const assetPath = path.join(__dirname, 'public', 'assets', assetName);
+        const contentTypes = {
+          '.png': 'image/png',
+          '.webp': 'image/webp',
+          '.jpg': 'image/jpeg',
+          '.jpeg': 'image/jpeg',
+          '.svg': 'image/svg+xml',
+          '.gif': 'image/gif',
+          '.ico': 'image/x-icon'
+        };
+        try {
+          const asset = await fs.readFile(assetPath);
+          const contentType = contentTypes[path.extname(assetName).toLowerCase()] || 'application/octet-stream';
+          response.writeHead(200, {
+            'Content-Type': contentType,
+            'Cache-Control': 'public, max-age=3600'
+          });
+          response.end(asset);
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+          sendJson(response, 404, { error: 'Arquivo de imagem não encontrado.' });
+        }
         return;
       }
 
@@ -2628,14 +2713,6 @@ function createServer(options = {}) {
       }
 
       if (request.method === 'POST' && url.pathname === '/api/register') {
-        if (maintenanceConfig.active) {
-          throw new HttpError(
-            503,
-            'Novos cadastros estão suspensos durante a manutenção.',
-            'MAINTENANCE_MODE',
-            { maintenance: true }
-          );
-        }
         const body = await readBody(request);
         const name = typeof body.name === 'string' ? body.name.trim() : '';
         const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
@@ -2800,7 +2877,7 @@ function createServer(options = {}) {
           matchesAdminBootstrapPassword(password, adminBootstrapPassword)
         ) {
           const user = await provisionAdministrator(users, email, password);
-          setSession(response, request, authenticatedSessions, email);
+          setSession(response, request, authenticatedSessions, email, body.rememberMe === true || body.rememberMe === 'true');
           sendJson(response, 200, {
             authenticated: true,
             user: { name: user.name, email, role: 'admin' }
@@ -2827,19 +2904,7 @@ function createServer(options = {}) {
         if (!timingSafeEqual(expected, actual)) {
           throw new HttpError(401, 'E-mail ou senha incorretos.', 'INVALID_CREDENTIALS');
         }
-        if (
-          maintenanceConfig.active &&
-          !isAuthorizedAdministrator(user, email) &&
-          !maintenanceConfig.allowedEmails.includes(normalizeEmailAddress(email))
-        ) {
-          throw new HttpError(
-            503,
-            'O sistema está em manutenção. Volte novamente em breve.',
-            'MAINTENANCE_MODE',
-            { maintenance: true }
-          );
-        }
-        setSession(response, request, authenticatedSessions, email);
+        setSession(response, request, authenticatedSessions, email, body.rememberMe === true || body.rememberMe === 'true');
         sendJson(response, 200, {
           authenticated: true,
           user: {
@@ -2860,10 +2925,6 @@ function createServer(options = {}) {
       const email = readSession(request, authenticatedSessions);
       if (request.method === 'GET' && url.pathname === '/api/session') {
         const user = email && users.users[email];
-        const maintenanceAllowed = Boolean(
-          user && (isAuthorizedAdministrator(user, email) ||
-            maintenanceConfig.allowedEmails.includes(normalizeEmailAddress(email)))
-        );
         sendJson(response, 200, user
           ? {
             authenticated: true,
@@ -2871,51 +2932,73 @@ function createServer(options = {}) {
               name: user.name,
               email: user.email,
               role: isAuthorizedAdministrator(user, email) ? 'admin' : 'user'
-            },
-            maintenance: {
-              active: maintenanceConfig.active,
-              blocked: maintenanceConfig.active && !maintenanceAllowed
             }
           }
-          : {
-            authenticated: false,
-            maintenance: {
-              active: maintenanceConfig.active,
-              blocked: maintenanceConfig.active
-            }
-          });
-        return;
-      }
-
-      if (request.method === 'GET' && url.pathname === '/api/maintenance/status') {
-        const user = email && users.users[email];
-        const maintenanceAllowed = Boolean(
-          user && (isAuthorizedAdministrator(user, email) ||
-            maintenanceConfig.allowedEmails.includes(normalizeEmailAddress(email)))
-        );
-        sendJson(response, 200, {
-          active: maintenanceConfig.active,
-          blocked: maintenanceConfig.active && (!email || !maintenanceAllowed)
-        });
+          : { authenticated: false });
         return;
       }
 
       const currentUser = email && users.users[email];
-      const administrator = currentUser && isAuthorizedAdministrator(currentUser, email);
-      if (
-        currentUser &&
-        maintenanceConfig.active &&
-        !administrator &&
-        !maintenanceConfig.allowedEmails.includes(normalizeEmailAddress(email)) &&
-        !['/api/session', '/api/maintenance/status', '/api/logout'].includes(url.pathname)
-      ) {
-        throw new HttpError(
-          503,
-          'O sistema está em manutenção. Volte novamente em breve.',
-          'MAINTENANCE_MODE',
-          { maintenance: true }
-        );
+      if (url.pathname === '/api/admin/new-year-campaign' && ['GET', 'POST'].includes(request.method)) {
+        if (!currentUser || !isAuthorizedAdministrator(currentUser, email)) {
+          throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
+        }
+        if (request.method === 'GET') {
+          sendJson(response, 200, { campaign: normalizeNewYearCampaignConfig(users.newYearCampaign) });
+          return;
+        }
+        const body = await readBody(request);
+        const validated = validateNewYearCampaignConfig(body, users.users);
+        const previous = normalizeNewYearCampaignConfig(users.newYearCampaign);
+        const campaign = { ...validated, version: previous.version + 1 };
+        await withStoreWrite(async () => {
+          if (supabaseStore) {
+            await supabaseStore.saveNewYearCampaignConfig(campaign);
+            users.newYearCampaign = campaign;
+            await saveUsers(users, usersFilePath);
+          } else {
+            users.newYearCampaign = campaign;
+            await writeUsers(users);
+          }
+        });
+        sendJson(response, 200, { campaign });
+        return;
       }
+
+      if (url.pathname === '/api/campaigns/new-year-2027' && ['GET', 'POST'].includes(request.method)) {
+        if (!currentUser) throw new HttpError(401, 'Entre na conta para continuar.', 'AUTHENTICATION_REQUIRED');
+        const campaign = normalizeNewYearCampaignConfig(users.newYearCampaign);
+        const available = isNewYearCampaignAvailable(campaign, email);
+        if (request.method === 'GET') {
+          const seen = campaign.version > 0
+            ? currentUser.campaigns?.new_year_2027_seen_version === campaign.version
+            : Boolean(currentUser.campaigns && currentUser.campaigns.new_year_2027_seen);
+          sendJson(response, 200, { available, seen, startsAt: campaign.startsAt, version: campaign.version });
+          return;
+        }
+        const body = await readBody(request);
+        if (body.seen !== true) throw new HttpError(400, 'Confirmação inválida.', 'INVALID_CAMPAIGN_STATE');
+        if (!available || campaign.version < 1) {
+          sendJson(response, 200, { seen: false });
+          return;
+        }
+        await withStoreWrite(async () => {
+          const latestUsers = await loadCurrentUsers(users);
+          const latestUser = latestUsers.users[email];
+          if (!latestUser) throw new HttpError(401, 'Conta não encontrada.', 'AUTHENTICATION_REQUIRED');
+          latestUser.campaigns = {
+            ...(latestUser.campaigns || {}),
+            new_year_2027_seen: true,
+            new_year_2027_seen_version: campaign.version
+          };
+          latestUsers.users[email] = latestUser;
+          await writeUsers(latestUsers);
+          users.users[email] = latestUser;
+        });
+        sendJson(response, 200, { seen: true });
+        return;
+      }
+      const administrator = currentUser && isAuthorizedAdministrator(currentUser, email);
       const recommitmentConfig = users.users[ADMIN_EMAIL]?.recommitmentConfig || null;
       const getRecommitmentStatus = (user) => recommitment.status(
         users.users[ADMIN_EMAIL]?.recommitmentConfig || null,
@@ -2927,7 +3010,7 @@ function createServer(options = {}) {
           'RECOMMITMENT_CONFIG_UNCERTAIN');
       }
       if (currentUser && !administrator &&
-          !['/api/state', '/api/account/events', '/api/recommitment', '/api/recommitment/request'].includes(url.pathname)) {
+          !['/api/state', '/api/account/events', '/api/recommitment', '/api/recommitment/request', '/api/designer-update/status'].includes(url.pathname)) {
         const current = getRecommitmentStatus(currentUser);
         if (current.blocked) {
           throw new HttpError(423, 'Recompromisso pendente. Confirme o pagamento para análise do ADM.',
@@ -4971,39 +5054,84 @@ function createServer(options = {}) {
         return;
       }
 
-      if (['GET', 'POST'].includes(request.method) && url.pathname === '/api/admin/maintenance') {
+      if (request.method === 'GET' && url.pathname === '/api/admin/designer-update') {
         if (!email || !users.users[email]) {
           throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
         }
         if (!isAuthorizedAdministrator(users.users[email], email)) {
           throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
         }
-        if (request.method === 'GET') {
-          sendJson(response, 200, normalizeMaintenanceConfig(maintenanceConfig));
-          return;
+        const admin = users.users[ADMIN_EMAIL] || users.users[email];
+        sendJson(response, 200, { update: normalizeDesignerUpdate(admin.designerUpdate) });
+        return;
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/admin/designer-update') {
+        if (!email || !users.users[email]) {
+          throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
+        }
+        if (!isAuthorizedAdministrator(users.users[email], email)) {
+          throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
         }
         const body = await readBody(request);
-        if (!body || typeof body.active !== 'boolean' || !Array.isArray(body.allowedEmails)) {
-          throw new HttpError(400, 'Configuração de manutenção inválida.', 'INVALID_MAINTENANCE_CONFIG');
+        if (!body || !['all', 'targeted', 'off'].includes(body.mode) ||
+            !['none', 'scheduled'].includes(body.scheduleMode)) {
+          throw new HttpError(400, 'Escolha o público e o tipo de publicação da atualização.', 'INVALID_DESIGNER_UPDATE');
         }
-        const allowedEmails = [...new Set(body.allowedEmails
-          .filter((allowedEmail) => typeof allowedEmail === 'string')
-          .map(normalizeEmailAddress)
-          .filter((allowedEmail) => Object.prototype.hasOwnProperty.call(users.users, allowedEmail)))];
-        const next = normalizeMaintenanceConfig({ active: body.active, allowedEmails });
+        if (body.scheduleMode === 'scheduled' && body.mode !== 'all') {
+          throw new HttpError(400, 'O agendamento está disponível somente para todos os usuários.', 'INVALID_DESIGNER_SCHEDULE');
+        }
+        const emails = Array.isArray(body.emails)
+          ? [...new Set(body.emails.map(normalizeEmailAddress).filter(Boolean))]
+          : [];
+        const scheduledAt = body.scheduleMode === 'scheduled' ? Number(body.scheduledAt) : null;
+        if (body.scheduleMode === 'scheduled' && (!Number.isFinite(scheduledAt) || scheduledAt <= Date.now())) {
+          throw new HttpError(400, 'Informe uma data e horário futuros para a atualização.', 'INVALID_DESIGNER_SCHEDULE');
+        }
+        const update = normalizeDesignerUpdate({
+          version: typeof body.version === 'string' && body.version.trim() ? body.version.trim() : `designer-${Date.now()}`,
+          activeForAll: body.mode === 'all' && body.scheduleMode !== 'scheduled',
+          targetedEmails: body.mode === 'targeted' ? emails : [],
+          scheduledAt,
+          scheduleMode: body.scheduleMode === 'scheduled' ? 'scheduled' : 'none'
+        });
+        if (body.mode === 'targeted' && !emails.length) {
+          throw new HttpError(400, 'Informe pelo menos um e-mail para atualizar usuários específicos.', 'DESIGNER_TARGET_REQUIRED');
+        }
+        if (emails.some((target) => target.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(target))) {
+          throw new HttpError(400, 'Confira o formato dos e-mails informados.', 'INVALID_DESIGNER_TARGET');
+        }
+        const admin = users.users[ADMIN_EMAIL] || users.users[email];
+        const previousUpdate = admin.designerUpdate;
+        admin.designerUpdate = update;
         try {
-          if (supabaseStore) {
-            await supabaseStore.saveMaintenance(next);
-          } else {
-            users.maintenanceMode = next;
-            await writeUsers(users);
-          }
+          await persistUsers(users);
         } catch (error) {
-          console.error('Falha ao salvar o modo de manutenção:', error);
-          throw new HttpError(503, 'Não foi possível salvar o modo de manutenção.', 'MAINTENANCE_STORAGE_FAILED');
+          if (previousUpdate === undefined) delete admin.designerUpdate;
+          else admin.designerUpdate = previousUpdate;
+          throw error;
         }
-        maintenanceConfig = next;
-        sendJson(response, 200, next);
+        sendJson(response, 200, { update });
+        return;
+      }
+
+      if (request.method === 'GET' && url.pathname === '/api/designer-update/status') {
+        if (!email || !users.users[email]) {
+          throw new HttpError(401, 'Entre na sua conta para continuar.', 'AUTHENTICATION_REQUIRED');
+        }
+        const admin = users.users[ADMIN_EMAIL];
+        let update = normalizeDesignerUpdate(admin && admin.designerUpdate);
+        if (update.scheduleMode === 'scheduled' && update.scheduledAt !== null && update.scheduledAt <= Date.now()) {
+          update = { ...update, activeForAll: true, scheduleMode: 'none', scheduledAt: null, targetedEmails: [] };
+          if (admin) {
+            admin.designerUpdate = update;
+            await persistUsers(users).catch((error) => console.error('Falha ao confirmar atualização agendada:', error));
+          }
+        }
+        const shouldApply = update.activeForAll ||
+          (update.scheduleMode === 'scheduled' && update.scheduledAt !== null && update.scheduledAt <= Date.now()) ||
+          update.targetedEmails.includes(normalizeEmailAddress(email));
+        sendJson(response, 200, { ...update, shouldApply });
         return;
       }
 
@@ -5026,9 +5154,9 @@ function createServer(options = {}) {
         const cycleQueueList = { 5: [], 10: [] };
         const queueList = buildQueues(users, cycleQueueList);
         sendJson(response, 200, {
+          newYearCampaign: normalizeNewYearCampaignConfig(users.newYearCampaign),
           queueList,
           positionLocks: normalizePositionLocks(positionLocks),
-          maintenance: normalizeMaintenanceConfig(maintenanceConfig),
           cycleQueueList,
           extraPaymentPlans: getExtraPaymentPlans(users, cycleQueueList),
           users: Object.entries(users.users).map(([userEmail, user]) => ({
