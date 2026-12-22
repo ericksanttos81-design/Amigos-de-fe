@@ -2418,8 +2418,8 @@ function createServer(options = {}) {
         const administrator = loadedStore ? loadedStore.users?.[ADMIN_EMAIL] : null;
         const update = normalizeDesignerUpdate((administrator || {}).designerUpdate);
         const scheduleDue = update.scheduleMode === 'scheduled' && update.scheduledAt && update.scheduledAt <= Date.now();
-        const useNewDesigner = Boolean(user && (update.activeForAll || scheduleDue ||
-          update.targetedEmails.includes(normalizeEmailAddress(sessionEmail))));
+        const useNewDesigner = Boolean(update.activeForAll || scheduleDue ||
+          (user && update.targetedEmails.includes(normalizeEmailAddress(sessionEmail))));
         const html = await fs.readFile(path.join(__dirname, useNewDesigner ? 'index.html' : 'public/index.html'));
         response.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
