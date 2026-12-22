@@ -2827,6 +2827,18 @@ function createServer(options = {}) {
         if (!timingSafeEqual(expected, actual)) {
           throw new HttpError(401, 'E-mail ou senha incorretos.', 'INVALID_CREDENTIALS');
         }
+        if (
+          maintenanceConfig.active &&
+          !isAuthorizedAdministrator(user, email) &&
+          !maintenanceConfig.allowedEmails.includes(normalizeEmailAddress(email))
+        ) {
+          throw new HttpError(
+            503,
+            'O sistema está em manutenção. Volte novamente em breve.',
+            'MAINTENANCE_MODE',
+            { maintenance: true }
+          );
+        }
         setSession(response, request, authenticatedSessions, email);
         sendJson(response, 200, {
           authenticated: true,
@@ -2865,7 +2877,13 @@ function createServer(options = {}) {
               blocked: maintenanceConfig.active && !maintenanceAllowed
             }
           }
-          : { authenticated: false });
+          : {
+            authenticated: false,
+            maintenance: {
+              active: maintenanceConfig.active,
+              blocked: maintenanceConfig.active
+            }
+          });
         return;
       }
 
@@ -2877,7 +2895,7 @@ function createServer(options = {}) {
         );
         sendJson(response, 200, {
           active: maintenanceConfig.active,
-          blocked: maintenanceConfig.active && !maintenanceAllowed
+          blocked: maintenanceConfig.active && (!email || !maintenanceAllowed)
         });
         return;
       }
