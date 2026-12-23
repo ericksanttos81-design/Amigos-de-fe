@@ -460,6 +460,20 @@ function getCycleReentries(state) {
   return entries;
 }
 
+// A Etapa 3 devolve metade ao saldo e a outra metade vira uma nova posição de retroalimentação no fim da fila geral.
+function createRetroalimentationEntry(users, entry) {
+  const allCycles = { 5: [], 10: [] };
+  buildQueues(users, allCycles);
+  const latest = [5, 10].reduce((max, key) =>
+    allCycles[key].reduce((value, item) => Math.max(value, item.approvedAt), max), 0);
+  if (!Number.isSafeInteger(latest + 1)) throw new Error('Ordem da fila inválida.');
+  return {
+    id: randomUUID(), sourceType: 'reentry', sourceId: entry.id, sourcePositionIndex: 0,
+    unitValue: entry.unitValue, quantity: entry.quantity === undefined ? 1 : entry.quantity,
+    approvedAt: Math.max(Date.now(), latest + 1), cycleApproved: false
+  };
+}
+
 function getCycleDeletions(state) {
   const deletions = !state || state.cycleDeletions === undefined ? [] : state.cycleDeletions;
   if (!Array.isArray(deletions)) throw new Error('Histórico de exclusões de ciclos inválido.');
@@ -820,6 +834,7 @@ function getAdminUserOverview(email, user) {
     email: user.email || email,
     role: isAuthorizedAdministrator(user, email) ? 'admin' : 'user',
     phone: user.phone || null,
+    cpf: normalizeCpf(user.cpf) || null,
     pixKey: user.pixKey || null,
     purchases: positionPurchases,
     positionSummary: getPositionPurchaseSummary(state),
@@ -2059,7 +2074,7 @@ function createServer(options = {}) {
               : !block || block.id !== blockId || block.active !== true ||
                 block.quantity !== source.quantity || block.amount !== amount) ||
             !isDeepStrictEqual(result.state.needsNextCycle, state.needsNextCycle) ||
-            balanceInCents(result.state.balance) !== balanceInCents(state.balance) + required) {
+            balanceInCents(result.state.balance) !== balanceInCents(state.balance) + required / 2) {
           throw new Error('Estado inválido da etapa 3 automática.');
         }
         getDepositLock(result.state);
@@ -2078,11 +2093,12 @@ function createServer(options = {}) {
     if (previousCashEntries !== undefined && !Array.isArray(previousCashEntries)) {
       throw new Error('Lançamentos automáticos inválidos.');
     }
-    const balance = balanceInCents(state.balance) + required;
+    const balance = balanceInCents(state.balance) + required / 2;
     if (!Number.isSafeInteger(balance)) throw new Error('Saldo do usuário inválido.');
+    const retroalimentation = createRetroalimentationEntry(users, entry);
     state.balance = balance / 100;
-    state.cycleReentries = getCycleReentries(state).map((item) =>
-      item.id === entry.id ? { ...item, stage3Approved: true } : item);
+    state.cycleReentries = [...getCycleReentries(state).map((item) =>
+      item.id === entry.id ? { ...item, stage3Approved: true } : item), retroalimentation];
     if (!existingLock) {
       state.manualCycleBlock = {
         active: true, id: blockId, sourceType: 'reentry', sourceId: entry.id,
@@ -2248,7 +2264,7 @@ function createServer(options = {}) {
     if (previousCashEntries !== undefined && !Array.isArray(previousCashEntries)) {
       throw new Error('Lançamentos automáticos inválidos.');
     }
-    const newBalance = balanceInCents(state.balance) + required;
+    const newBalance = balanceInCents(state.balance) + (head.entryType === 'reentry' ? required / 2 : required);
     if (!Number.isSafeInteger(newBalance)) throw new Error('Saldo do usuário inválido.');
     const cashEntry = tagLocalTenCash(users, createCycleCashEntry(owner, head.email,
       head.entryType === 'purchase' ? 'Automático — Etapa 1' : 'Automático — Etapa 3', required), head.unitValue);
@@ -2272,7 +2288,8 @@ function createServer(options = {}) {
       source.cycleDepartures = [...departures, head.purchasePositionIndex];
       if (newReentry) state.cycleReentries = [...reentries, newReentry];
     } else {
-      state.cycleReentries = reentries.map((item) => item.id === head.purchaseId ? { ...item, stage3Approved: true } : item);
+      state.cycleReentries = [...reentries.map((item) => item.id === head.purchaseId ? { ...item, stage3Approved: true } : item),
+        createRetroalimentationEntry(users, reentries.find((item) => item.id === head.purchaseId))];
       if (!manualPosition && !existingLock) {
         state.manualCycleBlock = {
           active: true, id: randomUUID(), sourceType: 'reentry', sourceId: head.purchaseId,
@@ -2475,7 +2492,7 @@ function createServer(options = {}) {
           const contentType = contentTypes[path.extname(assetName).toLowerCase()] || 'application/octet-stream';
           response.writeHead(200, {
             'Content-Type': contentType,
-            'Cache-Control': 'public, max-age=3600'
+            'Cache-Control': 'public, max-age=86400, stale-while-revalidate=604800'
           });
           response.end(asset);
         } catch (error) {
@@ -4607,7 +4624,7 @@ function createServer(options = {}) {
           }
           const balanceCents = balanceInCents(state.balance);
           const creditCents = entry.unitValue * quantity * 2 * 100;
-          const newCents = balanceCents + creditCents;
+          const newCents = balanceCents + creditCents / 2;
           if (!Number.isSafeInteger(creditCents) || !Number.isSafeInteger(newCents)) {
             throw new HttpError(400, 'Saldo resultante inválido.', 'INVALID_CYCLE_BALANCE');
           }
@@ -4649,7 +4666,8 @@ function createServer(options = {}) {
           }
           const cashEntry = tagLocalTenCash(users, createCycleCashEntry(owner, ownerEmail, 'Etapa 3', creditCents), entry.unitValue);
           state.balance = newCents / 100;
-          state.cycleReentries = reentries.map((item) => item.id === entry.id ? { ...item, stage3Approved: true } : item);
+          state.cycleReentries = [...reentries.map((item) => item.id === entry.id ? { ...item, stage3Approved: true } : item),
+            createRetroalimentationEntry(users, entry)];
           users.cashPurchaseEntries = [...(previousCashEntries || []), cashEntry];
           try {
             await writeUsers(users);
@@ -4917,6 +4935,48 @@ function createServer(options = {}) {
           console.error('Falha ao atualizar bloqueio em tempo real:', error);
         });
         response.write(': conectado\n\n');
+        return;
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/admin/users/reset-password') {
+        if (!email || !users.users[email]) {
+          throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
+        }
+        if (!isAuthorizedAdministrator(users.users[email], email)) {
+          throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
+        }
+        const body = await readBody(request);
+        const targetEmail = body && typeof body.email === 'string' ? normalizeEmailAddress(body.email) : '';
+        const newPassword = body && typeof body.password === 'string' ? body.password : '';
+        if (!targetEmail) throw new HttpError(400, 'Informe a conta do usuário.', 'INVALID_USER');
+        if (newPassword.length < 8 || newPassword.length > 128) {
+          throw new HttpError(400, 'A nova senha deve ter entre 8 e 128 caracteres.', 'INVALID_PASSWORD');
+        }
+        const saltForPassword = randomBytes(16);
+        const derivedPassword = await scryptAsync(newPassword, saltForPassword, 64);
+        await withStoreWrite(async () => {
+          const target = users.users[targetEmail];
+          if (!target) throw new HttpError(404, 'Usuário não encontrado.', 'USER_NOT_FOUND');
+          if (target.role === 'admin' || isAuthorizedAdministrator(target, targetEmail)) {
+            throw new HttpError(403, 'A senha de contas de ADM não pode ser redefinida por aqui.', 'ADMIN_PASSWORD_RESET_FORBIDDEN');
+          }
+          const previousHash = target.passwordHash;
+          const previousReset = target.passwordReset;
+          target.passwordHash = `${saltForPassword.toString('hex')}:${derivedPassword.toString('hex')}`;
+          delete target.passwordReset;
+          try {
+            await writeUsers(users);
+          } catch (error) {
+            target.passwordHash = previousHash;
+            if (previousReset !== undefined) target.passwordReset = previousReset;
+            console.error('Falha ao salvar a nova senha do usuário:', error);
+            throw new HttpError(503, 'Não foi possível salvar a nova senha. Verifique o armazenamento e tente novamente.', 'PASSWORD_STORAGE_FAILED');
+          }
+        });
+        for (const [sessionId, sessionEmail] of authenticatedSessions) {
+          if (sessionEmail === targetEmail) authenticatedSessions.delete(sessionId);
+        }
+        sendJson(response, 200, { passwordUpdated: true, email: targetEmail });
         return;
       }
 
@@ -5384,6 +5444,7 @@ function createServer(options = {}) {
           position: entry.position,
           name: entry.name,
           isMine: entry.email === email,
+          entryType: entry.entryType,
           purchasedPositions: entry.purchasedPositions,
           ...(unitValue === 5 ? { blocked: isFiveValueQueueEntryBlocked(users, entry) } : {})
         }));

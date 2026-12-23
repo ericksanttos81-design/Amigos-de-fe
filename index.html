@@ -334,6 +334,9 @@
     .queue-dialog-header.is-selected .queue-header-side { flex: 1 1 0; min-width: 75px; }
     .queue-dialog-header.is-selected .queue-header-right { text-align: right; }
     .queue-dialog-header.is-selected #queue-selection-status { flex: 0 1 auto; min-width: 0; margin: 0; text-align: center; }
+    .queue-tabs { display: flex; gap: 8px; margin-top: 14px; }
+    .queue-tab { flex: 1; padding: 9px 10px; border: 1px solid var(--border); border-radius: 8px; background: #fff; color: var(--ink); font: inherit; font-weight: 700; cursor: pointer; }
+    .queue-tab[aria-selected="true"] { background: var(--gold-soft); border-color: var(--gold); }
     .queue-dialog #queue-my-queues { margin-top: 14px; align-self: flex-start; }
     .queue-option[data-queue-value="10"] { border-color: #b89337; background: #f4ce72; color: var(--navy); }
     .queue-option[data-queue-value="10"]:hover:not(:disabled) { background: #ffe29a; }
@@ -824,7 +827,37 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
   }
 }
 
+    .admin-user-search { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 14px; }
+    .admin-user-search input { flex: 1 1 280px; min-width: 0; }
+    .admin-user-search-count { color: var(--muted); font-size: .88rem; }
+    .admin-user-details { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; margin: 0 0 16px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: #f7faff; }
+    .admin-user-details dt { color: var(--navy); font-weight: 650; }
+    .admin-user-details dd { margin: 0; overflow-wrap: anywhere; }
+    .admin-user-password-form { display: grid; gap: 10px; }
+    .admin-user-password-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    .admin-user-status { min-height: 20px; margin: 0; line-height: 1.45; overflow-wrap: anywhere; }
+    .admin-user-status[data-status="error"] { color: #b42318; }
+    .admin-user-status[data-status="success"] { color: #067647; }
+    .recommitment-art-dialog { width: min(92vw, calc(92svh * .932), 768px); max-width: none; max-height: none; padding: 0; border: 0; background: transparent; overflow: visible; }
+    .recommitment-art-dialog::backdrop { background: rgb(2 9 29 / 82%); backdrop-filter: blur(4px); }
+    .recommitment-art { position: relative; container-type: inline-size; }
+    .recommitment-art-image { display: block; width: 100%; height: auto; user-select: none; -webkit-user-drag: none; }
+    .recommitment-art .recommitment-art-close, .recommitment-art .recommitment-art-ok { position: absolute; padding: 0; border: 0 !important; background: transparent !important; box-shadow: none !important; color: transparent; font-size: 0; cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+    .recommitment-art .recommitment-art-close { left: 87%; top: 3.8%; width: 11%; min-width: 44px; aspect-ratio: 1; min-height: 44px; border-radius: 50%; }
+    .recommitment-art .recommitment-art-ok { left: 30%; top: 87.5%; width: 41%; height: 9.5%; min-height: 44px; border-radius: 999px; }
+    .recommitment-art .recommitment-art-close:focus-visible, .recommitment-art .recommitment-art-ok:focus-visible { outline: 3px solid #ffe08a; outline-offset: 2px; }
+    .recommitment-art-countdown { position: absolute; left: 25%; top: 67.3%; width: 52.5%; height: 8.8%; display: flex; align-items: center; justify-content: space-evenly; gap: 1%; color: #ffd34d; font-weight: 800; pointer-events: none; }
+    .recommitment-art-countdown span { display: flex; flex-direction: column; align-items: center; line-height: 1; }
+    .recommitment-art-countdown b { font-size: min(4.4vw, 34px); font-size: 4.8cqw; font-variant-numeric: tabular-nums; text-shadow: 0 2px 0 #0a1f44; }
+    .recommitment-art-countdown small { margin-top: 3%; color: #fff; font-size: min(1.6vw, 12px); font-size: 1.7cqw; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
   </style>
+  <link rel="preload" as="image" href="/assets/amigos-de-fe.png">
+  <link rel="preload" as="image" href="/assets/menu-button-2027.png">
+  <link rel="preload" as="image" href="/assets/menu-panel-2027.png">
+  <link rel="preload" as="image" href="/assets/action-buy-2027.png">
+  <link rel="preload" as="image" href="/assets/action-total-2027.png">
+  <link rel="preload" as="image" href="/assets/action-recommitment-2027.png">
+  <link rel="preload" as="image" href="/assets/new-year-background-2027.webp">
 </head>
 <body>
   <div id="maintenance-screen" class="maintenance-screen" role="alertdialog" aria-modal="true" aria-labelledby="maintenance-title" hidden>
@@ -1122,9 +1155,13 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       <section id="admin-section-users" class="admin-section" role="tabpanel" data-admin-section="users" aria-labelledby="admin-title">
         <h2>Cadastros e chaves Pix</h2>
         <p class="admin-section-description">Dados das contas persistidas na plataforma, visíveis somente para ADM.</p>
+        <div class="admin-user-search">
+          <input id="admin-user-search" type="search" placeholder="Buscar por nome, e-mail, CPF, telefone ou chave Pix" aria-label="Buscar usuários" autocomplete="off">
+          <span id="admin-user-search-count" class="admin-user-search-count" role="status" aria-live="polite"></span>
+        </div>
         <div class="admin-table-wrap">
           <table class="admin-table">
-            <thead><tr><th>Nome</th><th>E-mail</th><th>Telefone</th><th>Chave Pix</th><th>Perfil</th><th>Acesso</th><th>Excluir</th></tr></thead>
+            <thead><tr><th>Nome</th><th>E-mail</th><th>CPF</th><th>Telefone</th><th>Chave Pix</th><th>Perfil</th><th>Acesso</th><th>Gerenciar</th><th>Excluir</th></tr></thead>
             <tbody id="admin-users-body"></tbody>
           </table>
         </div>
@@ -1465,6 +1502,40 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       <ul id="referral-list" class="referral-list"></ul>
     </dialog>
 
+    <dialog id="admin-user-dialog" class="buy-dialog" aria-labelledby="admin-user-dialog-title">
+      <div class="buy-dialog-header">
+        <h2 id="admin-user-dialog-title" class="buy-dialog-title">Gerenciar conta</h2>
+        <button id="admin-user-dialog-close" class="buy-dialog-close" type="button">Fechar</button>
+      </div>
+      <dl id="admin-user-details" class="admin-user-details"></dl>
+      <form id="admin-user-password-form" class="admin-user-password-form" autocomplete="off">
+        <h3>Redefinir senha</h3>
+        <label for="admin-user-new-password">Nova senha</label>
+        <input id="admin-user-new-password" type="password" minlength="8" maxlength="128" autocomplete="new-password">
+        <label for="admin-user-confirm-password">Confirmar nova senha</label>
+        <input id="admin-user-confirm-password" type="password" minlength="8" maxlength="128" autocomplete="new-password">
+        <div class="admin-user-password-actions">
+          <button id="admin-user-generate-password" class="secondary" type="button">Gerar senha temporária</button>
+          <button id="admin-user-save-password" type="submit">Redefinir senha</button>
+        </div>
+        <p id="admin-user-status" class="admin-user-status" role="status" aria-live="polite"></p>
+      </form>
+    </dialog>
+
+    <dialog id="recommitment-art-dialog" class="recommitment-art-dialog" aria-label="Recompromisso obrigatório">
+      <div class="recommitment-art">
+        <img class="recommitment-art-image" src="/assets/recompromisso-2027.webp" width="768" height="824" alt="Recompromisso obrigatório: a cada 8 em 8 dias, pague o recompromisso de R$ 5,00." decoding="async" draggable="false">
+        <div class="recommitment-art-countdown" role="timer" aria-label="Tempo para o próximo domingo">
+          <span><b id="recommitment-art-days">00</b><small>dias</small></span>
+          <span><b id="recommitment-art-hours">00</b><small>horas</small></span>
+          <span><b id="recommitment-art-minutes">00</b><small>min</small></span>
+          <span><b id="recommitment-art-seconds">00</b><small>seg</small></span>
+        </div>
+        <button id="recommitment-art-close" class="recommitment-art-close" type="button" aria-label="Fechar">Fechar</button>
+        <button id="recommitment-art-ok" class="recommitment-art-ok" type="button" aria-label="Entendi">Entendi</button>
+      </div>
+    </dialog>
+
     <dialog id="recommitment-dialog" class="buy-dialog" aria-labelledby="recommitment-title">
       <div class="buy-dialog-header">
         <h2 id="recommitment-title" class="buy-dialog-title">Recompromisso</h2>
@@ -1646,6 +1717,10 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         </div>
       </div>
       <div id="queue-details-view" hidden>
+        <div class="queue-tabs" role="tablist" aria-label="Tipo de fila">
+          <button class="queue-tab" type="button" role="tab" data-queue-tab="purchase" aria-selected="true">Primeira Fila</button>
+          <button class="queue-tab" type="button" role="tab" data-queue-tab="reentry" aria-selected="false">Retroalimentação</button>
+        </div>
         <button id="queue-my-queues" class="buy-dialog-close" type="button" aria-pressed="false">Minhas Filas</button>
         <p id="queue-my-positions" class="queue-selection-status" aria-live="polite"></p>
         <div id="queue-list" class="queue-list" aria-live="polite"></div>
@@ -1760,6 +1835,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
     let queueRequestInProgress = false;
     let queueEvents = null;
     let onlyMyQueueEntries = false;
+    let queueTab = 'purchase';
     let loadedQueue = null;
     const positionQuantityScreen = document.querySelector('#position-quantity-screen');
     const positionPaymentScreen = document.querySelector('#position-payment-screen');
@@ -1817,6 +1893,205 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
     let depositRequirement = { unitValue: 5, quantity: 1, amount: 5 };
     let currentAccountIsAdmin = false;
     const recommitmentDialog = document.querySelector('#recommitment-dialog');
+    const recommitmentArtDialog = document.querySelector('#recommitment-art-dialog');
+    let recommitmentArtTimer = null;
+
+    // O recompromisso vence no domingo (00:00, horário de Brasília); aos domingos a contagem recomeça em 7 dias.
+    function getRecommitmentArtRemaining(now = Date.now()) {
+      const offset = 3 * 3600000;
+      const local = new Date(now - offset);
+      const dayStart = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate());
+      const daysAhead = (7 - local.getUTCDay()) % 7 || 7;
+      return Math.max(0, dayStart + daysAhead * 86400000 + offset - now);
+    }
+
+    function updateRecommitmentArtCountdown() {
+      const total = Math.floor(getRecommitmentArtRemaining() / 1000);
+      const parts = {
+        days: Math.floor(total / 86400),
+        hours: Math.floor(total % 86400 / 3600),
+        minutes: Math.floor(total % 3600 / 60),
+        seconds: total % 60
+      };
+      Object.entries(parts).forEach(([name, value]) => {
+        document.querySelector(`#recommitment-art-${name}`).textContent = String(value).padStart(2, '0');
+      });
+    }
+
+    function openRecommitmentArt() {
+      updateRecommitmentArtCountdown();
+      clearInterval(recommitmentArtTimer);
+      recommitmentArtTimer = setInterval(updateRecommitmentArtCountdown, 1000);
+      if (!recommitmentArtDialog.open) recommitmentArtDialog.showModal();
+    }
+
+    recommitmentArtDialog.addEventListener('close', () => {
+      clearInterval(recommitmentArtTimer);
+      recommitmentArtTimer = null;
+    });
+    document.querySelector('#recommitment-art-close').addEventListener('click', () => recommitmentArtDialog.close());
+    document.querySelector('#recommitment-art-ok').addEventListener('click', () => {
+      recommitmentArtDialog.close();
+      renderRecommitment();
+      if (!recommitmentDialog.open) recommitmentDialog.showModal();
+    });
+    recommitmentArtDialog.addEventListener('click', (event) => {
+      if (event.target === recommitmentArtDialog) recommitmentArtDialog.close();
+    });
+
+    let adminUsersList = [];
+    let adminUsersQuery = '';
+    let adminManagedEmail = '';
+    let adminGeneratedPassword = '';
+    const adminUserDialog = document.querySelector('#admin-user-dialog');
+    const adminUserPasswordForm = document.querySelector('#admin-user-password-form');
+    const adminUserNewPassword = document.querySelector('#admin-user-new-password');
+    const adminUserConfirmPassword = document.querySelector('#admin-user-confirm-password');
+    const adminUserStatus = document.querySelector('#admin-user-status');
+
+    function normalizeSearchText(value) {
+      return String(value === null || value === undefined ? '' : value).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+    }
+
+    function formatCpf(value) {
+      const digits = String(value || '').replace(/\D/g, '');
+      return digits.length === 11 ? digits.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, '$1.$2.$3-$4') : (value || '');
+    }
+
+    function adminUserMatchesSearch(user, query) {
+      const terms = normalizeSearchText(query).split(/\s+/).filter(Boolean);
+      if (!terms.length) return true;
+      const textFields = [user.name, user.email, user.cpf, user.phone, user.pixKey && user.pixKey.value, user.pixKey && user.pixKey.type,
+        user.referralCode, user.role === 'admin' ? 'adm administrador' : 'usuario'].map(normalizeSearchText);
+      const digitFields = [user.cpf, user.phone, user.pixKey && user.pixKey.value].map((field) => String(field || '').replace(/\D/g, ''));
+      return terms.every((term) => {
+        if (textFields.some((field) => field.includes(term))) return true;
+        const digits = /^[\d().+\-\/]+$/.test(term) ? term.replace(/\D/g, '') : '';
+        return Boolean(digits) && digitFields.some((field) => field.includes(digits));
+      });
+    }
+
+    function renderAdminUsersList() {
+      const visible = adminUsersList.filter((user) => adminUserMatchesSearch(user, adminUsersQuery));
+      const filtering = Boolean(adminUsersQuery.trim());
+      document.querySelector('#admin-users-empty').textContent = filtering ? 'Nenhum usuário encontrado para a busca.' : 'Nenhum usuário cadastrado.';
+      document.querySelector('#admin-user-search-count').textContent = adminUsersList.length
+        ? `${visible.length} de ${adminUsersList.length} usuário(s)`
+        : '';
+      renderAdminTable(document.querySelector('#admin-users-body'), document.querySelector('#admin-users-empty'), visible.map((user) => [
+        user.name,
+        user.email,
+        user.cpf ? formatCpf(user.cpf) : 'Não informado',
+        user.phone || 'Não informado',
+        user.pixKey ? `<span>${escapeHtml(`${user.pixKey.type}: ${user.pixKey.value}`)}</span> <button type="button" class="adm-btn-editar" data-user-action="edit-pix" data-user-email="${encodeURIComponent(user.email)}" data-pix-value="${encodeURIComponent(user.pixKey.value)}" style="margin-left:6px;padding:2px 8px;font-size:12px;">Editar</button>` : `<span>Não cadastrada</span> <button type="button" class="adm-btn-editar" data-user-action="edit-pix" data-user-email="${encodeURIComponent(user.email)}" data-pix-value="" style="margin-left:6px;padding:2px 8px;font-size:12px;">Editar</button>`,
+        user.role === 'admin' ? 'ADM' : 'Usuário',
+        user.depositLock && user.depositLock.active
+          ? `Bloqueado — depósito R$ ${user.depositLock.amount} (${user.depositLock.quantity} × R$ ${user.depositLock.unitValue})`
+          : 'Liberado',
+        user.role === 'admin'
+          ? '-'
+          : `<button type="button" class="adm-btn-editar" data-user-action="manage-user" data-user-email="${encodeURIComponent(user.email)}">Gerenciar</button>`,
+        user.role === 'admin'
+          ? '-'
+          : `<button type="button" class="adm-btn-rejeitar" data-user-action="delete-user" data-user-email="${encodeURIComponent(user.email)}" data-user-name="${encodeURIComponent(user.name || 'Sem nome')}">Excluir</button>`
+      ]));
+    }
+
+    function setAdminUserStatus(message, status = '') {
+      adminUserStatus.textContent = message;
+      adminUserStatus.dataset.status = status;
+    }
+
+    function resetAdminUserPasswordForm() {
+      adminUserNewPassword.value = '';
+      adminUserConfirmPassword.value = '';
+      adminUserNewPassword.type = 'password';
+      adminUserConfirmPassword.type = 'password';
+      adminGeneratedPassword = '';
+      setAdminUserStatus('');
+    }
+
+    function openAdminUserDialog(email) {
+      const user = adminUsersList.find((item) => item.email === email);
+      if (!user) return;
+      adminManagedEmail = user.email;
+      resetAdminUserPasswordForm();
+      const details = document.querySelector('#admin-user-details');
+      details.replaceChildren();
+      [
+        ['Nome', user.name], ['E-mail', user.email], ['CPF', user.cpf ? formatCpf(user.cpf) : ''], ['Telefone', user.phone],
+        ['Chave Pix', user.pixKey ? `${user.pixKey.type}: ${user.pixKey.value}` : ''], ['Código de indicação', user.referralCode],
+        ['Acesso', user.depositLock && user.depositLock.active ? 'Bloqueado' : 'Liberado']
+      ].forEach(([label, value]) => {
+        const term = document.createElement('dt');
+        const description = document.createElement('dd');
+        term.textContent = label;
+        description.textContent = value || 'Não informado';
+        details.append(term, description);
+      });
+      if (!adminUserDialog.open) adminUserDialog.showModal();
+    }
+
+    function generateTemporaryPassword() {
+      const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+      const limit = 256 - (256 % alphabet.length);
+      let result = '';
+      while (result.length < 12) {
+        crypto.getRandomValues(new Uint8Array(16)).forEach((byte) => {
+          if (result.length < 12 && byte < limit) result += alphabet[byte % alphabet.length];
+        });
+      }
+      return result;
+    }
+
+    document.querySelector('#admin-user-search').addEventListener('input', (event) => {
+      adminUsersQuery = event.target.value;
+      renderAdminUsersList();
+    });
+    document.querySelector('#admin-user-dialog-close').addEventListener('click', () => adminUserDialog.close());
+    adminUserDialog.addEventListener('close', () => {
+      adminManagedEmail = '';
+      resetAdminUserPasswordForm();
+    });
+    document.querySelector('#admin-user-generate-password').addEventListener('click', () => {
+      adminGeneratedPassword = generateTemporaryPassword();
+      adminUserNewPassword.value = adminGeneratedPassword;
+      adminUserConfirmPassword.value = adminGeneratedPassword;
+      adminUserNewPassword.type = 'text';
+      adminUserConfirmPassword.type = 'text';
+      setAdminUserStatus('Senha temporária gerada. Clique em "Redefinir senha" para aplicar.');
+    });
+    adminUserPasswordForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const password = adminUserNewPassword.value;
+      if (password.length < 8 || password.length > 128) {
+        setAdminUserStatus('A nova senha deve ter entre 8 e 128 caracteres.', 'error');
+        return;
+      }
+      if (password !== adminUserConfirmPassword.value) {
+        setAdminUserStatus('As senhas não coincidem.', 'error');
+        return;
+      }
+      const user = adminUsersList.find((item) => item.email === adminManagedEmail);
+      if (!user) return;
+      if (!window.confirm(`Redefinir a senha de ${user.name || 'Sem nome'} (${user.email})? A senha atual deixará de funcionar e o usuário será desconectado.`)) return;
+      const submitButton = document.querySelector('#admin-user-save-password');
+      submitButton.disabled = true;
+      try {
+        await request('/api/admin/users/reset-password', {
+          method: 'POST', body: JSON.stringify({ email: user.email, password })
+        });
+        const wasTemporary = password === adminGeneratedPassword;
+        resetAdminUserPasswordForm();
+        setAdminUserStatus(wasTemporary
+          ? `Senha temporária definida: ${password} — anote e envie ao usuário.`
+          : 'Senha redefinida com sucesso. O usuário já pode entrar com a nova senha.', 'success');
+      } catch (error) {
+        setAdminUserStatus(error.message, 'error');
+      } finally {
+        submitButton.disabled = false;
+      }
+    });
     let recommitmentState = { configured: false, blocked: false };
     let recommitmentClockOrigin = 0;
     let recommitmentChecking = false;
@@ -2792,19 +3067,8 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         ];
       });
 
-      renderAdminTable(document.querySelector('#admin-users-body'), document.querySelector('#admin-users-empty'), users.map((user) => [
-        user.name,
-        user.email,
-        user.phone || 'Não informado',
-        user.pixKey ? `<span>${escapeHtml(`${user.pixKey.type}: ${user.pixKey.value}`)}</span> <button type="button" class="adm-btn-editar" data-user-action="edit-pix" data-user-email="${encodeURIComponent(user.email)}" data-pix-value="${encodeURIComponent(user.pixKey.value)}" style="margin-left:6px;padding:2px 8px;font-size:12px;">Editar</button>` : `<span>Não cadastrada</span> <button type="button" class="adm-btn-editar" data-user-action="edit-pix" data-user-email="${encodeURIComponent(user.email)}" data-pix-value="" style="margin-left:6px;padding:2px 8px;font-size:12px;">Editar</button>`,
-        user.role === 'admin' ? 'ADM' : 'Usuário',
-        user.depositLock && user.depositLock.active
-          ? `Bloqueado — depósito R$ ${user.depositLock.amount} (${user.depositLock.quantity} × R$ ${user.depositLock.unitValue})`
-          : 'Liberado',
-        user.role === 'admin'
-          ? '-'
-          : `<button type="button" class="adm-btn-rejeitar" data-user-action="delete-user" data-user-email="${encodeURIComponent(user.email)}" data-user-name="${encodeURIComponent(user.name || 'Sem nome')}">Excluir</button>`
-      ]));
+      adminUsersList = users;
+      renderAdminUsersList();
       renderAdminTable(document.querySelector('#admin-purchases-body'), document.querySelector('#admin-purchases-empty'), purchases);
       renderAdminTable(document.querySelector('#admin-processed-body'), document.querySelector('#admin-processed-empty'), processedPurchases);
       renderAdminTable(document.querySelector('#admin-positions-body'), document.querySelector('#admin-positions-empty'), users.map((user) => [
@@ -3025,6 +3289,10 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       if (!button) return;
       const targetEmail = decodeURIComponent(button.dataset.userEmail);
       const action = button.dataset.userAction;
+      if (action === 'manage-user') {
+        openAdminUserDialog(targetEmail);
+        return;
+      }
       let endpoint;
       let payload;
       let successMessage;
@@ -3700,12 +3968,15 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
     function renderQueueList(entries, amount) {
       const list = document.querySelector('#queue-list');
       const activeEntries = getActiveQueueEntries(entries, amount);
-      const visibleEntries = onlyMyQueueEntries ? activeEntries.filter((entry) => entry.isMine) : activeEntries;
+      const tabEntries = activeEntries.filter((entry) => (entry.entryType === 'reentry' ? 'reentry' : 'purchase') === queueTab);
+      const visibleEntries = onlyMyQueueEntries ? tabEntries.filter((entry) => entry.isMine) : tabEntries;
       list.replaceChildren();
       if (!visibleEntries.length) {
         list.textContent = onlyMyQueueEntries
           ? 'Você não possui posições nesta fila.'
-          : `Ainda não há nomes na fila de R$ ${amount}. Aparecem aqui quando o pagamento é aprovado.`;
+          : queueTab === 'reentry'
+            ? `Ainda não há posições de retroalimentação na fila de R$ ${amount}.`
+            : `Ainda não há nomes na fila de R$ ${amount}. Aparecem aqui quando o pagamento é aprovado.`;
         return;
       }
       const ol = document.createElement('ol');
@@ -5063,8 +5334,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       } else if (event.detail.action === 'Link de indicação') {
         openReferrals();
       } else if (event.detail.action === 'Recompromisso') {
-        renderRecommitment();
-        if (!recommitmentDialog.open) recommitmentDialog.showModal();
+        openRecommitmentArt();
       }
     });
     menuDropdown.querySelectorAll('[data-menu-action]').forEach((option) => {
@@ -5139,6 +5409,13 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       if (loadedQueue) renderQueueList(loadedQueue.entries, loadedQueue.amount);
     });
     queueDialog.addEventListener('close', showQueueSelection);
+    document.querySelectorAll('[data-queue-tab]').forEach((tab) => {
+      tab.addEventListener('click', () => {
+        queueTab = tab.dataset.queueTab;
+        document.querySelectorAll('[data-queue-tab]').forEach((item) => item.setAttribute('aria-selected', String(item === tab)));
+        if (loadedQueue) renderQueueList(loadedQueue.entries, loadedQueue.amount);
+      });
+    });
     window.addEventListener('pageshow', async (event) => {
       if (event.persisted && queueDialog.open) queueDialog.close();
       if (!event.persisted) return;
@@ -5377,7 +5654,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       if ((!depositLockActive && !recommitmentState.blocked && !recommitmentChecking) || currentAccountIsAdmin) return;
       const target = event.target instanceof Element ? event.target : null;
       if (!target) return;
-      if (target.closest('#recommitment-dialog, #logout-button')) return;
+      if (target.closest('#recommitment-dialog, #recommitment-art-dialog, #logout-button')) return;
       if (!recommitmentState.blocked && !recommitmentChecking && target.closest('#buy-dialog')) return;
       const action = target.closest('button, a, [role="button"], input[type="submit"]');
       if (!action) return;
