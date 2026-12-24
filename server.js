@@ -5359,6 +5359,8 @@ function createServer(options = {}) {
         }));
         const initial = queues[5].filter((entry) => entry.initialQueuePurchase === true);
         const retro = queues[5].filter((entry) => entry.entryType === 'reentry' && entry.manualRetro === true);
+        const legacy = queues[5].filter((entry) => entry.entryType === 'purchase'
+          ? entry.initialQueuePurchase !== true : entry.manualRetro !== true);
         const history = (entries, list) => entries.map((entry) => {
           const position = list.find((item) => item.entryType === 'reentry' &&
             item.email === email && item.purchaseId === entry.id);
@@ -5374,8 +5376,10 @@ function createServer(options = {}) {
         sendJson(response, 200, {
           5: toView(initial.map((entry, index) => ({ ...entry, position: index + 1 })), 5),
           retro5: toView(retro.map((entry, index) => ({ ...entry, position: index + 1 })), 5),
+          legacy5: toView(legacy, 5),
           retro5History: history(reentries.filter((entry) => entry.manualRetro === true),
             retro.map((entry, index) => ({ ...entry, position: index + 1 }))),
+          legacy5History: history(reentries.filter((entry) => entry.unitValue === 5 && entry.manualRetro !== true), queues[5]),
           retro10History: history(reentries.filter((entry) => entry.unitValue === 10), queues[10]),
           10: toView(queues[10], 10)
         });
