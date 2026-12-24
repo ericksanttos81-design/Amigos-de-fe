@@ -861,7 +861,7 @@ test('ciclo de R$ 10 paga por vaga, bloqueia pelo valor inicial e retorna uma va
       const plans = Object.fromEntries([10, 20, 30].map((amount) =>
         [amount, { qrCodeSrc: `https://example.com/qr${amount}.png`, copyPasteCode: `pix-${amount}` }]));
       await fs.writeFile(usersFilePath, JSON.stringify({ users, paymentPlans: plans }));
-      const server = createServer({ usersFilePath, cashFilePath: path.join(directory, 'cash.json'), supabaseEnabled: false });
+      const server = createServer({ usersFilePath, cashFilePath: path.join(directory, 'cash.json'), supabaseEnabled: false, simulationEnabled: true });
       await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
       scenario.after(async () => {
         await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));

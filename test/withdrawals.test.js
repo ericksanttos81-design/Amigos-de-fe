@@ -30,7 +30,7 @@ test('registra saque simulado com validação, idempotência e persistência', a
       [noPixEmail]: makeUser(noPixEmail, 100)
     }
   }));
-  let server = createServer({ usersFilePath, supabaseEnabled: false });
+  let server = createServer({ usersFilePath, supabaseEnabled: false, simulationEnabled: true });
   const start = () => new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const close = () => new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   await start();
@@ -98,7 +98,7 @@ test('registra saque simulado com validação, idempotência e persistência', a
   assert.equal(user.withdrawals[0].status, 'pendente');
 
   await close();
-  server = createServer({ usersFilePath, supabaseEnabled: false });
+  server = createServer({ usersFilePath, supabaseEnabled: false, simulationEnabled: true });
   await start();
   const restartedCookie = await login(userEmail);
   const stateResponse = await fetch(`${url()}/api/state`, { headers: { Cookie: restartedCookie } });
@@ -143,7 +143,7 @@ test('recupera confirmação perdida do saque salvo no Supabase sem repetir o d�
     if (['amigos_pix_config', 'amigos_configuracoes'].includes(table) && options.method === 'GET') return new Response('[]');
     throw new Error(`Chamada Supabase inesperada: ${table} ${options.method}`);
   };
-  const server = createServer({ usersFilePath, supabaseUrl: 'https://test.supabase.co', supabaseSecretKey: 'test-secret', fetchImpl });
+  const server = createServer({ usersFilePath, supabaseUrl: 'https://test.supabase.co', supabaseSecretKey: 'test-secret', fetchImpl, simulationEnabled: true });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   context.after(async () => {
     await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
@@ -189,7 +189,7 @@ test('ADM aprova saque descontando o Caixa e rejeita devolvendo o saldo', async 
       [userEmail]: makeUser(userEmail, 200, { pixKey: { type: 'email', value: userEmail } })
     }
   }));
-  const server = createServer({ usersFilePath, supabaseEnabled: false });
+  const server = createServer({ usersFilePath, supabaseEnabled: false, simulationEnabled: true });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   context.after(async () => {
     await new Promise((resolve) => server.close(resolve));
@@ -252,7 +252,7 @@ test('ADM edita a chave Pix e exclui contas comuns sem afetar o Caixa', async (c
     cashPurchaseEntries: [{ id: '00000000-0000-4000-8000-000000000001', type: 'entrada', amount_cents: 500,
       description: 'Histórico', occurred_at: '2026-01-01T00:00:00.000Z', created_at: '2026-01-01T00:00:00.000Z' }]
   }));
-  const server = createServer({ usersFilePath, supabaseEnabled: false });
+  const server = createServer({ usersFilePath, supabaseEnabled: false, simulationEnabled: true });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   context.after(async () => {
     await new Promise((resolve) => server.close(resolve));

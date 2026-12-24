@@ -914,7 +914,7 @@ test('aprovação Supabase incorpora vaga única de indicação e mantém idempo
       { id: 'ref-own', unitValue: 10, quantity: 2, status: 'aprovado', approvedAt: 1, balanceCredited: false }
     ]),
     [childEmail]: account(childEmail, [
-      { id: 'child-first', unitValue: 5, quantity: 3, status: 'pendente' }
+      { id: 'child-first', unitValue: 5, quantity: 3, status: 'pendente', queueOrigin: 'initial' }
     ], referrerEmail)
   };
   const rows = new Map(Object.entries(users).map(([email, user]) => [email, {
@@ -930,6 +930,9 @@ test('aprovação Supabase incorpora vaga única de indicação e mantém idempo
     if (table === 'amigos_caixa_configuracao' && options.method === 'GET') return reply([{ automatico: false }]);
     if (table === 'amigos_caixa_resumo' && options.method === 'POST') return reply({ totalEntriesCents: '0', totalExitsCents: '0' });
     if (table === 'amigos_regra_compra_consolidada' && options.method === 'POST') {
+      return migrationInstalled ? reply(true) : new Response('{}', { status: 404 });
+    }
+    if (table === 'amigos_regra_fila_inicial_manual' && options.method === 'POST') {
       return migrationInstalled ? reply(true) : new Response('{}', { status: 404 });
     }
     if (table === 'amigos_regra_etapa3_checkout' && options.method === 'POST') return reply(migrationInstalled);
@@ -977,6 +980,7 @@ test('aprovação Supabase incorpora vaga única de indicação e mantém idempo
   migrationInstalled = true;
   assert.equal((await approve()).status, 200);
   assert.equal((await approve()).status, 200);
+  assert.equal(rows.get(childEmail).user_data.state.positionPurchases[0].queueOrigin, 'initial');
   let overview = await (await fetch(`${base()}/api/admin/overview`, { headers: { Cookie: cookie } })).json();
   const bonus = rows.get(referrerEmail).user_data.state.positionPurchases.find((item) => item.source === 'referral_bonus');
   assert.equal(overview.queueList[5].filter((item) => item.purchaseId === bonus.id).length, 1);
@@ -1049,14 +1053,14 @@ test('exibe a quantidade de cada compra aprovada em cada fila', async (context) 
   const passwordHash = `${salt.toString('hex')}:${scryptSync(password, salt, 64).toString('hex')}`;
   const firstState = createInitialState();
   firstState.positionPurchases = [
-    { id: 'a', unitValue: 5, quantity: 2, status: 'aprovado', approvedAt: 1 },
-    { id: 'b', unitValue: 5, quantity: 1, status: 'aprovado', approvedAt: 3 },
+    { id: 'a', unitValue: 5, quantity: 2, status: 'aprovado', approvedAt: 1, queueOrigin: 'initial' },
+    { id: 'b', unitValue: 5, quantity: 1, status: 'aprovado', approvedAt: 3, queueOrigin: 'initial' },
     { id: 'c', unitValue: 10, quantity: 2, status: 'aprovado', approvedAt: 4 },
     { id: 'pending', unitValue: 5, quantity: 3, status: 'pendente' }
   ];
   const secondState = createInitialState();
   secondState.positionPurchases = [
-    { id: 'd', unitValue: 5, quantity: 1, status: 'aprovado', approvedAt: 2 }
+    { id: 'd', unitValue: 5, quantity: 1, status: 'aprovado', approvedAt: 2, queueOrigin: 'initial' }
   ];
   await fs.writeFile(usersFile, JSON.stringify({
     users: {
@@ -2831,4 +2835,81 @@ test('não expõe códigos de recuperação da conta ADM quando SMTP não está 
   const result = await response.json();
   assert.equal(result.demoCode, undefined);
   assert.match(result.error, /SMTP/);
+});
+
+test('modo de manutenção bloqueia contas comuns, libera contas selecionadas e persiste localmente', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-maintenance-'));
+  const usersFile = path.join(directory, 'users.json');
+  const password = 'senha-segura-123';
+  const salt = randomBytes(16);
+  const passwordHash = `${salt.toString('hex')}:${scryptSync(password, salt, 64).toString('hex')}`;
+  const adminEmail = 'ericksanttos81@gmail.com';
+  const blockedEmail = 'bloqueado@example.com';
+  const allowedEmail = 'liberado@example.com';
+  const makeUser = (email, role) => ({
+    name: email,
+    email,
+    accountGeneration: randomUUID(),
+    passwordHash,
+    role,
+    ...(role === 'admin' ? { adminAccessProvisioned: true } : {}),
+    referrals: [],
+    state: createInitialState()
+  });
+  await fs.writeFile(usersFile, JSON.stringify({
+    users: {
+      [adminEmail]: makeUser(adminEmail, 'admin'),
+      [blockedEmail]: makeUser(blockedEmail, 'user'),
+      [allowedEmail]: makeUser(allowedEmail, 'user')
+    }
+  }));
+
+  let server = createServer({ usersFilePath: usersFile });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  async function login(email) {
+    const response = await fetch(`${base}/api/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password })
+    });
+    const cookie = response.headers.get('set-cookie');
+    return { response, cookie: cookie ? cookie.split(';')[0] : '' };
+  }
+
+  const adminLogin = await login(adminEmail);
+  assert.equal(adminLogin.response.status, 200);
+  const activate = await fetch(`${base}/api/admin/maintenance`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: adminLogin.cookie },
+    body: JSON.stringify({ active: true, allowedEmails: [allowedEmail] })
+  });
+  assert.equal(activate.status, 200);
+
+  const publicStatus = await fetch(`${base}/api/maintenance/status`);
+  assert.equal(publicStatus.status, 200);
+  assert.deepEqual(await publicStatus.json(), { active: true, blocked: true });
+
+  const blockedLogin = await login(blockedEmail);
+  assert.equal(blockedLogin.response.status, 503);
+  assert.equal((await blockedLogin.response.json()).code, 'MAINTENANCE_MODE');
+
+  const allowedLogin = await login(allowedEmail);
+  assert.equal(allowedLogin.response.status, 200);
+  const allowedState = await fetch(`${base}/api/state`, { headers: { Cookie: allowedLogin.cookie } });
+  assert.equal(allowedState.status, 200);
+
+  const deactivate = await fetch(`${base}/api/admin/maintenance`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: adminLogin.cookie },
+    body: JSON.stringify({ active: false, allowedEmails: [] })
+  });
+  assert.equal(deactivate.status, 200);
+  const blockedLoginAgain = await login(blockedEmail);
+  assert.equal(blockedLoginAgain.response.status, 200);
 });

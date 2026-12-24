@@ -1,0 +1,258 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const vm = require('node:vm');
+const { randomBytes, scryptSync } = require('node:crypto');
+const { createServer, createInitialState } = require('../server');
+
+test('fila inicial inclui compras confirmadas e não processa recompras automaticamente', async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-fila-manual-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  const password = 'senha-segura-1';
+  const salt = randomBytes(16);
+  const passwordHash = `${salt.toString('hex')}:${scryptSync(password, salt, 64).toString('hex')}`;
+  const adminEmail = 'ericksanttos81@gmail.com';
+  const userEmail = 'fila@example.com';
+  const state = createInitialState();
+  state.positionPurchases = [
+    { id: 'reviewed', unitValue: 5, quantity: 1, status: 'aprovado', approvedAt: 1, balanceCredited: false, queueOrigin: 'initial' },
+    { id: 'ambiguous', unitValue: 5, quantity: 1, status: 'aprovado', approvedAt: 2, balanceCredited: false },
+    { id: 'cycle', unitValue: 5, quantity: 1, status: 'aprovado', approvedAt: 3, balanceCredited: false, queueOrigin: 'cycle' },
+    { id: 'ten', unitValue: 10, quantity: 1, status: 'aprovado', approvedAt: 4, balanceCredited: false },
+    { id: 'new', unitValue: 5, quantity: 2, status: 'pendente', queueOrigin: 'initial' },
+    { id: 'old-pending', unitValue: 5, quantity: 1, status: 'pendente' },
+    { id: 'denied', unitValue: 5, quantity: 1, status: 'pendente', queueOrigin: 'initial' }
+  ];
+  state.cycleReentries = [
+    { id: 'reentry', sourceType: 'purchase', sourceId: 'reviewed', sourcePositionIndex: 0,
+      unitValue: 5, approvedAt: 5, cycleApproved: false }
+  ];
+  await fs.writeFile(usersFilePath, JSON.stringify({
+    cashAutomaticEnabled: true,
+    users: {
+      [adminEmail]: { email: adminEmail, name: 'ADM', role: 'admin', adminAccessProvisioned: true, passwordHash, state: createInitialState() },
+      [userEmail]: { email: userEmail, name: 'Pessoa', passwordHash, state }
+    }
+  }));
+  let server = createServer({ usersFilePath, supabaseEnabled: false });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+
+  await t.test('abas aparecem ao abrir Filas e Etapa 1 não mistura recompras', async () => {
+    for (const file of ['index.html', path.join('public', 'index.html')]) {
+      const html = await fs.readFile(path.join(__dirname, '..', file), 'utf8');
+      const tabsAt = html.indexOf('<div class="queue-tabs"');
+      assert.ok(tabsAt > html.indexOf('<dialog id="queue-dialog"'));
+      assert.ok(tabsAt < html.indexOf('<div id="queue-selection-view">'));
+      assert.match(html, /id="queue-retro-view"[^>]*hidden/);
+
+      const tabs = ['purchase', 'reentry'].map((queueTab) => ({
+        dataset: { queueTab }, setAttribute(name, value) { this[name] = value; },
+        addEventListener(name, callback) { this.click = callback; }
+      }));
+      const option = { selected: false, getAttribute: () => String(option.selected) };
+      const selection = {};
+      const details = {};
+      const retro = {};
+      const title = {};
+      const back = {};
+      const status = {};
+      const header = { classList: { toggle() {} } };
+      const handlerStart = html.indexOf("    document.querySelectorAll('[data-queue-tab]').forEach((tab) => {",
+        html.indexOf("queueDialog.addEventListener('close', showQueueSelection)"));
+      const handlerEnd = html.indexOf("    window.addEventListener('pageshow'", handlerStart);
+      assert.ok(handlerStart !== -1 && handlerEnd !== -1);
+      const context = {
+        document: { querySelectorAll: () => tabs }, queueTab: 'purchase', queueOptionButtons: [option],
+        queueRetroView: retro, queueSelectionView: selection, queueDetailsView: details,
+        queueTitle: title, queueBackButton: back, queueSelectionStatus: status,
+        queueHeader: header, loadedQueue: null
+      };
+      vm.runInNewContext(html.slice(handlerStart, handlerEnd), context);
+      tabs[1].click();
+      assert.equal(retro.hidden, true);
+      assert.equal(selection.hidden, false);
+      assert.equal(details.hidden, true);
+      option.selected = true;
+      tabs[0].click();
+      assert.equal(retro.hidden, true);
+      assert.equal(details.hidden, false);
+
+      class Element {
+        constructor() { this.children = []; this.attributes = {}; this.listeners = {}; this._text = ''; }
+        get textContent() { return this._text + this.children.map((child) => typeof child === 'string' ? child : child.textContent).join(''); }
+        set textContent(value) { this._text = value; this.children = []; }
+        append(...children) { this.children.push(...children); }
+        replaceChildren(fragment) { this.children = fragment ? fragment.children : []; }
+        closest() { return this.wrapper; }
+        setAttribute(name, value) { this.attributes[name] = value; }
+        addEventListener(name, callback) { this.listeners[name] = callback; }
+      }
+      const body = new Element();
+      body.wrapper = new Element();
+      const empty = new Element();
+      const doc = { createElement: () => new Element(), createDocumentFragment: () => new Element(), querySelector: () => empty };
+      const historySection = new Element();
+      const historyList = new Element();
+      const historyStart = html.indexOf('    function renderQueueHistory(history, amount) {');
+      const historyEnd = html.indexOf('    async function fetchPositionLocks()', historyStart);
+      assert.ok(historyStart !== -1 && historyEnd !== -1);
+      const historyContext = {
+        queueTab: 'reentry',
+        document: {
+          querySelector: (selector) => selector === '#queue-retro-history' ? historySection : historyList,
+          createElement: () => new Element()
+        }
+      };
+      const renderHistory = vm.runInNewContext(`(${html.slice(historyStart, historyEnd).trim()})`, historyContext);
+      renderHistory([{ approvedAt: 1, purchasedPositions: 2, position: 1, status: 'aguardando' }], 5);
+      assert.equal(historySection.hidden, false);
+      assert.match(historyList.textContent, /1º na fila — 2 posições/);
+      renderHistory([{ approvedAt: 2, purchasedPositions: 1, position: null, status: 'concluida' }], 5);
+      assert.match(historyList.textContent, /Concluída — 1 posição/);
+      renderHistory([{ approvedAt: 3, purchasedPositions: 2, position: 2, status: 'aguardando' }], 10);
+      assert.equal(historySection.hidden, false);
+      assert.match(historyList.textContent, /2º na fila — 2 posições/);
+      historyContext.queueTab = 'purchase';
+      renderHistory([], 5);
+      assert.equal(historySection.hidden, true);
+      const loadStart = html.indexOf('    async function loadQueue(amount, { silent = false } = {}) {');
+      const loadEnd = html.indexOf('    async function submitAuth(', loadStart);
+      assert.ok(loadStart !== -1 && loadEnd !== -1);
+      const retro10History = [{ approvedAt: 3, purchasedPositions: 2, position: 2, status: 'aguardando' }];
+      let renderedHistory;
+      const loadContext = {
+        queueRequestVersion: 0, queueRequestInProgress: false, loadedQueue: null,
+        document: { querySelector: () => ({}) },
+        request: async () => ({ 10: [], retro10History }),
+        renderQueueSummary() {}, renderQueueList() {},
+        renderQueueHistory(history, amount) { renderedHistory = { history, amount }; }
+      };
+      const loadQueue = vm.runInNewContext(`(${html.slice(loadStart, loadEnd).trim()})`, loadContext);
+      await loadQueue(10);
+      assert.equal(renderedHistory.history, retro10History);
+      assert.equal(renderedHistory.amount, 10);
+      assert.equal(loadContext.loadedQueue.history, retro10History);
+      const helperStart = html.indexOf('    function getCycleReceiverKey(email, entry, amount) {');
+      const renderStart = html.indexOf('    function renderAdminCycles(overview, selectedCycle) {');
+      const renderEnd = html.indexOf('    async function loadAdminCycles()', renderStart);
+      const actions = [];
+      const render = vm.runInNewContext(`(() => { ${html.slice(helperStart, renderStart)} return (${html.slice(renderStart, renderEnd).trim()}); })()`, {
+        document: doc, adminCyclesBody: body, adminCyclesSaving: false,
+        approveCyclePurchase(...args) { actions.push(args); }, toggleCycleBlock() {}, deleteCyclePosition() {}
+      });
+      const initial = {
+        email: 'person@example.com', position: 2, entryType: 'purchase', purchaseId: 'purchase',
+        initialQueuePurchase: true, purchasedPositions: 1, purchasePositionIndex: 0,
+        cycleApproved: false, repurchaseApproved: true, approvedAt: 2
+      };
+      const reentry = {
+        email: 'person@example.com', position: 1, entryType: 'reentry', purchaseId: 'reentry',
+        purchasedPositions: 1, purchasePositionIndex: 0, cycleApproved: false, repurchaseApproved: false,
+        approvedAt: 1, sourceType: 'purchase', sourceId: 'purchase', sourcePositionIndex: 0, stage3Approved: false
+      };
+      const overview = {
+        users: [{ email: 'person@example.com', name: 'Pessoa' }],
+        queueList: { 5: [reentry, initial], 10: [] },
+        cycleQueueList: { 5: [reentry, initial], 10: [] }
+      };
+      render(overview, 5);
+      const stage1 = body.children[0].children[1];
+      assert.equal(stage1.children.length, 1);
+      assert.match(stage1.textContent, /^Fila 1 /);
+      assert.equal(stage1.children[0].children[1].textContent, 'Aprovar');
+      initial.consolidatedQueue = true;
+      initial.repurchaseReady = true;
+      render(overview, 5);
+      assert.equal(body.children[0].children[1].children[0].children[1].textContent, 'Aprovar');
+      assert.equal(body.children[0].children[1].children[0].children[1].disabled, false);
+      reentry.manualRetro = true;
+      render(overview, 5);
+      const retroButton = body.children[0].children[2].children[0].children[1];
+      assert.equal(retroButton.textContent, 'Aprovar');
+      retroButton.listeners.click();
+      assert.equal(actions[0][0], 'reentry');
+      assert.equal(actions[0][2], 'stage3');
+    }
+  });
+  let url = `http://127.0.0.1:${server.address().port}`;
+  async function login(email) {
+    const response = await fetch(`${url}/api/login`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password })
+    });
+    assert.equal(response.status, 200);
+    return response.headers.get('set-cookie').split(';', 1)[0];
+  }
+  const admin = await login(adminEmail);
+  let user = await login(userEmail);
+  async function queues() {
+    const response = await fetch(`${url}/api/queues`, { headers: { Cookie: user } });
+    assert.equal(response.status, 200);
+    return response.json();
+  }
+  let result = await queues();
+  assert.deepEqual(result[5].map((entry) => [entry.position, entry.purchasedPositions]), [[1, 1]]);
+  assert.equal(result[10].length, 1);
+  const approval = await fetch(`${url}/api/admin/purchases/new/status`, {
+    method: 'POST', headers: { Cookie: admin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status: 'aprovado' })
+  });
+  assert.equal(approval.status, 200);
+  const oldApproval = await fetch(`${url}/api/admin/purchases/old-pending/status`, {
+    method: 'POST', headers: { Cookie: admin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status: 'aprovado' })
+  });
+  assert.equal(oldApproval.status, 200);
+  const rejection = await fetch(`${url}/api/admin/purchases/denied/status`, {
+    method: 'POST', headers: { Cookie: admin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status: 'rejeitado' })
+  });
+  assert.equal(rejection.status, 200);
+  const excessPurchase = await fetch(`${url}/api/positions`, {
+    method: 'POST', headers: { Cookie: user, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ amount: 3, positionValue: 5, confirmationId: 'purchase-excess' })
+  });
+  assert.equal(excessPurchase.status, 400);
+  const purchase = await fetch(`${url}/api/positions`, {
+    method: 'POST', headers: { Cookie: user, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ amount: 2, positionValue: 5, confirmationId: 'purchase-from-panel' })
+  });
+  assert.equal(purchase.status, 201);
+  const overviewResponse = await fetch(`${url}/api/admin/overview`, { headers: { Cookie: admin } });
+  assert.equal(overviewResponse.status, 200);
+  const overview = await overviewResponse.json();
+  const request = overview.users.find((item) => item.email === userEmail).purchases
+    .find((item) => item.id === 'purchase-from-panel');
+  assert.equal(request.status, 'pendente');
+  assert.equal(request.totalValue, 10);
+  const newApproval = await fetch(`${url}/api/admin/purchases/purchase-from-panel/status`, {
+    method: 'POST', headers: { Cookie: admin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status: 'aprovado' })
+  });
+  assert.equal(newApproval.status, 200);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  result = await queues();
+  assert.deepEqual(result[5].map((entry) => [entry.position, entry.purchasedPositions]), [[1, 1], [2, 2], [3, 2]]);
+  assert.equal(result[10].length, 1);
+  const persisted = JSON.parse(await fs.readFile(usersFilePath, 'utf8')).users[userEmail].state;
+  assert.equal(persisted.positionPurchases.find((purchase) => purchase.id === 'new').queueOrigin, 'initial');
+  assert.equal(persisted.positionPurchases.find((purchase) => purchase.id === 'purchase-from-panel').queueOrigin, 'initial');
+  assert.equal(persisted.cycleReentries.length, 1);
+  assert.equal(persisted.positionPurchases.find((purchase) => purchase.id === 'reviewed').cycleDepartures, undefined);
+  assert.equal(persisted.positionPurchases.find((purchase) => purchase.id === 'ambiguous').queueOrigin, undefined);
+  assert.equal(persisted.positionPurchases.find((purchase) => purchase.id === 'old-pending').queueOrigin, undefined);
+  assert.equal(persisted.positionPurchases.length, 8);
+  await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  server = createServer({ usersFilePath, supabaseEnabled: false });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  url = `http://127.0.0.1:${server.address().port}`;
+  user = await login(userEmail);
+  result = await queues();
+  assert.deepEqual(result[5].map((entry) => [entry.position, entry.purchasedPositions]), [[1, 1], [2, 2], [3, 2]]);
+});
