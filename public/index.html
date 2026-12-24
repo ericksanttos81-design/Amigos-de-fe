@@ -1580,11 +1580,18 @@
       <div id="queue-details-view" hidden>
         <button id="queue-my-queues" class="buy-dialog-close" type="button" aria-pressed="false">Minhas Filas</button>
         <p id="queue-my-positions" class="queue-selection-status" aria-live="polite"></p>
-        <div id="queue-list" class="queue-list" aria-live="polite"></div>
-        <section id="queue-retro-history" hidden aria-labelledby="queue-retro-history-title">
-          <h3 id="queue-retro-history-title">Meu histórico de retroalimentação</h3>
-          <div id="queue-retro-history-list" aria-live="polite"></div>
-        </section>
+        <div class="queue-list">
+          <div id="queue-list" aria-live="polite"></div>
+          <section id="queue-legacy" hidden aria-labelledby="queue-legacy-title">
+            <h3 id="queue-legacy-title">Posições anteriores ou de outro fluxo</h3>
+            <p>A numeração segue a fila geral do ADM. Essas posições precisam de conferência antes da aprovação.</p>
+            <div id="queue-legacy-list" aria-live="polite"></div>
+          </section>
+          <section id="queue-retro-history" hidden aria-labelledby="queue-retro-history-title">
+            <h3 id="queue-retro-history-title">Meu histórico de retroalimentação</h3>
+            <div id="queue-retro-history-list" aria-live="polite"></div>
+          </section>
+        </div>
       </div>
     </dialog>
 
@@ -3788,7 +3795,7 @@
       const first = getActiveQueueEntries(queues[amount], amount)
         .find((entry) => (entry.entryType === 'reentry' ? 'reentry' : 'purchase') === queueTab);
       if (!first) {
-        summary.textContent = 'Nenhuma pessoa na fila no momento.';
+        summary.textContent = amount === 5 ? 'Nenhuma pessoa na fila manual no momento.' : 'Nenhuma pessoa na fila no momento.';
         return;
       }
       const name = document.createElement('span');
@@ -3805,11 +3812,14 @@
       const visibleEntries = onlyMyQueueEntries ? tabEntries.filter((entry) => entry.isMine) : tabEntries;
       list.replaceChildren();
       if (!visibleEntries.length) {
-        list.textContent = onlyMyQueueEntries
-          ? 'Você não possui posições nesta fila.'
-          : queueTab === 'reentry'
+        if (amount === 5) {
+          list.textContent = onlyMyQueueEntries
+            ? 'Você não possui posições no fluxo manual desta fila.' : 'Nenhuma posição no fluxo manual desta fila.';
+        } else {
+          list.textContent = onlyMyQueueEntries ? 'Você não possui posições nesta fila.' : queueTab === 'reentry'
             ? `Ainda não há posições de retroalimentação na fila de R$ ${amount}.`
             : `Ainda não há nomes na fila de R$ ${amount}. Aparecem aqui quando o pagamento é aprovado.`;
+        }
         return;
       }
       const ol = document.createElement('ol');
@@ -3818,6 +3828,30 @@
         const li = document.createElement('li');
         const purchasedPositions = entry.purchasedPositions ?? 1;
         li.textContent = `${entry.position}º — ${entry.name}${entry.isMine ? ' (você)' : ''} (vai receber ${purchasedPositions} ${purchasedPositions === 1 ? 'posição' : 'posições'})`;
+        if (entry.isMine) li.className = 'queue-mine';
+        ol.append(li);
+      });
+      list.append(ol);
+    }
+
+    function renderLegacyQueue(entries, amount) {
+      const section = document.querySelector('#queue-legacy');
+      const list = document.querySelector('#queue-legacy-list');
+      section.hidden = amount !== 5;
+      if (section.hidden) return;
+      if (!Array.isArray(entries)) throw new Error('Dados da fila anterior inválidos.');
+      const tabEntries = entries.filter((entry) => entry.entryType === queueTab);
+      const visibleEntries = onlyMyQueueEntries ? tabEntries.filter((entry) => entry.isMine) : tabEntries;
+      list.replaceChildren();
+      if (!visibleEntries.length) {
+        list.textContent = onlyMyQueueEntries ? 'Você não possui posições anteriores nesta fila.' : 'Nenhuma posição anterior nesta fila.';
+        return;
+      }
+      const ol = document.createElement('ol');
+      ol.className = 'queue-entries';
+      visibleEntries.forEach((entry) => {
+        const li = document.createElement('li');
+        li.textContent = `${entry.position}º na fila geral — ${entry.name}${entry.isMine ? ' (você)' : ''}`;
         if (entry.isMine) li.className = 'queue-mine';
         ol.append(li);
       });
@@ -3845,9 +3879,9 @@
           throw new Error('Registro do histórico de retroalimentação inválido.');
         }
         const li = document.createElement('li');
-        const status = entry.status === 'aguardando' ? `${entry.position}º na fila`
+        const status = entry.status === 'aguardando' ? `${entry.position}º na ${entry.legacy ? 'fila geral' : 'fila'}`
           : entry.status === 'concluida' ? 'Concluída' : 'Removida';
-        li.textContent = `${new Date(entry.approvedAt).toLocaleString('pt-BR')} — ${status} — ${entry.purchasedPositions} ${entry.purchasedPositions === 1 ? 'posição' : 'posições'}`;
+        li.textContent = `${new Date(entry.approvedAt).toLocaleString('pt-BR')} — ${status} — ${entry.purchasedPositions} ${entry.purchasedPositions === 1 ? 'posição' : 'posições'}${entry.legacy ? ' — registro anterior ou de outro fluxo' : ''}`;
         ol.append(li);
       });
       list.append(ol);
@@ -3913,13 +3947,18 @@
         const entries = amount === 5 ? [...data['5'], ...data.retro5] : data[String(amount)];
         if (!Array.isArray(entries)) throw new Error('Dados da fila inválidos.');
         renderQueueSummary({ [amount]: entries }, amount);
-        const history = amount === 5 ? data.retro5History : data.retro10History;
-        loadedQueue = { entries, amount, history };
+        const history = amount === 5
+          ? [...data.retro5History, ...data.legacy5History.map((entry) => ({ ...entry, legacy: true }))]
+          : data.retro10History;
+        const legacyEntries = amount === 5 ? data.legacy5 : [];
+        loadedQueue = { entries, amount, history, legacyEntries };
         renderQueueList(entries, amount);
+        renderLegacyQueue(legacyEntries, amount);
         renderQueueHistory(history, amount);
       } catch (error) {
         if (requestVersion !== queueRequestVersion) return;
         loadedQueue = null;
+        document.querySelector('#queue-legacy').hidden = true;
         document.querySelector('#queue-retro-history').hidden = true;
         list.textContent = `Não foi possível carregar a fila: ${error.message}`;
       } finally {
@@ -5302,7 +5341,10 @@
       onlyMyQueueEntries = !onlyMyQueueEntries;
       queueMyQueuesButton.textContent = onlyMyQueueEntries ? 'Todas as Filas' : 'Minhas Filas';
       queueMyQueuesButton.setAttribute('aria-pressed', String(onlyMyQueueEntries));
-      if (loadedQueue) renderQueueList(loadedQueue.entries, loadedQueue.amount);
+      if (loadedQueue) {
+        renderQueueList(loadedQueue.entries, loadedQueue.amount);
+        renderLegacyQueue(loadedQueue.legacyEntries, loadedQueue.amount);
+      }
     });
     queueDialog.addEventListener('close', showQueueSelection);
     document.querySelectorAll('[data-queue-tab]').forEach((tab) => {
@@ -5320,6 +5362,7 @@
         if (loadedQueue) {
           renderQueueSummary({ [loadedQueue.amount]: loadedQueue.entries }, loadedQueue.amount);
           renderQueueList(loadedQueue.entries, loadedQueue.amount);
+          renderLegacyQueue(loadedQueue.legacyEntries, loadedQueue.amount);
           renderQueueHistory(loadedQueue.history, loadedQueue.amount);
         }
       });
