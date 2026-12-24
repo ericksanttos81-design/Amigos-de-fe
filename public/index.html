@@ -333,6 +333,9 @@
     .queue-dialog-header.is-selected .queue-header-side { flex: 1 1 0; min-width: 75px; }
     .queue-dialog-header.is-selected .queue-header-right { text-align: right; }
     .queue-dialog-header.is-selected #queue-selection-status { flex: 0 1 auto; min-width: 0; margin: 0; text-align: center; }
+    .queue-tabs { display: flex; gap: 8px; margin-top: 14px; }
+    .queue-tab { flex: 1; padding: 9px 10px; border: 1px solid var(--border); border-radius: 8px; background: #fff; color: var(--ink); font: inherit; font-weight: 700; cursor: pointer; }
+    .queue-tab[aria-selected="true"] { background: var(--gold-soft); border-color: var(--gold); }
     .queue-dialog #queue-my-queues { margin-top: 14px; align-self: flex-start; }
     .queue-option[data-queue-value="10"] { border-color: #b89337; background: #f4ce72; color: var(--navy); }
     .queue-option[data-queue-value="10"]:hover:not(:disabled) { background: #ffe29a; }
@@ -720,7 +723,31 @@
       .admin-tab { flex: 1 1 calc(50% - 6px); padding: 8px; }
       .admin-plan-grid { grid-template-columns: 1fr; }
     }
+    .admin-user-search { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 14px; }
+    .admin-user-search input { flex: 1 1 280px; min-width: 0; }
+    .admin-user-search-count { color: var(--muted); font-size: .88rem; }
+    .admin-user-details { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; margin: 0 0 16px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: #f7faff; }
+    .admin-user-details dt { color: var(--navy); font-weight: 650; }
+    .admin-user-details dd { margin: 0; overflow-wrap: anywhere; }
+    .admin-user-password-form { display: grid; gap: 10px; }
+    .admin-user-password-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    .admin-user-status { min-height: 20px; margin: 0; line-height: 1.45; overflow-wrap: anywhere; }
+    .admin-user-status[data-status="error"] { color: #b42318; }
+    .admin-user-status[data-status="success"] { color: #067647; }
+    .recommitment-art-dialog { width: min(92vw, calc(92svh * .932), 768px); max-width: none; max-height: none; padding: 0; border: 0; background: transparent; overflow: visible; }
+    .recommitment-art-dialog::backdrop { background: rgb(2 9 29 / 82%); backdrop-filter: blur(4px); }
+    .recommitment-art { position: relative; container-type: inline-size; }
+    .recommitment-art-image { display: block; width: 100%; height: auto; user-select: none; -webkit-user-drag: none; }
+    .recommitment-art .recommitment-art-close, .recommitment-art .recommitment-art-ok { position: absolute; padding: 0; border: 0 !important; background: transparent !important; box-shadow: none !important; color: transparent; font-size: 0; cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+    .recommitment-art .recommitment-art-close { left: 87%; top: 3.8%; width: 11%; min-width: 44px; aspect-ratio: 1; min-height: 44px; border-radius: 50%; }
+    .recommitment-art .recommitment-art-ok { left: 30%; top: 87.5%; width: 41%; height: 9.5%; min-height: 44px; border-radius: 999px; }
+    .recommitment-art .recommitment-art-close:focus-visible, .recommitment-art .recommitment-art-ok:focus-visible { outline: 3px solid #ffe08a; outline-offset: 2px; }
+    .recommitment-art-countdown { position: absolute; left: 25%; top: 67.3%; width: 52.5%; height: 8.8%; display: flex; align-items: center; justify-content: space-evenly; gap: 1%; color: #ffd34d; font-weight: 800; pointer-events: none; }
+    .recommitment-art-countdown span { display: flex; flex-direction: column; align-items: center; line-height: 1; }
+    .recommitment-art-countdown b { font-size: min(4.4vw, 34px); font-size: 4.8cqw; font-variant-numeric: tabular-nums; text-shadow: 0 2px 0 #0a1f44; }
+    .recommitment-art-countdown small { margin-top: 3%; color: #fff; font-size: min(1.6vw, 12px); font-size: 1.7cqw; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
   </style>
+  <link rel="preload" as="image" href="/assets/amigos-de-fe.png">
 </head>
 <body>
   <div id="maintenance-screen" class="maintenance-screen" role="alertdialog" aria-modal="true" aria-labelledby="maintenance-title" hidden>
@@ -985,9 +1012,13 @@
       <section id="admin-section-users" class="admin-section" role="tabpanel" data-admin-section="users" aria-labelledby="admin-title">
         <h2>Cadastros e chaves Pix</h2>
         <p class="admin-section-description">Dados das contas persistidas na plataforma, visíveis somente para ADM.</p>
+        <div class="admin-user-search">
+          <input id="admin-user-search" type="search" placeholder="Buscar por nome, e-mail, CPF, telefone ou chave Pix" aria-label="Buscar usuários" autocomplete="off">
+          <span id="admin-user-search-count" class="admin-user-search-count" role="status" aria-live="polite"></span>
+        </div>
         <div class="admin-table-wrap">
           <table class="admin-table">
-            <thead><tr><th>Nome</th><th>E-mail</th><th>Telefone</th><th>Chave Pix</th><th>Perfil</th><th>Acesso</th><th>Excluir</th></tr></thead>
+            <thead><tr><th>Nome</th><th>E-mail</th><th>CPF</th><th>Telefone</th><th>Chave Pix</th><th>Perfil</th><th>Acesso</th><th>Gerenciar</th><th>Excluir</th></tr></thead>
             <tbody id="admin-users-body"></tbody>
           </table>
         </div>
@@ -1047,12 +1078,12 @@
             <article class="admin-plan-card"><h3>Total de Entradas (+)</h3><strong id="admin-cash-entries">Carregando...</strong></article>
             <article class="admin-plan-card"><h3>Total de Saídas (-)</h3><strong id="admin-cash-exits">Carregando...</strong></article>
           </div>
-          <button id="admin-cash-automatic" class="admin-tab" type="button" aria-pressed="false" disabled>Modo Automático: DESATIVADO</button>
+          <button id="admin-cash-automatic" class="admin-tab" type="button" aria-pressed="false" disabled>Configuração automática anterior: DESATIVADA</button>
           <button id="admin-cash-automatic-ten" class="admin-tab" type="button" aria-pressed="false" disabled>Separar automático de R$ 10</button>
           <button id="admin-cash-reset-tests" class="admin-cash-reset" type="button" disabled>Zerar testes (Caixa e Saldos)</button>
           <p id="admin-cash-automatic-status" role="status" aria-live="polite"></p>
           <p id="admin-cash-automatic-ten-status" role="status" aria-live="polite"></p>
-          <p>O saldo considera entradas e saídas registradas, inclusive compras aprovadas; saídas antigas não registradas não estão incluídas. O automático exige saldo disponível para a primeira posição e, se separado, preserva a reserva de R$ 10. O histórico mostra até 100 movimentações recentes.</p>
+          <p>O saldo considera entradas e saídas registradas, inclusive compras aprovadas; saídas antigas não registradas não estão incluídas. As filas estão em modo manual. Quando separado, o caixa de R$ 10 usa sua própria reserva. O histórico mostra até 100 movimentações recentes.</p>
           <form id="admin-cash-adjustment" class="cash-form admin-section">
             <h3>Ajuste de caixa</h3>
             <p>Registre somente valores comprovados. O ajuste altera o saldo sem apagar o histórico; não representa uma compra.</p>
@@ -1327,6 +1358,40 @@
       <ul id="referral-list" class="referral-list"></ul>
     </dialog>
 
+    <dialog id="admin-user-dialog" class="buy-dialog" aria-labelledby="admin-user-dialog-title">
+      <div class="buy-dialog-header">
+        <h2 id="admin-user-dialog-title" class="buy-dialog-title">Gerenciar conta</h2>
+        <button id="admin-user-dialog-close" class="buy-dialog-close" type="button">Fechar</button>
+      </div>
+      <dl id="admin-user-details" class="admin-user-details"></dl>
+      <form id="admin-user-password-form" class="admin-user-password-form" autocomplete="off">
+        <h3>Redefinir senha</h3>
+        <label for="admin-user-new-password">Nova senha</label>
+        <input id="admin-user-new-password" type="password" minlength="8" maxlength="128" autocomplete="new-password">
+        <label for="admin-user-confirm-password">Confirmar nova senha</label>
+        <input id="admin-user-confirm-password" type="password" minlength="8" maxlength="128" autocomplete="new-password">
+        <div class="admin-user-password-actions">
+          <button id="admin-user-generate-password" class="secondary" type="button">Gerar senha temporária</button>
+          <button id="admin-user-save-password" type="submit">Redefinir senha</button>
+        </div>
+        <p id="admin-user-status" class="admin-user-status" role="status" aria-live="polite"></p>
+      </form>
+    </dialog>
+
+    <dialog id="recommitment-art-dialog" class="recommitment-art-dialog" aria-label="Recompromisso obrigatório">
+      <div class="recommitment-art">
+        <img class="recommitment-art-image" src="/assets/recompromisso-2027.webp" width="768" height="824" alt="Recompromisso obrigatório: a cada 8 em 8 dias, pague o recompromisso de R$ 5,00." decoding="async" draggable="false">
+        <div class="recommitment-art-countdown" role="timer" aria-label="Tempo para o próximo domingo">
+          <span><b id="recommitment-art-days">00</b><small>dias</small></span>
+          <span><b id="recommitment-art-hours">00</b><small>horas</small></span>
+          <span><b id="recommitment-art-minutes">00</b><small>min</small></span>
+          <span><b id="recommitment-art-seconds">00</b><small>seg</small></span>
+        </div>
+        <button id="recommitment-art-close" class="recommitment-art-close" type="button" aria-label="Fechar">Fechar</button>
+        <button id="recommitment-art-ok" class="recommitment-art-ok" type="button" aria-label="Entendi">Entendi</button>
+      </div>
+    </dialog>
+
     <dialog id="recommitment-dialog" class="buy-dialog" aria-labelledby="recommitment-title">
       <div class="buy-dialog-header">
         <h2 id="recommitment-title" class="buy-dialog-title">Recompromisso</h2>
@@ -1369,10 +1434,10 @@
         <div class="position-quantity-choices" role="group" aria-label="Quantidade de posições">
           <button class="position-quantity-choice" type="button" data-quantity-choice="1" aria-pressed="false">1</button>
           <button class="position-quantity-choice" type="button" data-quantity-choice="2" aria-pressed="false">2</button>
-          <button class="position-quantity-choice" type="button" data-quantity-choice="3" aria-pressed="false">3</button>
+          <button class="position-quantity-choice" type="button" data-quantity-choice="3" aria-pressed="false" hidden>3</button>
         </div>
-        <label class="position-quantity-field" for="position-quantity-input">Ou digite a quantidade (de 1 a 3)
-          <input id="position-quantity-input" type="number" inputmode="numeric" min="1" max="3" step="1" required>
+        <label class="position-quantity-field" for="position-quantity-input">Ou digite a quantidade
+          <input id="position-quantity-input" type="number" inputmode="numeric" min="1" max="2" step="1" required>
         </label>
         <p id="position-daily-count" class="position-daily-count" aria-live="polite"></p>
         <p id="position-quantity-error" class="position-quantity-error" role="alert" aria-live="polite"></p>
@@ -1500,6 +1565,11 @@
           </form>
         </div>
       </div>
+      <div class="queue-tabs" role="tablist" aria-label="Tipo de fila">
+        <button class="queue-tab" type="button" role="tab" data-queue-tab="purchase" aria-selected="true">Fila Inicial</button>
+        <button class="queue-tab" type="button" role="tab" data-queue-tab="reentry" aria-selected="false">Retroalimentação</button>
+      </div>
+      <p id="queue-retro-view" class="buy-dialog-description" hidden>Retroalimentação será disponibilizada em outra etapa.</p>
       <div id="queue-selection-view">
         <p class="buy-dialog-description">Escolha uma opção de fila.</p>
         <div class="buy-options" role="group" aria-label="Opções de fila">
@@ -1511,6 +1581,10 @@
         <button id="queue-my-queues" class="buy-dialog-close" type="button" aria-pressed="false">Minhas Filas</button>
         <p id="queue-my-positions" class="queue-selection-status" aria-live="polite"></p>
         <div id="queue-list" class="queue-list" aria-live="polite"></div>
+        <section id="queue-retro-history" hidden aria-labelledby="queue-retro-history-title">
+          <h3 id="queue-retro-history-title">Meu histórico de retroalimentação</h3>
+          <div id="queue-retro-history-list" aria-live="polite"></div>
+        </section>
       </div>
     </dialog>
 
@@ -1602,6 +1676,7 @@
     const queueTitle = document.querySelector('#queue-dialog-title');
     const queueSelectionView = document.querySelector('#queue-selection-view');
     const queueDetailsView = document.querySelector('#queue-details-view');
+    const queueRetroView = document.querySelector('#queue-retro-view');
     const queueBackButton = document.querySelector('#queue-back');
     const queueMyQueuesButton = document.querySelector('#queue-my-queues');
     const queueSelectionStatus = document.querySelector('#queue-selection-status');
@@ -1610,6 +1685,7 @@
     let queueRequestInProgress = false;
     let queueEvents = null;
     let onlyMyQueueEntries = false;
+    let queueTab = 'purchase';
     let loadedQueue = null;
     const positionQuantityScreen = document.querySelector('#position-quantity-screen');
     const positionPaymentScreen = document.querySelector('#position-payment-screen');
@@ -1645,6 +1721,7 @@
     let currentPositionQuantity = 0;
     let currentPositionConfirmationId = '';
     let positionConfirmationInProgress = false;
+    let positionPurchaseAlreadyRegistered = false;
     let paymentPendingTimeout = null;
     let paymentCountdownInterval = null;
     let paymentCountdownSeconds = 120;
@@ -1667,6 +1744,205 @@
     let depositRequirement = { unitValue: 5, quantity: 1, amount: 5 };
     let currentAccountIsAdmin = false;
     const recommitmentDialog = document.querySelector('#recommitment-dialog');
+    const recommitmentArtDialog = document.querySelector('#recommitment-art-dialog');
+    let recommitmentArtTimer = null;
+
+    // O recompromisso vence no domingo (00:00, horário de Brasília); aos domingos a contagem recomeça em 7 dias.
+    function getRecommitmentArtRemaining(now = Date.now()) {
+      const offset = 3 * 3600000;
+      const local = new Date(now - offset);
+      const dayStart = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate());
+      const daysAhead = (7 - local.getUTCDay()) % 7 || 7;
+      return Math.max(0, dayStart + daysAhead * 86400000 + offset - now);
+    }
+
+    function updateRecommitmentArtCountdown() {
+      const total = Math.floor(getRecommitmentArtRemaining() / 1000);
+      const parts = {
+        days: Math.floor(total / 86400),
+        hours: Math.floor(total % 86400 / 3600),
+        minutes: Math.floor(total % 3600 / 60),
+        seconds: total % 60
+      };
+      Object.entries(parts).forEach(([name, value]) => {
+        document.querySelector(`#recommitment-art-${name}`).textContent = String(value).padStart(2, '0');
+      });
+    }
+
+    function openRecommitmentArt() {
+      updateRecommitmentArtCountdown();
+      clearInterval(recommitmentArtTimer);
+      recommitmentArtTimer = setInterval(updateRecommitmentArtCountdown, 1000);
+      if (!recommitmentArtDialog.open) recommitmentArtDialog.showModal();
+    }
+
+    recommitmentArtDialog.addEventListener('close', () => {
+      clearInterval(recommitmentArtTimer);
+      recommitmentArtTimer = null;
+    });
+    document.querySelector('#recommitment-art-close').addEventListener('click', () => recommitmentArtDialog.close());
+    document.querySelector('#recommitment-art-ok').addEventListener('click', () => {
+      recommitmentArtDialog.close();
+      renderRecommitment();
+      if (!recommitmentDialog.open) recommitmentDialog.showModal();
+    });
+    recommitmentArtDialog.addEventListener('click', (event) => {
+      if (event.target === recommitmentArtDialog) recommitmentArtDialog.close();
+    });
+
+    let adminUsersList = [];
+    let adminUsersQuery = '';
+    let adminManagedEmail = '';
+    let adminGeneratedPassword = '';
+    const adminUserDialog = document.querySelector('#admin-user-dialog');
+    const adminUserPasswordForm = document.querySelector('#admin-user-password-form');
+    const adminUserNewPassword = document.querySelector('#admin-user-new-password');
+    const adminUserConfirmPassword = document.querySelector('#admin-user-confirm-password');
+    const adminUserStatus = document.querySelector('#admin-user-status');
+
+    function normalizeSearchText(value) {
+      return String(value === null || value === undefined ? '' : value).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+    }
+
+    function formatCpf(value) {
+      const digits = String(value || '').replace(/\D/g, '');
+      return digits.length === 11 ? digits.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, '$1.$2.$3-$4') : (value || '');
+    }
+
+    function adminUserMatchesSearch(user, query) {
+      const terms = normalizeSearchText(query).split(/\s+/).filter(Boolean);
+      if (!terms.length) return true;
+      const textFields = [user.name, user.email, user.cpf, user.phone, user.pixKey && user.pixKey.value, user.pixKey && user.pixKey.type,
+        user.referralCode, user.role === 'admin' ? 'adm administrador' : 'usuario'].map(normalizeSearchText);
+      const digitFields = [user.cpf, user.phone, user.pixKey && user.pixKey.value].map((field) => String(field || '').replace(/\D/g, ''));
+      return terms.every((term) => {
+        if (textFields.some((field) => field.includes(term))) return true;
+        const digits = /^[\d().+\-\/]+$/.test(term) ? term.replace(/\D/g, '') : '';
+        return Boolean(digits) && digitFields.some((field) => field.includes(digits));
+      });
+    }
+
+    function renderAdminUsersList() {
+      const visible = adminUsersList.filter((user) => adminUserMatchesSearch(user, adminUsersQuery));
+      const filtering = Boolean(adminUsersQuery.trim());
+      document.querySelector('#admin-users-empty').textContent = filtering ? 'Nenhum usuário encontrado para a busca.' : 'Nenhum usuário cadastrado.';
+      document.querySelector('#admin-user-search-count').textContent = adminUsersList.length
+        ? `${visible.length} de ${adminUsersList.length} usuário(s)`
+        : '';
+      renderAdminTable(document.querySelector('#admin-users-body'), document.querySelector('#admin-users-empty'), visible.map((user) => [
+        user.name,
+        user.email,
+        user.cpf ? formatCpf(user.cpf) : 'Não informado',
+        user.phone || 'Não informado',
+        user.pixKey ? `<span>${escapeHtml(`${user.pixKey.type}: ${user.pixKey.value}`)}</span> <button type="button" class="adm-btn-editar" data-user-action="edit-pix" data-user-email="${encodeURIComponent(user.email)}" data-pix-value="${encodeURIComponent(user.pixKey.value)}" style="margin-left:6px;padding:2px 8px;font-size:12px;">Editar</button>` : `<span>Não cadastrada</span> <button type="button" class="adm-btn-editar" data-user-action="edit-pix" data-user-email="${encodeURIComponent(user.email)}" data-pix-value="" style="margin-left:6px;padding:2px 8px;font-size:12px;">Editar</button>`,
+        user.role === 'admin' ? 'ADM' : 'Usuário',
+        user.depositLock && user.depositLock.active
+          ? `Bloqueado — depósito R$ ${user.depositLock.amount} (${user.depositLock.quantity} × R$ ${user.depositLock.unitValue})`
+          : 'Liberado',
+        user.role === 'admin'
+          ? '-'
+          : `<button type="button" class="adm-btn-editar" data-user-action="manage-user" data-user-email="${encodeURIComponent(user.email)}">Gerenciar</button>`,
+        user.role === 'admin'
+          ? '-'
+          : `<button type="button" class="adm-btn-rejeitar" data-user-action="delete-user" data-user-email="${encodeURIComponent(user.email)}" data-user-name="${encodeURIComponent(user.name || 'Sem nome')}">Excluir</button>`
+      ]));
+    }
+
+    function setAdminUserStatus(message, status = '') {
+      adminUserStatus.textContent = message;
+      adminUserStatus.dataset.status = status;
+    }
+
+    function resetAdminUserPasswordForm() {
+      adminUserNewPassword.value = '';
+      adminUserConfirmPassword.value = '';
+      adminUserNewPassword.type = 'password';
+      adminUserConfirmPassword.type = 'password';
+      adminGeneratedPassword = '';
+      setAdminUserStatus('');
+    }
+
+    function openAdminUserDialog(email) {
+      const user = adminUsersList.find((item) => item.email === email);
+      if (!user) return;
+      adminManagedEmail = user.email;
+      resetAdminUserPasswordForm();
+      const details = document.querySelector('#admin-user-details');
+      details.replaceChildren();
+      [
+        ['Nome', user.name], ['E-mail', user.email], ['CPF', user.cpf ? formatCpf(user.cpf) : ''], ['Telefone', user.phone],
+        ['Chave Pix', user.pixKey ? `${user.pixKey.type}: ${user.pixKey.value}` : ''], ['Código de indicação', user.referralCode],
+        ['Acesso', user.depositLock && user.depositLock.active ? 'Bloqueado' : 'Liberado']
+      ].forEach(([label, value]) => {
+        const term = document.createElement('dt');
+        const description = document.createElement('dd');
+        term.textContent = label;
+        description.textContent = value || 'Não informado';
+        details.append(term, description);
+      });
+      if (!adminUserDialog.open) adminUserDialog.showModal();
+    }
+
+    function generateTemporaryPassword() {
+      const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+      const limit = 256 - (256 % alphabet.length);
+      let result = '';
+      while (result.length < 12) {
+        crypto.getRandomValues(new Uint8Array(16)).forEach((byte) => {
+          if (result.length < 12 && byte < limit) result += alphabet[byte % alphabet.length];
+        });
+      }
+      return result;
+    }
+
+    document.querySelector('#admin-user-search').addEventListener('input', (event) => {
+      adminUsersQuery = event.target.value;
+      renderAdminUsersList();
+    });
+    document.querySelector('#admin-user-dialog-close').addEventListener('click', () => adminUserDialog.close());
+    adminUserDialog.addEventListener('close', () => {
+      adminManagedEmail = '';
+      resetAdminUserPasswordForm();
+    });
+    document.querySelector('#admin-user-generate-password').addEventListener('click', () => {
+      adminGeneratedPassword = generateTemporaryPassword();
+      adminUserNewPassword.value = adminGeneratedPassword;
+      adminUserConfirmPassword.value = adminGeneratedPassword;
+      adminUserNewPassword.type = 'text';
+      adminUserConfirmPassword.type = 'text';
+      setAdminUserStatus('Senha temporária gerada. Clique em "Redefinir senha" para aplicar.');
+    });
+    adminUserPasswordForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const password = adminUserNewPassword.value;
+      if (password.length < 8 || password.length > 128) {
+        setAdminUserStatus('A nova senha deve ter entre 8 e 128 caracteres.', 'error');
+        return;
+      }
+      if (password !== adminUserConfirmPassword.value) {
+        setAdminUserStatus('As senhas não coincidem.', 'error');
+        return;
+      }
+      const user = adminUsersList.find((item) => item.email === adminManagedEmail);
+      if (!user) return;
+      if (!window.confirm(`Redefinir a senha de ${user.name || 'Sem nome'} (${user.email})? A senha atual deixará de funcionar e o usuário será desconectado.`)) return;
+      const submitButton = document.querySelector('#admin-user-save-password');
+      submitButton.disabled = true;
+      try {
+        await request('/api/admin/users/reset-password', {
+          method: 'POST', body: JSON.stringify({ email: user.email, password })
+        });
+        const wasTemporary = password === adminGeneratedPassword;
+        resetAdminUserPasswordForm();
+        setAdminUserStatus(wasTemporary
+          ? `Senha temporária definida: ${password} — anote e envie ao usuário.`
+          : 'Senha redefinida com sucesso. O usuário já pode entrar com a nova senha.', 'success');
+      } catch (error) {
+        setAdminUserStatus(error.message, 'error');
+      } finally {
+        submitButton.disabled = false;
+      }
+    });
     let recommitmentState = { configured: false, blocked: false };
     let recommitmentClockOrigin = 0;
     let recommitmentChecking = false;
@@ -2087,7 +2363,7 @@
         document.querySelector('#admin-cash-balance').textContent =
           formatCashCents(BigInt(cash.totalEntriesCents) - BigInt(cash.totalExitsCents));
         cashAutomatic.setAttribute('aria-pressed', String(cash.automaticEnabled));
-        cashAutomatic.textContent = `Modo Automático: ${cash.automaticEnabled ? 'ATIVADO' : 'DESATIVADO'}`;
+        cashAutomatic.textContent = `Configuração automática anterior: ${cash.automaticEnabled ? 'ATIVADA' : 'DESATIVADA'}`;
         document.querySelector('#admin-cash-automatic-status').textContent = cash.automaticStatus || '';
         if (typeof cash.tenSupported !== 'boolean' || typeof cash.tenSeparated !== 'boolean' ||
             typeof cash.tenAutomaticEnabled !== 'boolean' ||
@@ -2097,15 +2373,15 @@
         tenCashSeparated = cash.tenSeparated;
         cashAutomaticTen.setAttribute('aria-pressed', String(cash.tenAutomaticEnabled));
         cashAutomaticTen.textContent = tenCashSeparated
-          ? `Automático de R$ 10: ${cash.tenAutomaticEnabled ? 'ATIVADO' : 'DESATIVADO'}`
-          : 'Separar e ativar automático de R$ 10';
+          ? `Configuração anterior de R$ 10: ${cash.tenAutomaticEnabled ? 'ATIVADA' : 'DESATIVADA'} (fila manual)`
+          : 'Separar caixa de R$ 10';
         const tenReserve = BigInt(cash.tenEntriesCents) - BigInt(cash.tenExitsCents);
         const generalBalance = BigInt(cash.totalEntriesCents) - BigInt(cash.totalExitsCents);
         const tenAvailable = tenReserve < generalBalance ? tenReserve : generalBalance;
         document.querySelector('#admin-cash-automatic-ten-status').textContent = !cash.tenSupported
-          ? 'Execute a migração do caixa de R$ 10 no Supabase antes de ativar. Até a separação, o automático atual pode processar as duas filas.'
+          ? 'Execute a migração do caixa de R$ 10 no Supabase antes de ativar. O automático conjunto está pausado.'
           : !tenCashSeparated
-            ? 'Caixa de R$ 10 ainda não separado. O automático atual pode processar as duas filas.'
+            ? 'Caixa de R$ 10 ainda não separado. O automático conjunto está pausado.'
             : `${cash.automaticTenStatus} Entradas: ${formatCashCents(cash.tenEntriesCents)}; saídas: ${formatCashCents(cash.tenExitsCents)}; reserva: ${formatCashCents(tenReserve)}; disponível: ${formatCashCents(tenAvailable > 0n ? tenAvailable : 0n)}.`;
         renderCashRows(document.querySelector('#admin-cash-history-body'), cash.entries);
         document.querySelector('#admin-cash-history-wrap').hidden = cash.entries.length === 0;
@@ -2520,19 +2796,8 @@
         ];
       });
 
-      renderAdminTable(document.querySelector('#admin-users-body'), document.querySelector('#admin-users-empty'), users.map((user) => [
-        user.name,
-        user.email,
-        user.phone || 'Não informado',
-        user.pixKey ? `<span>${escapeHtml(`${user.pixKey.type}: ${user.pixKey.value}`)}</span> <button type="button" class="adm-btn-editar" data-user-action="edit-pix" data-user-email="${encodeURIComponent(user.email)}" data-pix-value="${encodeURIComponent(user.pixKey.value)}" style="margin-left:6px;padding:2px 8px;font-size:12px;">Editar</button>` : `<span>Não cadastrada</span> <button type="button" class="adm-btn-editar" data-user-action="edit-pix" data-user-email="${encodeURIComponent(user.email)}" data-pix-value="" style="margin-left:6px;padding:2px 8px;font-size:12px;">Editar</button>`,
-        user.role === 'admin' ? 'ADM' : 'Usuário',
-        user.depositLock && user.depositLock.active
-          ? `Bloqueado — depósito R$ ${user.depositLock.amount} (${user.depositLock.quantity} × R$ ${user.depositLock.unitValue})`
-          : 'Liberado',
-        user.role === 'admin'
-          ? '-'
-          : `<button type="button" class="adm-btn-rejeitar" data-user-action="delete-user" data-user-email="${encodeURIComponent(user.email)}" data-user-name="${encodeURIComponent(user.name || 'Sem nome')}">Excluir</button>`
-      ]));
+      adminUsersList = users;
+      renderAdminUsersList();
       renderAdminTable(document.querySelector('#admin-purchases-body'), document.querySelector('#admin-purchases-empty'), purchases);
       renderAdminTable(document.querySelector('#admin-processed-body'), document.querySelector('#admin-processed-empty'), processedPurchases);
       renderAdminTable(document.querySelector('#admin-positions-body'), document.querySelector('#admin-positions-empty'), users.map((user) => [
@@ -2829,6 +3094,10 @@
       if (!button) return;
       const targetEmail = decodeURIComponent(button.dataset.userEmail);
       const action = button.dataset.userAction;
+      if (action === 'manage-user') {
+        openAdminUserDialog(targetEmail);
+        return;
+      }
       let endpoint;
       let payload;
       let successMessage;
@@ -3082,7 +3351,7 @@
         if (entry.position === null) return false;
         if (amount !== 5) return true;
         const owner = usersByEmail.get(String(entry.email || '').trim().toLowerCase());
-        return !(owner && owner.depositLock && owner.depositLock.active);
+        return entry.initialQueuePurchase === true && !(owner && owner.depositLock && owner.depositLock.active);
       });
       return receiver ? getCycleReceiverKey(receiver.email, receiver, amount) : null;
     }
@@ -3093,6 +3362,12 @@
         throw new Error('Os dados das filas ou dos usuários estão em formato inválido.');
       }
       const currentReceiverKey = getCurrentCycleReceiverKey(overview, selectedCycle);
+      const initialQueueRanks = new Map(overview.queueList[5]
+        .filter((entry) => entry.initialQueuePurchase === true)
+        .map((entry, index) => [getCycleReceiverKey(entry.email, entry, 5), index + 1]));
+      const retroQueueRanks = new Map(overview.queueList[5]
+        .filter((entry) => entry.entryType === 'reentry' && entry.manualRetro === true)
+        .map((entry, index) => [getCycleReceiverKey(entry.email, entry, 5), index + 1]));
       const queuesByEmail = new Map();
       const queueRanks = new Map();
       [5, 10].forEach((amount) => overview.cycleQueueList[amount].forEach((entry) => {
@@ -3123,9 +3398,10 @@
           purchaseId: entry.purchaseId, positionIndex: entry.purchasePositionIndex,
           cycleApproved: entry.cycleApproved || entry.entryType === 'reentry', approvedAt: entry.approvedAt,
           entryType: entry.entryType, repurchaseApproved: entry.repurchaseApproved,
+          initialQueuePurchase: entry.initialQueuePurchase === true,
           consolidatedQueue: entry.consolidatedQueue === true, repurchaseReady: entry.repurchaseReady === true,
           sourceType: entry.sourceType, sourceId: entry.sourceId, sourcePositionIndex: entry.sourcePositionIndex,
-          stage3Approved: entry.stage3Approved, deleted: entry.deleted === true
+          stage3Approved: entry.stage3Approved, manualRetro: entry.manualRetro === true, deleted: entry.deleted === true
         });
         if (entry.position !== null) {
           const rank = { position: entry.position, approvedAt: Number(entry.approvedAt) || 0 };
@@ -3162,6 +3438,7 @@
         const userEmail = String(user.email || '').trim().toLowerCase();
         const allEntries = queuesByEmail.get(userEmail) || [];
         const entries = allEntries.filter((entry) => !entry.deleted);
+        const initialEntries = entries.filter((entry) => entry.amount !== 5 || entry.initialQueuePurchase);
         if (entries.length) {
           identity.className = 'cycle-identities';
           entries.forEach((entry) => {
@@ -3187,16 +3464,20 @@
         } else {
           identity.textContent = user.name || 'Sem nome';
         }
-        if (!entries.length) {
+        if (!initialEntries.length) {
           queueCell.append('Sem posição na fila');
         } else {
-          entries.forEach(({ amount, position, purchasedPositions, purchaseId, positionIndex, cycleApproved, approvedAt, entryType, consolidatedQueue }) => {
+          initialEntries.forEach(({ amount, position, purchasedPositions, purchaseId, positionIndex, cycleApproved, approvedAt, entryType, consolidatedQueue }) => {
             const item = document.createElement('div');
             item.className = 'cycle-item cycle-queue-item';
-            item.append(`Fila ${position === null ? 'concluída' : position} (R$ ${amount}) — ${purchasedPositions} ${purchasedPositions === 1 ? 'posição' : 'posições'} • R$ ${amount * purchasedPositions} `);
+            const initialPosition = amount === 5 && position !== null
+              ? initialQueueRanks.get(getCycleReceiverKey(userEmail, { entryType, purchaseId, positionIndex, approvedAt }, amount))
+              : position;
+            if (initialPosition === undefined) throw new Error('Posição da fila inicial não encontrada.');
+            item.append(`Fila ${initialPosition === null ? 'concluída' : initialPosition} (R$ ${amount}) — ${purchasedPositions} ${purchasedPositions === 1 ? 'posição' : 'posições'} • R$ ${amount * purchasedPositions} `);
             const approved = document.createElement('button');
             approved.type = 'button';
-            const queueApproved = cycleApproved || amount === 10 || consolidatedQueue;
+            const queueApproved = cycleApproved || amount === 10;
             approved.className = queueApproved ? 'cycle-approved' : 'adm-btn-aprovar';
             approved.textContent = queueApproved ? 'Aprovado' : 'Aprovar';
             approved.disabled = queueApproved || adminCyclesSaving;
@@ -3214,11 +3495,27 @@
           });
         }
         const repurchaseCell = addCell();
-        entries.forEach(({ amount, position, purchaseId, positionIndex, approvedAt, entryType, repurchaseApproved, consolidatedQueue, repurchaseReady }) => {
+        entries.filter((entry) => entry.amount !== 5 || (entry.entryType === 'reentry' && entry.manualRetro))
+          .forEach(({ amount, position, purchaseId, positionIndex, approvedAt, entryType, repurchaseApproved, consolidatedQueue, repurchaseReady, stage3Approved }) => {
           const item = document.createElement('div');
           item.className = 'cycle-item cycle-queue-item';
           const button = document.createElement('button');
           button.type = 'button';
+          if (amount === 5) {
+            const rank = position === null ? null : retroQueueRanks.get(getCycleReceiverKey(userEmail,
+              { entryType, purchaseId, positionIndex, approvedAt }, amount));
+            if (rank === undefined) throw new Error('Posição da retroalimentação não encontrada.');
+            item.append(`Fila ${rank === null ? 'concluída' : rank} — `);
+            button.className = stage3Approved ? 'cycle-approved' : 'adm-btn-aprovar';
+            button.textContent = stage3Approved ? 'Aprovado' : 'Aprovar';
+            button.disabled = stage3Approved || adminCyclesSaving;
+            if (!stage3Approved) button.addEventListener('click', () => approveCyclePurchase(purchaseId, {
+              email: user.email, entryId: purchaseId, approvedAt
+            }, 'stage3'));
+            item.append(button);
+            repurchaseCell.append(item);
+            return;
+          }
           button.className = repurchaseApproved ? 'cycle-approved' : 'adm-btn-aprovar';
           button.textContent = repurchaseApproved ? 'Aprovado' : 'Aprovar';
           button.disabled = repurchaseApproved || adminCyclesSaving || (amount === 10 && entryType === 'reentry') ||
@@ -3239,6 +3536,7 @@
           [JSON.stringify([entry.sourceType, entry.sourceId, entry.sourcePositionIndex]), entry]
         ));
         entries.forEach(({ amount, purchasedPositions, purchaseId, positionIndex, entryType, repurchaseApproved, consolidatedQueue }) => {
+          if (amount === 5) return;
           const item = document.createElement('div');
           item.className = 'cycle-item cycle-queue-item cycle-stage3-item';
           const next = reentries.get(JSON.stringify([entryType, purchaseId, positionIndex]));
@@ -3482,15 +3780,13 @@
 
     function getActiveQueueEntries(entries, amount) {
       if (!Array.isArray(entries)) return [];
-      if (amount !== 5) return entries;
-      return entries
-        .filter((entry) => entry.blocked !== true)
-        .map((entry, index) => ({ ...entry, position: index + 1 }));
+      return entries;
     }
 
     function renderQueueSummary(queues, amount) {
       const summary = document.querySelector('#queue-my-positions');
-      const first = getActiveQueueEntries(queues[amount], amount)[0];
+      const first = getActiveQueueEntries(queues[amount], amount)
+        .find((entry) => (entry.entryType === 'reentry' ? 'reentry' : 'purchase') === queueTab);
       if (!first) {
         summary.textContent = 'Nenhuma pessoa na fila no momento.';
         return;
@@ -3498,18 +3794,22 @@
       const name = document.createElement('span');
       name.className = 'queue-recipient-name';
       name.textContent = first.name;
-      summary.replaceChildren(name, document.createTextNode(' está recebendo.'));
+      summary.replaceChildren(name, document.createTextNode(amount === 5
+        ? ` é a primeira posição da ${queueTab === 'reentry' ? 'Retroalimentação' : 'Fila Inicial'}.` : ' está recebendo.'));
     }
 
     function renderQueueList(entries, amount) {
       const list = document.querySelector('#queue-list');
       const activeEntries = getActiveQueueEntries(entries, amount);
-      const visibleEntries = onlyMyQueueEntries ? activeEntries.filter((entry) => entry.isMine) : activeEntries;
+      const tabEntries = activeEntries.filter((entry) => (entry.entryType === 'reentry' ? 'reentry' : 'purchase') === queueTab);
+      const visibleEntries = onlyMyQueueEntries ? tabEntries.filter((entry) => entry.isMine) : tabEntries;
       list.replaceChildren();
       if (!visibleEntries.length) {
         list.textContent = onlyMyQueueEntries
           ? 'Você não possui posições nesta fila.'
-          : `Ainda não há nomes na fila de R$ ${amount}. Aparecem aqui quando o pagamento é aprovado.`;
+          : queueTab === 'reentry'
+            ? `Ainda não há posições de retroalimentação na fila de R$ ${amount}.`
+            : `Ainda não há nomes na fila de R$ ${amount}. Aparecem aqui quando o pagamento é aprovado.`;
         return;
       }
       const ol = document.createElement('ol');
@@ -3519,6 +3819,35 @@
         const purchasedPositions = entry.purchasedPositions ?? 1;
         li.textContent = `${entry.position}º — ${entry.name}${entry.isMine ? ' (você)' : ''} (vai receber ${purchasedPositions} ${purchasedPositions === 1 ? 'posição' : 'posições'})`;
         if (entry.isMine) li.className = 'queue-mine';
+        ol.append(li);
+      });
+      list.append(ol);
+    }
+
+    function renderQueueHistory(history, amount) {
+      const section = document.querySelector('#queue-retro-history');
+      const list = document.querySelector('#queue-retro-history-list');
+      section.hidden = queueTab !== 'reentry' || ![5, 10].includes(amount);
+      if (section.hidden) return;
+      if (!Array.isArray(history)) throw new Error('Histórico da retroalimentação inválido.');
+      list.replaceChildren();
+      if (!history.length) {
+        list.textContent = 'Você ainda não possui histórico de retroalimentação.';
+        return;
+      }
+      const ol = document.createElement('ol');
+      ol.className = 'queue-entries';
+      [...history].sort((a, b) => b.approvedAt - a.approvedAt).forEach((entry) => {
+        if (!Number.isSafeInteger(entry.approvedAt) || entry.approvedAt < 1 ||
+            !Number.isSafeInteger(entry.purchasedPositions) || entry.purchasedPositions < 1 ||
+            !['aguardando', 'concluida', 'removida'].includes(entry.status) ||
+            (entry.status === 'aguardando' && (!Number.isSafeInteger(entry.position) || entry.position < 1))) {
+          throw new Error('Registro do histórico de retroalimentação inválido.');
+        }
+        const li = document.createElement('li');
+        const status = entry.status === 'aguardando' ? `${entry.position}º na fila`
+          : entry.status === 'concluida' ? 'Concluída' : 'Removida';
+        li.textContent = `${new Date(entry.approvedAt).toLocaleString('pt-BR')} — ${status} — ${entry.purchasedPositions} ${entry.purchasedPositions === 1 ? 'posição' : 'posições'}`;
         ol.append(li);
       });
       list.append(ol);
@@ -3581,13 +3910,17 @@
       try {
         const data = await request('/api/queues');
         if (requestVersion !== queueRequestVersion) return;
-        const entries = data[String(amount)] || [];
-        renderQueueSummary(data, amount);
-        loadedQueue = { entries, amount };
+        const entries = amount === 5 ? [...data['5'], ...data.retro5] : data[String(amount)];
+        if (!Array.isArray(entries)) throw new Error('Dados da fila inválidos.');
+        renderQueueSummary({ [amount]: entries }, amount);
+        const history = amount === 5 ? data.retro5History : data.retro10History;
+        loadedQueue = { entries, amount, history };
         renderQueueList(entries, amount);
+        renderQueueHistory(history, amount);
       } catch (error) {
         if (requestVersion !== queueRequestVersion) return;
         loadedQueue = null;
+        document.querySelector('#queue-retro-history').hidden = true;
         list.textContent = `Não foi possível carregar a fila: ${error.message}`;
       } finally {
         if (requestVersion === queueRequestVersion) queueRequestInProgress = false;
@@ -3874,8 +4207,9 @@
       positionQuantityChoices[0].focus();
     }
 
-    async function openPixPaymentScreen(quantity) {
+    async function openPixPaymentScreen(quantity, registeredPlan = null) {
       clearPaymentWaitTimers();
+      positionPurchaseAlreadyRegistered = registeredPlan !== null;
       let positionValue = selectedPositionValue;
       let stateLoadError = null;
       try {
@@ -3941,7 +4275,7 @@
         positionConfirmationStatus.dataset.status = 'error';
         positionConfirmationStatus.textContent = `Não foi possível verificar o tempo de espera: ${stateLoadError.message}`;
       }
-      if (!stage3CheckoutLockActive && positionPurchaseCooldownUntil > Date.now()) {
+      if (!positionPurchaseAlreadyRegistered && !stage3CheckoutLockActive && positionPurchaseCooldownUntil > Date.now()) {
         startPaymentWaitFlow(
           positionPurchaseCooldownStartedAt,
           positionPurchaseCooldownUntil,
@@ -3956,7 +4290,14 @@
           totalAmount
         }
       }));
-      loadPaymentPlan(totalAmount, currentPixPlanId);
+      if (registeredPlan) {
+        applyPixPaymentData({ detail: {
+          planId: currentPixPlanId, qrCodeSrc: registeredPlan.qrCodeSrc,
+          copyPasteCode: registeredPlan.copyPasteCode, checkoutUrl: registeredPlan.checkout_url
+        } });
+      } else {
+        loadPaymentPlan(totalAmount, currentPixPlanId);
+      }
       if (paymentWaitFlowActive) {
         positionPaymentCountdown.focus();
       } else {
@@ -4020,10 +4361,10 @@
       pixCopyButton.disabled = !copyPasteCode;
       const isConfigured = checkoutConfigured || Boolean(qrCodeSrc && copyPasteCode);
       if (!paymentWaitFlowActive && !positionConfirmationInProgress) {
-        positionConfirmButton.disabled = !isConfigured || !paymentStateVerified;
+        positionConfirmButton.disabled = positionPurchaseAlreadyRegistered || !isConfigured || !paymentStateVerified;
       }
       if (manualCycleLockActive) {
-        manualPixReady = (stage3CheckoutLockActive ? checkoutConfigured : isConfigured) && paymentStateVerified;
+        manualPixReady = isConfigured && paymentStateVerified;
         if (!paymentWaitFlowActive && !positionConfirmationInProgress) {
           positionConfirmButton.disabled = !manualPixReady || stage3CheckoutPending;
         }
@@ -4032,11 +4373,15 @@
       if (stage3CheckoutLockActive) {
         positionConfirmButton.textContent = 'Já paguei — enviar ao ADM';
         positionPaymentNotice.hidden = false;
-        positionPaymentNotice.textContent = checkoutConfigured
-          ? 'Abra o checkout e, após pagar, informe o pagamento para análise do ADM.'
-          : 'O checkout deste valor ainda não foi configurado pelo ADM.';
+        positionPaymentNotice.textContent = isConfigured
+          ? 'Faça o pagamento e informe ao ADM após pagar.'
+          : 'O checkout ou Pix deste valor ainda não foi configurado pelo ADM.';
         positionConfirmationStatus.textContent = stage3CheckoutPending ? 'Solicitação enviada. Aguarde a decisão do ADM.'
           : stage3CheckoutRejected ? 'Solicitação recusada. Verifique o pagamento e envie novamente.' : '';
+      } else if (positionPurchaseAlreadyRegistered) {
+        positionConfirmButton.disabled = true;
+        positionConfirmButton.textContent = 'Solicitação enviada';
+        positionConfirmationStatus.textContent = 'Envie o comprovante ao ADM e aguarde a aprovação.';
       } else if (checkoutConfigured) {
         positionPaymentNotice.hidden = false;
         positionPaymentNotice.textContent = 'Confirme para continuar para o checkout.';
@@ -4072,6 +4417,7 @@
       positionPaymentCloseButton.hidden = false;
       positionPaymentLogoutButton.hidden = true;
       manualPixReady = false;
+      positionPurchaseAlreadyRegistered = false;
       stage3CheckoutLink.hidden = true;
       positionConfirmButton.textContent = 'Confirmar';
       positionConfirmationStatus.textContent = '';
@@ -4107,13 +4453,13 @@
     }
 
    async function confirmPositionPurchase() {
-      if (positionConfirmationInProgress || positionConfirmButton.disabled) return;
+      if (positionPurchaseAlreadyRegistered || positionConfirmationInProgress || positionConfirmButton.disabled) return;
       const quantity = currentPositionQuantity;
       const positionValue = selectedPositionValue;
       if (
         !Number.isInteger(quantity) ||
         quantity < 1 ||
-        (!manualCycleLockActive && quantity > 3) ||
+        (!depositLockActive && quantity > 2) ||
         (manualCycleLockActive && (!manualPixReady || quantity !== depositRequirement.quantity ||
           positionValue !== depositRequirement.unitValue)) ||
         ![5, 10].includes(positionValue) ||
@@ -4132,7 +4478,7 @@
           await request('/api/positions', {
             method: 'POST',
             body: JSON.stringify({ amount: quantity, positionValue, confirmationId: currentPositionConfirmationId,
-              requireCheckout: true, unlockDeclaration: true })
+              requireCheckout: Boolean(currentCheckoutUrl), unlockDeclaration: true })
           });
           stage3CheckoutPending = true;
           positionConfirmationStatus.dataset.status = '';
@@ -4276,18 +4622,22 @@
 
     function updatePositionQuantity() {
       const quantityValue = positionQuantityInput.value;
-      const validQuantity = /^[1-3]$/.test(quantityValue);
+      const allowThree = depositLockActive && depositRequirement.quantity === 3;
+      positionQuantityInput.max = allowThree ? '3' : '2';
+      const validQuantity = /^[1-2]$/.test(quantityValue) || (allowThree && quantityValue === '3');
       const quantity = validQuantity ? Number(quantityValue) : 0;
       const remainingPositions = Math.max(0, dailyPositionLimit - dailyPositionCount);
       positionDailyCount.textContent = `${dailyPositionCount} de ${dailyPositionLimit} posições compradas hoje`;
       positionQuantityChoices.forEach((button) => {
+        if (button.dataset.quantityChoice === '3') button.hidden = !allowThree;
         button.setAttribute('aria-pressed', String(button.dataset.quantityChoice === quantityValue));
       });
 
       if (remainingPositions === 0 && !depositLockActive) {
         positionQuantityError.textContent = 'O limite de posição diária acabou. Tente novamente amanhã.';
       } else if (quantityValue && !validQuantity) {
-        positionQuantityError.textContent = 'Informe um número inteiro de 1 a 3.';
+        positionQuantityError.textContent = allowThree
+          ? 'Informe um número inteiro de 1 a 3.' : 'Informe 1 ou 2 posições.';
       } else if (validQuantity && quantity > remainingPositions && !depositLockActive) {
         positionQuantityError.textContent = `Você só pode comprar mais ${remainingPositions} posição(ões) hoje. O limite diário é de 15 posições.`;
       } else {
@@ -4876,8 +5226,7 @@
       } else if (event.detail.action === 'Link de indicação') {
         openReferrals();
       } else if (event.detail.action === 'Recompromisso') {
-        renderRecommitment();
-        if (!recommitmentDialog.open) recommitmentDialog.showModal();
+        openRecommitmentArt();
       }
     });
     menuDropdown.querySelectorAll('[data-menu-action]').forEach((option) => {
@@ -4927,6 +5276,10 @@
       queueRequestVersion += 1;
       queueRequestInProgress = false;
       onlyMyQueueEntries = false;
+      queueTab = 'purchase';
+      queueRetroView.hidden = true;
+      document.querySelectorAll('[data-queue-tab]').forEach((tab) =>
+        tab.setAttribute('aria-selected', String(tab.dataset.queueTab === 'purchase')));
       loadedQueue = null;
       queueMyQueuesButton.textContent = 'Minhas Filas';
       queueMyQueuesButton.setAttribute('aria-pressed', 'false');
@@ -4952,6 +5305,25 @@
       if (loadedQueue) renderQueueList(loadedQueue.entries, loadedQueue.amount);
     });
     queueDialog.addEventListener('close', showQueueSelection);
+    document.querySelectorAll('[data-queue-tab]').forEach((tab) => {
+      tab.addEventListener('click', () => {
+        queueTab = tab.dataset.queueTab;
+        document.querySelectorAll('[data-queue-tab]').forEach((item) => item.setAttribute('aria-selected', String(item === tab)));
+        const selected = queueOptionButtons.some((option) => option.getAttribute('aria-pressed') === 'true');
+        queueRetroView.hidden = true;
+        queueSelectionView.hidden = selected;
+        queueDetailsView.hidden = !selected;
+        queueTitle.hidden = selected;
+        queueBackButton.hidden = !selected;
+        queueSelectionStatus.hidden = !selected;
+        queueHeader.classList.toggle('is-selected', selected);
+        if (loadedQueue) {
+          renderQueueSummary({ [loadedQueue.amount]: loadedQueue.entries }, loadedQueue.amount);
+          renderQueueList(loadedQueue.entries, loadedQueue.amount);
+          renderQueueHistory(loadedQueue.history, loadedQueue.amount);
+        }
+      });
+    });
     window.addEventListener('pageshow', async (event) => {
       if (event.persisted && queueDialog.open) queueDialog.close();
       if (!event.persisted) return;
@@ -5123,17 +5495,27 @@
         }
         const result = await request('/api/positions', {
           method: 'POST',
-          body: JSON.stringify({ amount: quantity, positionValue, confirmationId, requireCheckout: true })
+          body: JSON.stringify({ amount: quantity, positionValue, confirmationId, requirePayment: true })
         });
-        if (typeof result.checkout_url !== 'string' || !/^https?:\/\//i.test(result.checkout_url) ||
-            !['http:', 'https:'].includes(new URL(result.checkout_url).protocol)) {
-          throw new Error('O servidor retornou um link de checkout inválido.');
-        }
         const cooldownStartedAt = Number(result.positionPurchaseCooldownStartedAt);
         const cooldownUntil = Number(result.positionPurchaseCooldownUntil);
         if (!Number.isFinite(cooldownStartedAt) || !Number.isFinite(cooldownUntil) ||
             cooldownUntil <= cooldownStartedAt) {
           throw new Error('O servidor retornou um período de espera inválido.');
+        }
+        if (!result.checkout_url) {
+          if (!result.paymentPlan || result.paymentPlan.amount !== positionValue * quantity ||
+              !result.paymentPlan.qrCodeSrc || !result.paymentPlan.copyPasteCode) {
+            throw new Error('O servidor retornou uma configuração Pix inválida.');
+          }
+          positionPurchaseCooldownStartedAt = cooldownStartedAt;
+          positionPurchaseCooldownUntil = cooldownUntil;
+          await openPixPaymentScreen(quantity, result.paymentPlan);
+          return;
+        }
+        if (typeof result.checkout_url !== 'string' || !/^https?:\/\//i.test(result.checkout_url) ||
+            !['http:', 'https:'].includes(new URL(result.checkout_url).protocol)) {
+          throw new Error('O servidor retornou um link de checkout inválido.');
         }
         if (cooldownUntil > Date.now()) {
           startPaymentWaitFlow(cooldownStartedAt, cooldownUntil, false, 'quantity');
@@ -5190,7 +5572,7 @@
       if ((!depositLockActive && !recommitmentState.blocked && !recommitmentChecking) || currentAccountIsAdmin) return;
       const target = event.target instanceof Element ? event.target : null;
       if (!target) return;
-      if (target.closest('#recommitment-dialog, #logout-button')) return;
+      if (target.closest('#recommitment-dialog, #recommitment-art-dialog, #logout-button')) return;
       if (!recommitmentState.blocked && !recommitmentChecking && target.closest('#buy-dialog')) return;
       const action = target.closest('button, a, [role="button"], input[type="submit"]');
       if (!action) return;
