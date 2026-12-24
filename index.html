@@ -1221,12 +1221,12 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
             <article class="admin-plan-card"><h3>Total de Entradas (+)</h3><strong id="admin-cash-entries">Carregando...</strong></article>
             <article class="admin-plan-card"><h3>Total de Saídas (-)</h3><strong id="admin-cash-exits">Carregando...</strong></article>
           </div>
-          <button id="admin-cash-automatic" class="admin-tab" type="button" aria-pressed="false" disabled>Modo Automático: DESATIVADO</button>
+          <button id="admin-cash-automatic" class="admin-tab" type="button" aria-pressed="false" disabled>Configuração automática anterior: DESATIVADA</button>
           <button id="admin-cash-automatic-ten" class="admin-tab" type="button" aria-pressed="false" disabled>Separar automático de R$ 10</button>
           <button id="admin-cash-reset-tests" class="admin-cash-reset" type="button" disabled>Zerar testes (Caixa e Saldos)</button>
           <p id="admin-cash-automatic-status" role="status" aria-live="polite"></p>
           <p id="admin-cash-automatic-ten-status" role="status" aria-live="polite"></p>
-          <p>O saldo considera entradas e saídas registradas, inclusive compras aprovadas; saídas antigas não registradas não estão incluídas. O automático exige saldo disponível para a primeira posição e, se separado, preserva a reserva de R$ 10. O histórico mostra até 100 movimentações recentes.</p>
+          <p>O saldo considera entradas e saídas registradas, inclusive compras aprovadas; saídas antigas não registradas não estão incluídas. As filas estão em modo manual. Quando separado, o caixa de R$ 10 usa sua própria reserva. O histórico mostra até 100 movimentações recentes.</p>
           <form id="admin-cash-adjustment" class="cash-form admin-section">
             <h3>Ajuste de caixa</h3>
             <p>Registre somente valores comprovados. O ajuste altera o saldo sem apagar o histórico; não representa uma compra.</p>
@@ -1578,10 +1578,10 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         <div class="position-quantity-choices" role="group" aria-label="Quantidade de posições">
           <button class="position-quantity-choice" type="button" data-quantity-choice="1" aria-pressed="false">1</button>
           <button class="position-quantity-choice" type="button" data-quantity-choice="2" aria-pressed="false">2</button>
-          <button class="position-quantity-choice" type="button" data-quantity-choice="3" aria-pressed="false">3</button>
+          <button class="position-quantity-choice" type="button" data-quantity-choice="3" aria-pressed="false" hidden>3</button>
         </div>
-        <label class="position-quantity-field" for="position-quantity-input">Ou digite a quantidade (de 1 a 3)
-          <input id="position-quantity-input" type="number" inputmode="numeric" min="1" max="3" step="1" required>
+        <label class="position-quantity-field" for="position-quantity-input">Ou digite a quantidade
+          <input id="position-quantity-input" type="number" inputmode="numeric" min="1" max="2" step="1" required>
         </label>
         <p id="position-daily-count" class="position-daily-count" aria-live="polite"></p>
         <p id="position-quantity-error" class="position-quantity-error" role="alert" aria-live="polite"></p>
@@ -1709,6 +1709,11 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
           </form>
         </div>
       </div>
+      <div class="queue-tabs" role="tablist" aria-label="Tipo de fila">
+        <button class="queue-tab" type="button" role="tab" data-queue-tab="purchase" aria-selected="true">Fila Inicial</button>
+        <button class="queue-tab" type="button" role="tab" data-queue-tab="reentry" aria-selected="false">Retroalimentação</button>
+      </div>
+      <p id="queue-retro-view" class="buy-dialog-description" hidden>Retroalimentação será disponibilizada em outra etapa.</p>
       <div id="queue-selection-view">
         <p class="buy-dialog-description">Escolha uma opção de fila.</p>
         <div class="buy-options" role="group" aria-label="Opções de fila">
@@ -1717,13 +1722,13 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         </div>
       </div>
       <div id="queue-details-view" hidden>
-        <div class="queue-tabs" role="tablist" aria-label="Tipo de fila">
-          <button class="queue-tab" type="button" role="tab" data-queue-tab="purchase" aria-selected="true">Primeira Fila</button>
-          <button class="queue-tab" type="button" role="tab" data-queue-tab="reentry" aria-selected="false">Retroalimentação</button>
-        </div>
         <button id="queue-my-queues" class="buy-dialog-close" type="button" aria-pressed="false">Minhas Filas</button>
         <p id="queue-my-positions" class="queue-selection-status" aria-live="polite"></p>
         <div id="queue-list" class="queue-list" aria-live="polite"></div>
+        <section id="queue-retro-history" hidden aria-labelledby="queue-retro-history-title">
+          <h3 id="queue-retro-history-title">Meu histórico de retroalimentação</h3>
+          <div id="queue-retro-history-list" aria-live="polite"></div>
+        </section>
       </div>
     </dialog>
 
@@ -1827,6 +1832,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
     const queueTitle = document.querySelector('#queue-dialog-title');
     const queueSelectionView = document.querySelector('#queue-selection-view');
     const queueDetailsView = document.querySelector('#queue-details-view');
+    const queueRetroView = document.querySelector('#queue-retro-view');
     const queueBackButton = document.querySelector('#queue-back');
     const queueMyQueuesButton = document.querySelector('#queue-my-queues');
     const queueSelectionStatus = document.querySelector('#queue-selection-status');
@@ -1871,6 +1877,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
     let currentPositionQuantity = 0;
     let currentPositionConfirmationId = '';
     let positionConfirmationInProgress = false;
+    let positionPurchaseAlreadyRegistered = false;
     let paymentPendingTimeout = null;
     let paymentCountdownInterval = null;
     let paymentCountdownSeconds = 120;
@@ -2634,7 +2641,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         document.querySelector('#admin-cash-balance').textContent =
           formatCashCents(BigInt(cash.totalEntriesCents) - BigInt(cash.totalExitsCents));
         cashAutomatic.setAttribute('aria-pressed', String(cash.automaticEnabled));
-        cashAutomatic.textContent = `Modo Automático: ${cash.automaticEnabled ? 'ATIVADO' : 'DESATIVADO'}`;
+        cashAutomatic.textContent = `Configuração automática anterior: ${cash.automaticEnabled ? 'ATIVADA' : 'DESATIVADA'}`;
         document.querySelector('#admin-cash-automatic-status').textContent = cash.automaticStatus || '';
         if (typeof cash.tenSupported !== 'boolean' || typeof cash.tenSeparated !== 'boolean' ||
             typeof cash.tenAutomaticEnabled !== 'boolean' ||
@@ -2644,15 +2651,15 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         tenCashSeparated = cash.tenSeparated;
         cashAutomaticTen.setAttribute('aria-pressed', String(cash.tenAutomaticEnabled));
         cashAutomaticTen.textContent = tenCashSeparated
-          ? `Automático de R$ 10: ${cash.tenAutomaticEnabled ? 'ATIVADO' : 'DESATIVADO'}`
-          : 'Separar e ativar automático de R$ 10';
+          ? `Configuração anterior de R$ 10: ${cash.tenAutomaticEnabled ? 'ATIVADA' : 'DESATIVADA'} (fila manual)`
+          : 'Separar caixa de R$ 10';
         const tenReserve = BigInt(cash.tenEntriesCents) - BigInt(cash.tenExitsCents);
         const generalBalance = BigInt(cash.totalEntriesCents) - BigInt(cash.totalExitsCents);
         const tenAvailable = tenReserve < generalBalance ? tenReserve : generalBalance;
         document.querySelector('#admin-cash-automatic-ten-status').textContent = !cash.tenSupported
-          ? 'Execute a migração do caixa de R$ 10 no Supabase antes de ativar. Até a separação, o automático atual pode processar as duas filas.'
+          ? 'Execute a migração do caixa de R$ 10 no Supabase antes de ativar. O automático conjunto está pausado.'
           : !tenCashSeparated
-            ? 'Caixa de R$ 10 ainda não separado. O automático atual pode processar as duas filas.'
+            ? 'Caixa de R$ 10 ainda não separado. O automático conjunto está pausado.'
             : `${cash.automaticTenStatus} Entradas: ${formatCashCents(cash.tenEntriesCents)}; saídas: ${formatCashCents(cash.tenExitsCents)}; reserva: ${formatCashCents(tenReserve)}; disponível: ${formatCashCents(tenAvailable > 0n ? tenAvailable : 0n)}.`;
         renderCashRows(document.querySelector('#admin-cash-history-body'), cash.entries);
         document.querySelector('#admin-cash-history-wrap').hidden = cash.entries.length === 0;
@@ -3546,7 +3553,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         if (entry.position === null) return false;
         if (amount !== 5) return true;
         const owner = usersByEmail.get(String(entry.email || '').trim().toLowerCase());
-        return !(owner && owner.depositLock && owner.depositLock.active);
+        return entry.initialQueuePurchase === true && !(owner && owner.depositLock && owner.depositLock.active);
       });
       return receiver ? getCycleReceiverKey(receiver.email, receiver, amount) : null;
     }
@@ -3557,6 +3564,12 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         throw new Error('Os dados das filas ou dos usuários estão em formato inválido.');
       }
       const currentReceiverKey = getCurrentCycleReceiverKey(overview, selectedCycle);
+      const initialQueueRanks = new Map(overview.queueList[5]
+        .filter((entry) => entry.initialQueuePurchase === true)
+        .map((entry, index) => [getCycleReceiverKey(entry.email, entry, 5), index + 1]));
+      const retroQueueRanks = new Map(overview.queueList[5]
+        .filter((entry) => entry.entryType === 'reentry' && entry.manualRetro === true)
+        .map((entry, index) => [getCycleReceiverKey(entry.email, entry, 5), index + 1]));
       const queuesByEmail = new Map();
       const queueRanks = new Map();
       [5, 10].forEach((amount) => overview.cycleQueueList[amount].forEach((entry) => {
@@ -3587,9 +3600,10 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
           purchaseId: entry.purchaseId, positionIndex: entry.purchasePositionIndex,
           cycleApproved: entry.cycleApproved || entry.entryType === 'reentry', approvedAt: entry.approvedAt,
           entryType: entry.entryType, repurchaseApproved: entry.repurchaseApproved,
+          initialQueuePurchase: entry.initialQueuePurchase === true,
           consolidatedQueue: entry.consolidatedQueue === true, repurchaseReady: entry.repurchaseReady === true,
           sourceType: entry.sourceType, sourceId: entry.sourceId, sourcePositionIndex: entry.sourcePositionIndex,
-          stage3Approved: entry.stage3Approved, deleted: entry.deleted === true
+          stage3Approved: entry.stage3Approved, manualRetro: entry.manualRetro === true, deleted: entry.deleted === true
         });
         if (entry.position !== null) {
           const rank = { position: entry.position, approvedAt: Number(entry.approvedAt) || 0 };
@@ -3626,6 +3640,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         const userEmail = String(user.email || '').trim().toLowerCase();
         const allEntries = queuesByEmail.get(userEmail) || [];
         const entries = allEntries.filter((entry) => !entry.deleted);
+        const initialEntries = entries.filter((entry) => entry.amount !== 5 || entry.initialQueuePurchase);
         if (entries.length) {
           identity.className = 'cycle-identities';
           entries.forEach((entry) => {
@@ -3651,16 +3666,20 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         } else {
           identity.textContent = user.name || 'Sem nome';
         }
-        if (!entries.length) {
+        if (!initialEntries.length) {
           queueCell.append('Sem posição na fila');
         } else {
-          entries.forEach(({ amount, position, purchasedPositions, purchaseId, positionIndex, cycleApproved, approvedAt, entryType, consolidatedQueue }) => {
+          initialEntries.forEach(({ amount, position, purchasedPositions, purchaseId, positionIndex, cycleApproved, approvedAt, entryType, consolidatedQueue }) => {
             const item = document.createElement('div');
             item.className = 'cycle-item cycle-queue-item';
-            item.append(`Fila ${position === null ? 'concluída' : position} (R$ ${amount}) — ${purchasedPositions} ${purchasedPositions === 1 ? 'posição' : 'posições'} • R$ ${amount * purchasedPositions} `);
+            const initialPosition = amount === 5 && position !== null
+              ? initialQueueRanks.get(getCycleReceiverKey(userEmail, { entryType, purchaseId, positionIndex, approvedAt }, amount))
+              : position;
+            if (initialPosition === undefined) throw new Error('Posição da fila inicial não encontrada.');
+            item.append(`Fila ${initialPosition === null ? 'concluída' : initialPosition} (R$ ${amount}) — ${purchasedPositions} ${purchasedPositions === 1 ? 'posição' : 'posições'} • R$ ${amount * purchasedPositions} `);
             const approved = document.createElement('button');
             approved.type = 'button';
-            const queueApproved = cycleApproved || amount === 10 || consolidatedQueue;
+            const queueApproved = cycleApproved || amount === 10;
             approved.className = queueApproved ? 'cycle-approved' : 'adm-btn-aprovar';
             approved.textContent = queueApproved ? 'Aprovado' : 'Aprovar';
             approved.disabled = queueApproved || adminCyclesSaving;
@@ -3678,11 +3697,27 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
           });
         }
         const repurchaseCell = addCell();
-        entries.forEach(({ amount, position, purchaseId, positionIndex, approvedAt, entryType, repurchaseApproved, consolidatedQueue, repurchaseReady }) => {
+        entries.filter((entry) => entry.amount !== 5 || (entry.entryType === 'reentry' && entry.manualRetro))
+          .forEach(({ amount, position, purchaseId, positionIndex, approvedAt, entryType, repurchaseApproved, consolidatedQueue, repurchaseReady, stage3Approved }) => {
           const item = document.createElement('div');
           item.className = 'cycle-item cycle-queue-item';
           const button = document.createElement('button');
           button.type = 'button';
+          if (amount === 5) {
+            const rank = position === null ? null : retroQueueRanks.get(getCycleReceiverKey(userEmail,
+              { entryType, purchaseId, positionIndex, approvedAt }, amount));
+            if (rank === undefined) throw new Error('Posição da retroalimentação não encontrada.');
+            item.append(`Fila ${rank === null ? 'concluída' : rank} — `);
+            button.className = stage3Approved ? 'cycle-approved' : 'adm-btn-aprovar';
+            button.textContent = stage3Approved ? 'Aprovado' : 'Aprovar';
+            button.disabled = stage3Approved || adminCyclesSaving;
+            if (!stage3Approved) button.addEventListener('click', () => approveCyclePurchase(purchaseId, {
+              email: user.email, entryId: purchaseId, approvedAt
+            }, 'stage3'));
+            item.append(button);
+            repurchaseCell.append(item);
+            return;
+          }
           button.className = repurchaseApproved ? 'cycle-approved' : 'adm-btn-aprovar';
           button.textContent = repurchaseApproved ? 'Aprovado' : 'Aprovar';
           button.disabled = repurchaseApproved || adminCyclesSaving || (amount === 10 && entryType === 'reentry') ||
@@ -3703,6 +3738,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
           [JSON.stringify([entry.sourceType, entry.sourceId, entry.sourcePositionIndex]), entry]
         ));
         entries.forEach(({ amount, purchasedPositions, purchaseId, positionIndex, entryType, repurchaseApproved, consolidatedQueue }) => {
+          if (amount === 5) return;
           const item = document.createElement('div');
           item.className = 'cycle-item cycle-queue-item cycle-stage3-item';
           const next = reentries.get(JSON.stringify([entryType, purchaseId, positionIndex]));
@@ -3946,15 +3982,13 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
 
     function getActiveQueueEntries(entries, amount) {
       if (!Array.isArray(entries)) return [];
-      if (amount !== 5) return entries;
-      return entries
-        .filter((entry) => entry.blocked !== true)
-        .map((entry, index) => ({ ...entry, position: index + 1 }));
+      return entries;
     }
 
     function renderQueueSummary(queues, amount) {
       const summary = document.querySelector('#queue-my-positions');
-      const first = getActiveQueueEntries(queues[amount], amount)[0];
+      const first = getActiveQueueEntries(queues[amount], amount)
+        .find((entry) => (entry.entryType === 'reentry' ? 'reentry' : 'purchase') === queueTab);
       if (!first) {
         summary.textContent = 'Nenhuma pessoa na fila no momento.';
         return;
@@ -3962,7 +3996,8 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       const name = document.createElement('span');
       name.className = 'queue-recipient-name';
       name.textContent = first.name;
-      summary.replaceChildren(name, document.createTextNode(' está recebendo.'));
+      summary.replaceChildren(name, document.createTextNode(amount === 5
+        ? ` é a primeira posição da ${queueTab === 'reentry' ? 'Retroalimentação' : 'Fila Inicial'}.` : ' está recebendo.'));
     }
 
     function renderQueueList(entries, amount) {
@@ -3986,6 +4021,35 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         const purchasedPositions = entry.purchasedPositions ?? 1;
         li.textContent = `${entry.position}º — ${entry.name}${entry.isMine ? ' (você)' : ''} (vai receber ${purchasedPositions} ${purchasedPositions === 1 ? 'posição' : 'posições'})`;
         if (entry.isMine) li.className = 'queue-mine';
+        ol.append(li);
+      });
+      list.append(ol);
+    }
+
+    function renderQueueHistory(history, amount) {
+      const section = document.querySelector('#queue-retro-history');
+      const list = document.querySelector('#queue-retro-history-list');
+      section.hidden = queueTab !== 'reentry' || ![5, 10].includes(amount);
+      if (section.hidden) return;
+      if (!Array.isArray(history)) throw new Error('Histórico da retroalimentação inválido.');
+      list.replaceChildren();
+      if (!history.length) {
+        list.textContent = 'Você ainda não possui histórico de retroalimentação.';
+        return;
+      }
+      const ol = document.createElement('ol');
+      ol.className = 'queue-entries';
+      [...history].sort((a, b) => b.approvedAt - a.approvedAt).forEach((entry) => {
+        if (!Number.isSafeInteger(entry.approvedAt) || entry.approvedAt < 1 ||
+            !Number.isSafeInteger(entry.purchasedPositions) || entry.purchasedPositions < 1 ||
+            !['aguardando', 'concluida', 'removida'].includes(entry.status) ||
+            (entry.status === 'aguardando' && (!Number.isSafeInteger(entry.position) || entry.position < 1))) {
+          throw new Error('Registro do histórico de retroalimentação inválido.');
+        }
+        const li = document.createElement('li');
+        const status = entry.status === 'aguardando' ? `${entry.position}º na fila`
+          : entry.status === 'concluida' ? 'Concluída' : 'Removida';
+        li.textContent = `${new Date(entry.approvedAt).toLocaleString('pt-BR')} — ${status} — ${entry.purchasedPositions} ${entry.purchasedPositions === 1 ? 'posição' : 'posições'}`;
         ol.append(li);
       });
       list.append(ol);
@@ -4048,13 +4112,17 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       try {
         const data = await request('/api/queues');
         if (requestVersion !== queueRequestVersion) return;
-        const entries = data[String(amount)] || [];
-        renderQueueSummary(data, amount);
-        loadedQueue = { entries, amount };
+        const entries = amount === 5 ? [...data['5'], ...data.retro5] : data[String(amount)];
+        if (!Array.isArray(entries)) throw new Error('Dados da fila inválidos.');
+        renderQueueSummary({ [amount]: entries }, amount);
+        const history = amount === 5 ? data.retro5History : data.retro10History;
+        loadedQueue = { entries, amount, history };
         renderQueueList(entries, amount);
+        renderQueueHistory(history, amount);
       } catch (error) {
         if (requestVersion !== queueRequestVersion) return;
         loadedQueue = null;
+        document.querySelector('#queue-retro-history').hidden = true;
         list.textContent = `Não foi possível carregar a fila: ${error.message}`;
       } finally {
         if (requestVersion === queueRequestVersion) queueRequestInProgress = false;
@@ -4346,8 +4414,9 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       positionQuantityChoices[0].focus();
     }
 
-    async function openPixPaymentScreen(quantity) {
+    async function openPixPaymentScreen(quantity, registeredPlan = null) {
       clearPaymentWaitTimers();
+      positionPurchaseAlreadyRegistered = registeredPlan !== null;
       let positionValue = selectedPositionValue;
       let stateLoadError = null;
       try {
@@ -4413,7 +4482,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         positionConfirmationStatus.dataset.status = 'error';
         positionConfirmationStatus.textContent = `Não foi possível verificar o tempo de espera: ${stateLoadError.message}`;
       }
-      if (!stage3CheckoutLockActive && positionPurchaseCooldownUntil > Date.now()) {
+      if (!positionPurchaseAlreadyRegistered && !stage3CheckoutLockActive && positionPurchaseCooldownUntil > Date.now()) {
         startPaymentWaitFlow(
           positionPurchaseCooldownStartedAt,
           positionPurchaseCooldownUntil,
@@ -4428,7 +4497,14 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
           totalAmount
         }
       }));
-      loadPaymentPlan(totalAmount, currentPixPlanId);
+      if (registeredPlan) {
+        applyPixPaymentData({ detail: {
+          planId: currentPixPlanId, qrCodeSrc: registeredPlan.qrCodeSrc,
+          copyPasteCode: registeredPlan.copyPasteCode, checkoutUrl: registeredPlan.checkout_url
+        } });
+      } else {
+        loadPaymentPlan(totalAmount, currentPixPlanId);
+      }
       if (paymentWaitFlowActive) {
         positionPaymentCountdown.focus();
       } else {
@@ -4492,10 +4568,10 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       pixCopyButton.disabled = !copyPasteCode;
       const isConfigured = checkoutConfigured || Boolean(qrCodeSrc && copyPasteCode);
       if (!paymentWaitFlowActive && !positionConfirmationInProgress) {
-        positionConfirmButton.disabled = !isConfigured || !paymentStateVerified;
+        positionConfirmButton.disabled = positionPurchaseAlreadyRegistered || !isConfigured || !paymentStateVerified;
       }
       if (manualCycleLockActive) {
-        manualPixReady = (stage3CheckoutLockActive ? checkoutConfigured : isConfigured) && paymentStateVerified;
+        manualPixReady = isConfigured && paymentStateVerified;
         if (!paymentWaitFlowActive && !positionConfirmationInProgress) {
           positionConfirmButton.disabled = !manualPixReady || stage3CheckoutPending;
         }
@@ -4504,11 +4580,15 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       if (stage3CheckoutLockActive) {
         positionConfirmButton.textContent = 'Já paguei — enviar ao ADM';
         positionPaymentNotice.hidden = false;
-        positionPaymentNotice.textContent = checkoutConfigured
-          ? 'Abra o checkout e, após pagar, informe o pagamento para análise do ADM.'
-          : 'O checkout deste valor ainda não foi configurado pelo ADM.';
+        positionPaymentNotice.textContent = isConfigured
+          ? 'Faça o pagamento e informe ao ADM após pagar.'
+          : 'O checkout ou Pix deste valor ainda não foi configurado pelo ADM.';
         positionConfirmationStatus.textContent = stage3CheckoutPending ? 'Solicitação enviada. Aguarde a decisão do ADM.'
           : stage3CheckoutRejected ? 'Solicitação recusada. Verifique o pagamento e envie novamente.' : '';
+      } else if (positionPurchaseAlreadyRegistered) {
+        positionConfirmButton.disabled = true;
+        positionConfirmButton.textContent = 'Solicitação enviada';
+        positionConfirmationStatus.textContent = 'Envie o comprovante ao ADM e aguarde a aprovação.';
       } else if (checkoutConfigured) {
         positionPaymentNotice.hidden = false;
         positionPaymentNotice.textContent = 'Confirme para continuar para o checkout.';
@@ -4544,6 +4624,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       positionPaymentCloseButton.hidden = false;
       positionPaymentLogoutButton.hidden = true;
       manualPixReady = false;
+      positionPurchaseAlreadyRegistered = false;
       stage3CheckoutLink.hidden = true;
       positionConfirmButton.textContent = 'Confirmar';
       positionConfirmationStatus.textContent = '';
@@ -4579,13 +4660,13 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
     }
 
    async function confirmPositionPurchase() {
-      if (positionConfirmationInProgress || positionConfirmButton.disabled) return;
+      if (positionPurchaseAlreadyRegistered || positionConfirmationInProgress || positionConfirmButton.disabled) return;
       const quantity = currentPositionQuantity;
       const positionValue = selectedPositionValue;
       if (
         !Number.isInteger(quantity) ||
         quantity < 1 ||
-        (!manualCycleLockActive && quantity > 3) ||
+        (!depositLockActive && quantity > 2) ||
         (manualCycleLockActive && (!manualPixReady || quantity !== depositRequirement.quantity ||
           positionValue !== depositRequirement.unitValue)) ||
         ![5, 10].includes(positionValue) ||
@@ -4604,7 +4685,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
           await request('/api/positions', {
             method: 'POST',
             body: JSON.stringify({ amount: quantity, positionValue, confirmationId: currentPositionConfirmationId,
-              requireCheckout: true, unlockDeclaration: true })
+              requireCheckout: Boolean(currentCheckoutUrl), unlockDeclaration: true })
           });
           stage3CheckoutPending = true;
           positionConfirmationStatus.dataset.status = '';
@@ -4748,18 +4829,22 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
 
     function updatePositionQuantity() {
       const quantityValue = positionQuantityInput.value;
-      const validQuantity = /^[1-3]$/.test(quantityValue);
+      const allowThree = depositLockActive && depositRequirement.quantity === 3;
+      positionQuantityInput.max = allowThree ? '3' : '2';
+      const validQuantity = /^[1-2]$/.test(quantityValue) || (allowThree && quantityValue === '3');
       const quantity = validQuantity ? Number(quantityValue) : 0;
       const remainingPositions = Math.max(0, dailyPositionLimit - dailyPositionCount);
       positionDailyCount.textContent = `${dailyPositionCount} de ${dailyPositionLimit} posições compradas hoje`;
       positionQuantityChoices.forEach((button) => {
+        if (button.dataset.quantityChoice === '3') button.hidden = !allowThree;
         button.setAttribute('aria-pressed', String(button.dataset.quantityChoice === quantityValue));
       });
 
       if (remainingPositions === 0 && !depositLockActive) {
         positionQuantityError.textContent = 'O limite de posição diária acabou. Tente novamente amanhã.';
       } else if (quantityValue && !validQuantity) {
-        positionQuantityError.textContent = 'Informe um número inteiro de 1 a 3.';
+        positionQuantityError.textContent = allowThree
+          ? 'Informe um número inteiro de 1 a 3.' : 'Informe 1 ou 2 posições.';
       } else if (validQuantity && quantity > remainingPositions && !depositLockActive) {
         positionQuantityError.textContent = `Você só pode comprar mais ${remainingPositions} posição(ões) hoje. O limite diário é de 15 posições.`;
       } else {
@@ -5384,6 +5469,10 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       queueRequestVersion += 1;
       queueRequestInProgress = false;
       onlyMyQueueEntries = false;
+      queueTab = 'purchase';
+      queueRetroView.hidden = true;
+      document.querySelectorAll('[data-queue-tab]').forEach((tab) =>
+        tab.setAttribute('aria-selected', String(tab.dataset.queueTab === 'purchase')));
       loadedQueue = null;
       queueMyQueuesButton.textContent = 'Minhas Filas';
       queueMyQueuesButton.setAttribute('aria-pressed', 'false');
@@ -5413,7 +5502,19 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       tab.addEventListener('click', () => {
         queueTab = tab.dataset.queueTab;
         document.querySelectorAll('[data-queue-tab]').forEach((item) => item.setAttribute('aria-selected', String(item === tab)));
-        if (loadedQueue) renderQueueList(loadedQueue.entries, loadedQueue.amount);
+        const selected = queueOptionButtons.some((option) => option.getAttribute('aria-pressed') === 'true');
+        queueRetroView.hidden = true;
+        queueSelectionView.hidden = selected;
+        queueDetailsView.hidden = !selected;
+        queueTitle.hidden = selected;
+        queueBackButton.hidden = !selected;
+        queueSelectionStatus.hidden = !selected;
+        queueHeader.classList.toggle('is-selected', selected);
+        if (loadedQueue) {
+          renderQueueSummary({ [loadedQueue.amount]: loadedQueue.entries }, loadedQueue.amount);
+          renderQueueList(loadedQueue.entries, loadedQueue.amount);
+          renderQueueHistory(loadedQueue.history, loadedQueue.amount);
+        }
       });
     });
     window.addEventListener('pageshow', async (event) => {
@@ -5587,17 +5688,27 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         }
         const result = await request('/api/positions', {
           method: 'POST',
-          body: JSON.stringify({ amount: quantity, positionValue, confirmationId, requireCheckout: true })
+          body: JSON.stringify({ amount: quantity, positionValue, confirmationId, requirePayment: true })
         });
-        if (typeof result.checkout_url !== 'string' || !/^https?:\/\//i.test(result.checkout_url) ||
-            !['http:', 'https:'].includes(new URL(result.checkout_url).protocol)) {
-          throw new Error('O servidor retornou um link de checkout inválido.');
-        }
         const cooldownStartedAt = Number(result.positionPurchaseCooldownStartedAt);
         const cooldownUntil = Number(result.positionPurchaseCooldownUntil);
         if (!Number.isFinite(cooldownStartedAt) || !Number.isFinite(cooldownUntil) ||
             cooldownUntil <= cooldownStartedAt) {
           throw new Error('O servidor retornou um período de espera inválido.');
+        }
+        if (!result.checkout_url) {
+          if (!result.paymentPlan || result.paymentPlan.amount !== positionValue * quantity ||
+              !result.paymentPlan.qrCodeSrc || !result.paymentPlan.copyPasteCode) {
+            throw new Error('O servidor retornou uma configuração Pix inválida.');
+          }
+          positionPurchaseCooldownStartedAt = cooldownStartedAt;
+          positionPurchaseCooldownUntil = cooldownUntil;
+          await openPixPaymentScreen(quantity, result.paymentPlan);
+          return;
+        }
+        if (typeof result.checkout_url !== 'string' || !/^https?:\/\//i.test(result.checkout_url) ||
+            !['http:', 'https:'].includes(new URL(result.checkout_url).protocol)) {
+          throw new Error('O servidor retornou um link de checkout inválido.');
         }
         if (cooldownUntil > Date.now()) {
           startPaymentWaitFlow(cooldownStartedAt, cooldownUntil, false, 'quantity');
