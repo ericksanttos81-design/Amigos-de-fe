@@ -27,8 +27,13 @@ test('fila inicial inclui compras confirmadas e não processa recompras automati
   ];
   state.cycleReentries = [
     { id: 'reentry', sourceType: 'purchase', sourceId: 'reviewed', sourcePositionIndex: 0,
-      unitValue: 5, approvedAt: 5, cycleApproved: false }
+      unitValue: 5, approvedAt: 5, cycleApproved: false },
+    { id: 'completed', sourceType: 'purchase', sourceId: 'old-completed', sourcePositionIndex: 0,
+      unitValue: 5, approvedAt: 6, cycleApproved: false, stage3Approved: true },
+    { id: 'removed', sourceType: 'purchase', sourceId: 'old-removed', sourcePositionIndex: 0,
+      unitValue: 5, approvedAt: 7, cycleApproved: false }
   ];
+  state.cycleDeletions = [{ sourceType: 'reentry', sourceId: 'removed', positionIndex: 0, approvedAt: 7 }];
   await fs.writeFile(usersFilePath, JSON.stringify({
     cashAutomaticEnabled: true,
     users: {
@@ -88,7 +93,7 @@ test('fila inicial inclui compras confirmadas e não processa recompras automati
         get textContent() { return this._text + this.children.map((child) => typeof child === 'string' ? child : child.textContent).join(''); }
         set textContent(value) { this._text = value; this.children = []; }
         append(...children) { this.children.push(...children); }
-        replaceChildren(fragment) { this.children = fragment ? fragment.children : []; }
+        replaceChildren(fragment) { this._text = ''; this.children = fragment ? fragment.children : []; }
         closest() { return this.wrapper; }
         setAttribute(name, value) { this.attributes[name] = value; }
         addEventListener(name, callback) { this.listeners[name] = callback; }
@@ -99,9 +104,35 @@ test('fila inicial inclui compras confirmadas e não processa recompras automati
       const doc = { createElement: () => new Element(), createDocumentFragment: () => new Element(), querySelector: () => empty };
       const historySection = new Element();
       const historyList = new Element();
+      const legacySection = new Element();
+      const legacyList = new Element();
+      const legacyStart = html.indexOf('    function renderLegacyQueue(entries, amount) {');
       const historyStart = html.indexOf('    function renderQueueHistory(history, amount) {');
       const historyEnd = html.indexOf('    async function fetchPositionLocks()', historyStart);
-      assert.ok(historyStart !== -1 && historyEnd !== -1);
+      assert.ok(legacyStart !== -1 && historyStart !== -1 && historyEnd !== -1);
+      const legacyContext = {
+        queueTab: 'purchase', onlyMyQueueEntries: false,
+        document: {
+          querySelector: (selector) => selector === '#queue-legacy' ? legacySection : legacyList,
+          createElement: () => new Element()
+        }
+      };
+      const renderLegacy = vm.runInNewContext(`(${html.slice(legacyStart, historyStart).trim()})`, legacyContext);
+      const legacyEntries = [
+        { position: 2, name: 'Pessoa', isMine: true, entryType: 'purchase' },
+        { position: 4, name: 'Outra', isMine: false, entryType: 'reentry' }
+      ];
+      renderLegacy(legacyEntries, 5);
+      assert.equal(legacySection.hidden, false);
+      assert.match(legacyList.textContent, /2º na fila geral — Pessoa \(você\)/);
+      legacyContext.queueTab = 'reentry';
+      renderLegacy(legacyEntries, 5);
+      assert.match(legacyList.textContent, /4º na fila geral — Outra/);
+      legacyContext.onlyMyQueueEntries = true;
+      renderLegacy(legacyEntries, 5);
+      assert.match(legacyList.textContent, /Você não possui posições anteriores/);
+      renderLegacy([], 10);
+      assert.equal(legacySection.hidden, true);
       const historyContext = {
         queueTab: 'reentry',
         document: {
@@ -118,6 +149,8 @@ test('fila inicial inclui compras confirmadas e não processa recompras automati
       renderHistory([{ approvedAt: 3, purchasedPositions: 2, position: 2, status: 'aguardando' }], 10);
       assert.equal(historySection.hidden, false);
       assert.match(historyList.textContent, /2º na fila — 2 posições/);
+      renderHistory([{ approvedAt: 4, purchasedPositions: 1, position: 4, status: 'aguardando', legacy: true }], 5);
+      assert.match(historyList.textContent, /4º na fila geral — 1 posição — registro anterior ou de outro fluxo/);
       historyContext.queueTab = 'purchase';
       renderHistory([], 5);
       assert.equal(historySection.hidden, true);
@@ -125,12 +158,15 @@ test('fila inicial inclui compras confirmadas e não processa recompras automati
       const loadEnd = html.indexOf('    async function submitAuth(', loadStart);
       assert.ok(loadStart !== -1 && loadEnd !== -1);
       const retro10History = [{ approvedAt: 3, purchasedPositions: 2, position: 2, status: 'aguardando' }];
+      let queueResponse = { 10: [], retro10History };
       let renderedHistory;
+      let renderedLegacy;
       const loadContext = {
         queueRequestVersion: 0, queueRequestInProgress: false, loadedQueue: null,
         document: { querySelector: () => ({}) },
-        request: async () => ({ 10: [], retro10History }),
+        request: async () => queueResponse,
         renderQueueSummary() {}, renderQueueList() {},
+        renderLegacyQueue(entries, amount) { renderedLegacy = { entries, amount }; },
         renderQueueHistory(history, amount) { renderedHistory = { history, amount }; }
       };
       const loadQueue = vm.runInNewContext(`(${html.slice(loadStart, loadEnd).trim()})`, loadContext);
@@ -138,6 +174,14 @@ test('fila inicial inclui compras confirmadas e não processa recompras automati
       assert.equal(renderedHistory.history, retro10History);
       assert.equal(renderedHistory.amount, 10);
       assert.equal(loadContext.loadedQueue.history, retro10History);
+      queueResponse = {
+        5: [], retro5: [], legacy5: legacyEntries, retro5History: [],
+        legacy5History: [{ approvedAt: 4, purchasedPositions: 1, position: 4, status: 'aguardando' }]
+      };
+      await loadQueue(5);
+      assert.equal(renderedLegacy.entries, legacyEntries);
+      assert.equal(renderedLegacy.amount, 5);
+      assert.equal(renderedHistory.history[0].legacy, true);
       const helperStart = html.indexOf('    function getCycleReceiverKey(email, entry, amount) {');
       const renderStart = html.indexOf('    function renderAdminCycles(overview, selectedCycle) {');
       const renderEnd = html.indexOf('    async function loadAdminCycles()', renderStart);
@@ -191,6 +235,7 @@ test('fila inicial inclui compras confirmadas e não processa recompras automati
   }
   const admin = await login(adminEmail);
   let user = await login(userEmail);
+  const beforeQueueRead = await fs.readFile(usersFilePath, 'utf8');
   async function queues() {
     const response = await fetch(`${url}/api/queues`, { headers: { Cookie: user } });
     assert.equal(response.status, 200);
@@ -198,6 +243,19 @@ test('fila inicial inclui compras confirmadas e não processa recompras automati
   }
   let result = await queues();
   assert.deepEqual(result[5].map((entry) => [entry.position, entry.purchasedPositions]), [[1, 1]]);
+  assert.deepEqual(result.legacy5.map((entry) => [entry.position, entry.entryType]), [
+    [2, 'purchase'], [3, 'purchase'], [4, 'reentry']
+  ]);
+  assert.deepEqual(result.legacy5History.map((entry) => [entry.position, entry.status]), [
+    [4, 'aguardando'], [null, 'concluida'], [null, 'removida']
+  ]);
+  assert.ok(result.legacy5.every((entry) => !Object.hasOwn(entry, 'email') && !Object.hasOwn(entry, 'purchaseId')));
+  const adminQueuesResponse = await fetch(`${url}/api/queues`, { headers: { Cookie: admin } });
+  const adminQueues = await adminQueuesResponse.json();
+  assert.deepEqual(adminQueues.legacy5History, []);
+  assert.ok(adminQueues.legacy5.every((entry) => entry.isMine === false));
+  assert.equal((await fetch(`${url}/api/queues`)).status, 401);
+  assert.equal(await fs.readFile(usersFilePath, 'utf8'), beforeQueueRead);
   assert.equal(result[10].length, 1);
   const approval = await fetch(`${url}/api/admin/purchases/new/status`, {
     method: 'POST', headers: { Cookie: admin, 'Content-Type': 'application/json' },
@@ -243,7 +301,7 @@ test('fila inicial inclui compras confirmadas e não processa recompras automati
   const persisted = JSON.parse(await fs.readFile(usersFilePath, 'utf8')).users[userEmail].state;
   assert.equal(persisted.positionPurchases.find((purchase) => purchase.id === 'new').queueOrigin, 'initial');
   assert.equal(persisted.positionPurchases.find((purchase) => purchase.id === 'purchase-from-panel').queueOrigin, 'initial');
-  assert.equal(persisted.cycleReentries.length, 1);
+  assert.equal(persisted.cycleReentries.length, 3);
   assert.equal(persisted.positionPurchases.find((purchase) => purchase.id === 'reviewed').cycleDepartures, undefined);
   assert.equal(persisted.positionPurchases.find((purchase) => purchase.id === 'ambiguous').queueOrigin, undefined);
   assert.equal(persisted.positionPurchases.find((purchase) => purchase.id === 'old-pending').queueOrigin, undefined);
@@ -255,4 +313,5 @@ test('fila inicial inclui compras confirmadas e não processa recompras automati
   user = await login(userEmail);
   result = await queues();
   assert.deepEqual(result[5].map((entry) => [entry.position, entry.purchasedPositions]), [[1, 1], [2, 2], [3, 2]]);
+  assert.deepEqual(result.legacy5History.map((entry) => entry.status), ['aguardando', 'concluida', 'removida']);
 });
