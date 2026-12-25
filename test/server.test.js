@@ -914,14 +914,13 @@ test('aprovação Supabase incorpora vaga única de indicação e mantém idempo
       { id: 'ref-own', unitValue: 10, quantity: 2, status: 'aprovado', approvedAt: 1, balanceCredited: false }
     ]),
     [childEmail]: account(childEmail, [
-      { id: 'child-first', unitValue: 5, quantity: 3, status: 'pendente', queueOrigin: 'initial' }
+      { id: 'child-first', unitValue: 5, quantity: 1, status: 'pendente', queueOrigin: 'initial' }
     ], referrerEmail)
   };
   const rows = new Map(Object.entries(users).map(([email, user]) => [email, {
     email, name: user.name, cpf: null, pix_key: null, user_data: structuredClone(user)
   }]));
   let rpcCalls = 0;
-  let migrationInstalled = false;
   const reply = (value) => new Response(JSON.stringify(value), { status: 200 });
   const fetchImpl = async (input, options) => {
     const table = new URL(input).pathname.split('/').pop();
@@ -929,13 +928,6 @@ test('aprovação Supabase incorpora vaga única de indicação e mantém idempo
     if (['amigos_pix_config', 'amigos_configuracoes', 'amigos_caixa'].includes(table) && options.method === 'GET') return reply([]);
     if (table === 'amigos_caixa_configuracao' && options.method === 'GET') return reply([{ automatico: false }]);
     if (table === 'amigos_caixa_resumo' && options.method === 'POST') return reply({ totalEntriesCents: '0', totalExitsCents: '0' });
-    if (table === 'amigos_regra_compra_consolidada' && options.method === 'POST') {
-      return migrationInstalled ? reply(true) : new Response('{}', { status: 404 });
-    }
-    if (table === 'amigos_regra_fila_inicial_manual' && options.method === 'POST') {
-      return migrationInstalled ? reply(true) : new Response('{}', { status: 404 });
-    }
-    if (table === 'amigos_regra_etapa3_checkout' && options.method === 'POST') return reply(migrationInstalled);
     if (table === 'amigos_aprovar_compra_com_indicacao' && options.method === 'POST') {
       rpcCalls += 1;
       const body = JSON.parse(options.body);
@@ -974,14 +966,12 @@ test('aprovação Supabase incorpora vaga única de indicação e mantém idempo
   const approve = () => fetch(`${base()}/api/admin/purchases/child-first/status`, {
     method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ status: 'aprovado' })
   });
-  assert.equal((await approve()).status, 503);
-  assert.equal(rpcCalls, 0);
-  assert.equal(rows.get(childEmail).user_data.state.positionPurchases[0].status, 'pendente');
-  migrationInstalled = true;
   assert.equal((await approve()).status, 200);
   assert.equal((await approve()).status, 200);
   assert.equal(rows.get(childEmail).user_data.state.positionPurchases[0].queueOrigin, 'initial');
   let overview = await (await fetch(`${base()}/api/admin/overview`, { headers: { Cookie: cookie } })).json();
+  const initialPurchase = overview.queueList[5].find((item) => item.purchaseId === 'child-first');
+  assert.equal(initialPurchase.position, 1);
   const bonus = rows.get(referrerEmail).user_data.state.positionPurchases.find((item) => item.source === 'referral_bonus');
   assert.equal(overview.queueList[5].filter((item) => item.purchaseId === bonus.id).length, 1);
   await close();

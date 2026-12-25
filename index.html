@@ -1728,7 +1728,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
           <div id="queue-list" aria-live="polite"></div>
           <section id="queue-legacy" hidden aria-labelledby="queue-legacy-title">
             <h3 id="queue-legacy-title">Posições anteriores ou de outro fluxo</h3>
-            <p>A numeração segue a fila geral do ADM. Essas posições precisam de conferência antes da aprovação.</p>
+            <p>A numeração continua a sequência da aba selecionada. Essas posições precisam de conferência antes da aprovação.</p>
             <div id="queue-legacy-list" aria-live="polite"></div>
           </section>
           <section id="queue-retro-history" hidden aria-labelledby="queue-retro-history-title">
@@ -3023,10 +3023,13 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         .map((purchase) => ({ user, purchase })));
       const isProcessed = ({ purchase }) => ['aprovado', 'rejeitado'].includes(purchase.status);
       const buyerLabel = (user) => `${user.name || 'Sem nome'} (${user.email})`;
+      const purchaseValueLabel = (purchase) => purchase.cycleUnlockInvoice
+        ? `Fatura do recompromisso — R$ ${purchase.unitValue}`
+        : `R$ ${purchase.unitValue}`;
       const purchases = allPurchases.filter((item) => !isProcessed(item)).map(({ user, purchase }) => [
         buyerLabel(user),
         purchase.date,
-        `R$ ${purchase.unitValue}`,
+        purchaseValueLabel(purchase),
         purchase.quantity,
         `R$ ${purchase.totalValue}`,
         renderPurchaseAction(purchase)
@@ -3034,7 +3037,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       const processedPurchases = allPurchases.filter((item) => isProcessed(item) && !item.purchase.adminHistoryDeleted).map(({ user, purchase }) => [
         buyerLabel(user),
         purchase.date,
-        `R$ ${purchase.unitValue}`,
+        purchaseValueLabel(purchase),
         purchase.quantity,
         `R$ ${purchase.totalValue}`,
         purchase.status === 'aprovado'
@@ -3575,7 +3578,8 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         .filter((entry) => entry.initialQueuePurchase === true)
         .map((entry, index) => [getCycleReceiverKey(entry.email, entry, 5), index + 1]));
       const retroQueueRanks = new Map(overview.queueList[5]
-        .filter((entry) => entry.entryType === 'reentry' && entry.manualRetro === true)
+        .filter((entry) => entry.entryType === 'reentry' &&
+          (entry.manualRetro === true || entry.legacyRetroEligible === true))
         .map((entry, index) => [getCycleReceiverKey(entry.email, entry, 5), index + 1]));
       const queuesByEmail = new Map();
       const queueRanks = new Map();
@@ -3610,7 +3614,8 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
           initialQueuePurchase: entry.initialQueuePurchase === true,
           consolidatedQueue: entry.consolidatedQueue === true, repurchaseReady: entry.repurchaseReady === true,
           sourceType: entry.sourceType, sourceId: entry.sourceId, sourcePositionIndex: entry.sourcePositionIndex,
-          stage3Approved: entry.stage3Approved, manualRetro: entry.manualRetro === true, deleted: entry.deleted === true
+          stage3Approved: entry.stage3Approved, manualRetro: entry.manualRetro === true,
+          legacyRetroEligible: entry.legacyRetroEligible === true, deleted: entry.deleted === true
         });
         if (entry.position !== null) {
           const rank = { position: entry.position, approvedAt: Number(entry.approvedAt) || 0 };
@@ -3704,8 +3709,9 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
           });
         }
         const repurchaseCell = addCell();
-        entries.filter((entry) => entry.amount !== 5 || (entry.entryType === 'reentry' && entry.manualRetro))
-          .forEach(({ amount, position, purchaseId, positionIndex, approvedAt, entryType, repurchaseApproved, consolidatedQueue, repurchaseReady, stage3Approved }) => {
+        entries.filter((entry) => entry.amount !== 5 || (entry.entryType === 'reentry' &&
+          (entry.manualRetro || entry.legacyRetroEligible)))
+          .forEach(({ amount, position, purchaseId, positionIndex, approvedAt, entryType, repurchaseApproved, consolidatedQueue, repurchaseReady, stage3Approved, manualRetro, legacyRetroEligible }) => {
           const item = document.createElement('div');
           item.className = 'cycle-item cycle-queue-item';
           const button = document.createElement('button');
@@ -3717,7 +3723,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
             item.append(`Fila ${rank === null ? 'concluída' : rank} — `);
             button.className = stage3Approved ? 'cycle-approved' : 'adm-btn-aprovar';
             button.textContent = stage3Approved ? 'Aprovado' : 'Aprovar';
-            button.disabled = stage3Approved || adminCyclesSaving;
+            button.disabled = stage3Approved || adminCyclesSaving || (!manualRetro && !legacyRetroEligible);
             if (!stage3Approved) button.addEventListener('click', () => approveCyclePurchase(purchaseId, {
               email: user.email, entryId: purchaseId, approvedAt
             }, 'stage3'));
@@ -3989,13 +3995,14 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
 
     function getActiveQueueEntries(entries, amount) {
       if (!Array.isArray(entries)) return [];
-      return entries;
+      if (amount !== 5) return entries;
+      return entries.filter((entry) => entry.blocked !== true)
+        .map((entry, index) => ({ ...entry, position: index + 1 }));
     }
 
     function renderQueueSummary(queues, amount) {
       const summary = document.querySelector('#queue-my-positions');
-      const first = getActiveQueueEntries(queues[amount], amount)
-        .find((entry) => (entry.entryType === 'reentry' ? 'reentry' : 'purchase') === queueTab);
+      const first = getQueueTabEntries(queues[amount], amount)[0];
       if (!first) {
         summary.textContent = amount === 5 ? 'Nenhuma pessoa na fila manual no momento.' : 'Nenhuma pessoa na fila no momento.';
         return;
@@ -4007,10 +4014,19 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         ? ` é a primeira posição da ${queueTab === 'reentry' ? 'Retroalimentação' : 'Fila Inicial'}.` : ' está recebendo.'));
     }
 
+    function getQueueTabEntries(entries, amount) {
+      const activeEntries = getActiveQueueEntries(entries, amount);
+      const tabEntries = activeEntries.filter((entry) =>
+        (entry.entryType === 'reentry' ? 'reentry' : 'purchase') === queueTab);
+      if (queueTab === 'reentry' && amount === 5 && Array.isArray(entries)) {
+        tabEntries.push(...entries.filter((entry) => entry.blocked === true));
+      }
+      return tabEntries;
+    }
+
     function renderQueueList(entries, amount) {
       const list = document.querySelector('#queue-list');
-      const activeEntries = getActiveQueueEntries(entries, amount);
-      const tabEntries = activeEntries.filter((entry) => (entry.entryType === 'reentry' ? 'reentry' : 'purchase') === queueTab);
+      const tabEntries = getQueueTabEntries(entries, amount);
       const visibleEntries = onlyMyQueueEntries ? tabEntries.filter((entry) => entry.isMine) : tabEntries;
       list.replaceChildren();
       if (!visibleEntries.length) {
@@ -4026,10 +4042,10 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       }
       const ol = document.createElement('ol');
       ol.className = 'queue-entries';
-      visibleEntries.forEach((entry) => {
+      visibleEntries.forEach((entry, index) => {
         const li = document.createElement('li');
         const purchasedPositions = entry.purchasedPositions ?? 1;
-        li.textContent = `${entry.position}º — ${entry.name}${entry.isMine ? ' (você)' : ''} (vai receber ${purchasedPositions} ${purchasedPositions === 1 ? 'posição' : 'posições'})`;
+        li.textContent = `${index + 1}º — ${entry.name}${entry.isMine ? ' (você)' : ''} (vai receber ${purchasedPositions} ${purchasedPositions === 1 ? 'posição' : 'posições'})`;
         if (entry.isMine) li.className = 'queue-mine';
         ol.append(li);
       });
@@ -4042,7 +4058,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       section.hidden = amount !== 5;
       if (section.hidden) return;
       if (!Array.isArray(entries)) throw new Error('Dados da fila anterior inválidos.');
-      const tabEntries = entries.filter((entry) => entry.entryType === queueTab);
+      const tabEntries = entries.filter((entry) => entry.entryType === queueTab && entry.blocked !== true);
       const visibleEntries = onlyMyQueueEntries ? tabEntries.filter((entry) => entry.isMine) : tabEntries;
       list.replaceChildren();
       if (!visibleEntries.length) {
@@ -4051,9 +4067,13 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       }
       const ol = document.createElement('ol');
       ol.className = 'queue-entries';
-      visibleEntries.forEach((entry) => {
+      const currentEntries = loadedQueue && loadedQueue.amount === amount && Array.isArray(loadedQueue.entries)
+        ? getQueueTabEntries(loadedQueue.entries, amount) : [];
+      const visibleCurrentEntries = onlyMyQueueEntries
+        ? currentEntries.filter((entry) => entry.isMine) : currentEntries;
+      visibleEntries.forEach((entry, index) => {
         const li = document.createElement('li');
-        li.textContent = `${entry.position}º na fila geral — ${entry.name}${entry.isMine ? ' (você)' : ''}`;
+        li.textContent = `${visibleCurrentEntries.length + index + 1}º — ${entry.name}${entry.isMine ? ' (você)' : ''}`;
         if (entry.isMine) li.className = 'queue-mine';
         ol.append(li);
       });
@@ -4146,7 +4166,9 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       try {
         const data = await request('/api/queues');
         if (requestVersion !== queueRequestVersion) return;
-        const entries = amount === 5 ? [...data['5'], ...data.retro5] : data[String(amount)];
+        const entries = amount === 5
+          ? [...data['5'], ...data.retro5, ...data.legacy5.filter((entry) => entry.blocked === true)]
+          : data[String(amount)];
         if (!Array.isArray(entries)) throw new Error('Dados da fila inválidos.');
         renderQueueSummary({ [amount]: entries }, amount);
         const history = amount === 5
@@ -4705,7 +4727,9 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       if (
         !Number.isInteger(quantity) ||
         quantity < 1 ||
-        (!depositLockActive && quantity > 2) ||
+        (quantity > (positionValue === 5 ? 3 : 2) &&
+          !(depositLockActive && quantity === depositRequirement.quantity &&
+            positionValue === depositRequirement.unitValue)) ||
         (manualCycleLockActive && (!manualPixReady || quantity !== depositRequirement.quantity ||
           positionValue !== depositRequirement.unitValue)) ||
         ![5, 10].includes(positionValue) ||
@@ -4868,7 +4892,9 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
 
     function updatePositionQuantity() {
       const quantityValue = positionQuantityInput.value;
-      const allowThree = depositLockActive && depositRequirement.quantity === 3;
+      const allowThree = depositLockActive
+        ? depositRequirement.quantity === 3
+        : selectedPositionValue === 5;
       positionQuantityInput.max = allowThree ? '3' : '2';
       const validQuantity = /^[1-2]$/.test(quantityValue) || (allowThree && quantityValue === '3');
       const quantity = validQuantity ? Number(quantityValue) : 0;
