@@ -127,7 +127,7 @@ test('fila inicial inclui compras confirmadas e não processa recompras automati
       ];
       const activeStart = html.indexOf('    function getActiveQueueEntries(entries, amount) {');
       const summaryStart = html.indexOf('    function renderQueueSummary', activeStart);
-      const tabEntriesStart = html.indexOf('    function getQueueTabEntries(entries, amount) {');
+      const tabEntriesStart = html.indexOf('    function getQueueTabEntries(entries, amount, tab = queueTab) {');
       const queueListStart = html.indexOf('    function renderQueueList(entries, amount) {');
       const legacyRenderStart = html.indexOf('    function renderLegacyQueue(entries, amount) {', queueListStart);
       assert.ok(activeStart !== -1 && summaryStart !== -1 && tabEntriesStart !== -1 && queueListStart !== -1 && legacyRenderStart !== -1);
@@ -233,6 +233,7 @@ test('fila inicial inclui compras confirmadas e não processa recompras automati
       const actions = [];
       const render = vm.runInNewContext(`(() => { ${html.slice(helperStart, renderStart)} return (${html.slice(renderStart, renderEnd).trim()}); })()`, {
         document: doc, adminCyclesBody: body, adminCyclesSaving: false,
+        getQueueTabEntries: queueContext.getQueueTabEntries,
         approveCyclePurchase(...args) { actions.push(args); }, toggleCycleBlock() {}, deleteCyclePosition() {}
       });
       const initial = {
@@ -273,6 +274,43 @@ test('fila inicial inclui compras confirmadas e não processa recompras automati
       retroButton.listeners.click();
       assert.equal(actions[0][0], 'reentry');
       assert.equal(actions[0][2], 'stage3');
+
+      const blockedInitial = { ...initial, email: 'blocked@example.com', purchaseId: 'blocked', position: 3, approvedAt: 3 };
+      const activeRetro = { ...reentry, email: 'retro@example.com', purchaseId: 'retro', position: 4, approvedAt: 4 };
+      const oldRetro = { ...reentry, email: 'legacy@example.com', purchaseId: 'legacy', position: 5, approvedAt: 5,
+        manualRetro: false, legacyRetroEligible: true };
+      const synchronized = {
+        users: [
+          { email: 'person@example.com', name: 'Pessoa' },
+          { email: 'blocked@example.com', name: 'Bloqueada', depositLock: { active: true } },
+          { email: 'retro@example.com', name: 'Retro' },
+          { email: 'legacy@example.com', name: 'Antiga' }
+        ],
+        queueList: { 5: [initial, blockedInitial, activeRetro, oldRetro], 10: [] },
+        cycleQueueList: { 5: [initial, blockedInitial, activeRetro, oldRetro], 10: [] }
+      };
+      render(synchronized, 5);
+      assert.match(body.children[0].children[0].textContent, /Fila inicial: 1º/);
+      assert.match(body.children[1].children[0].textContent, /Retroalimentação: 2º \(bloqueado\)/);
+      assert.match(body.children[1].children[1].textContent, /bloqueada; retroalimentação 2º/);
+      assert.match(body.children[2].children[0].textContent, /Retroalimentação: 1º/);
+      assert.match(body.children[3].children[0].textContent, /Registro anterior — retroalimentação: 3º/);
+      assert.match(body.children[3].children[2].textContent, /Registro anterior \(fila geral\)/);
+
+      const tenRetro = { ...activeRetro, purchaseId: 'ten-retro', position: 1, approvedAt: 1 };
+      const tenInitial = { ...initial, purchaseId: 'ten-initial', position: 2, approvedAt: 2, repurchaseApproved: false };
+      const tenOverview = {
+        users: [
+          { email: 'person@example.com', name: 'Pessoa' },
+          { email: 'retro@example.com', name: 'Retro' }
+        ],
+        queueList: { 5: [], 10: [tenRetro, tenInitial] },
+        cycleQueueList: { 5: [], 10: [tenRetro, tenInitial] }
+      };
+      render(tenOverview, 10);
+      assert.match(body.children[0].children[0].textContent, /Retroalimentação: 1º/);
+      assert.match(body.children[1].children[0].textContent, /Fila inicial: 1º/);
+      assert.match(body.children[1].children[1].textContent, /Fila 1 \(R\$ 10\)/);
     }
   });
   let url = `http://127.0.0.1:${server.address().port}`;
@@ -384,4 +422,81 @@ test('fila inicial inclui compras confirmadas e não processa recompras automati
   assert.deepEqual(result[5].map((entry) => [entry.position, entry.purchasedPositions]),
     [[1, 1], [2, 1], [3, 2], [4, 1], [5, 2]]);
   assert.deepEqual(result.legacy5History.map((entry) => entry.status), ['aguardando', 'concluida', 'removida']);
+});
+
+test('aprovação em ciclos mantém o resultado visível e preserva botões bloqueados', async () => {
+  for (const file of ['index.html', path.join('public', 'index.html')]) {
+    const html = await fs.readFile(path.join(__dirname, '..', file), 'utf8');
+    const loadStart = html.indexOf('    async function loadAdminCycles() {');
+    const loadEnd = html.indexOf('    async function toggleCycleBlock(', loadStart);
+    const approveStart = html.indexOf('    async function approveCyclePurchase(');
+    const approveEnd = html.indexOf("    adminCyclesTab.addEventListener('click'", approveStart);
+    assert.ok(loadStart !== -1 && loadEnd !== -1 && approveStart !== -1 && approveEnd !== -1);
+
+    const buttons = [{ disabled: false }, { disabled: true }];
+    const alerts = [];
+    let postError = new Error('Caixa insuficiente');
+    let overviewError = null;
+    let postCount = 0;
+    let pendingOverview;
+    const context = {
+      adminCyclesLoading: false, adminCyclesSaving: false, adminCyclesApprovalNotice: '',
+      adminCyclesVersion: 0, adminSelectedCycle: 5,
+      adminCycles: { hidden: false }, adminPanel: { hidden: false },
+      adminCyclesBody: { querySelectorAll: () => buttons },
+      adminCyclesMessage: { textContent: '' }, purchaseCash: { hidden: true },
+      window: { alert: (message) => alerts.push(message) },
+      console: { error() {} },
+      request: async (url, options) => {
+        if (options && options.method === 'POST') {
+          postCount += 1;
+          if (postError) throw postError;
+          return {};
+        }
+        if (pendingOverview) return pendingOverview;
+        if (overviewError) throw overviewError;
+        return { positionLocks: {} };
+      },
+      renderAdminPositionLocks() {}, renderAdminCycles() {},
+      selectedCycleOverview: (overview) => overview,
+      loadAdminOverview: async () => {}, loadPurchaseCash: async () => {}
+    };
+    vm.runInNewContext(html.slice(loadStart, loadEnd) + html.slice(approveStart, approveEnd), context);
+    const position = { email: 'fila@example.com', purchaseId: 'purchase', positionIndex: 0, approvedAt: 1 };
+
+    await context.approveCyclePurchase('purchase', position);
+    assert.match(alerts[0], /Caixa insuficiente.*Confira a fila/);
+    assert.equal(buttons[0].disabled, false);
+    assert.equal(buttons[1].disabled, true);
+    await context.loadAdminCycles();
+    assert.equal(context.adminCyclesMessage.textContent, alerts[0]);
+    overviewError = new Error('Sem conexão');
+    await context.loadAdminCycles();
+    assert.match(context.adminCyclesMessage.textContent, /Caixa insuficiente.*Sem conexão/);
+    overviewError = null;
+
+    let finishOverview;
+    pendingOverview = new Promise((resolve) => { finishOverview = resolve; });
+    const oldRefresh = context.loadAdminCycles();
+    await context.approveCyclePurchase('purchase', position);
+    pendingOverview = null;
+    finishOverview({ positionLocks: {} });
+    await oldRefresh;
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(context.adminCyclesMessage.textContent, alerts[1]);
+
+    postError = null;
+    await context.approveCyclePurchase('purchase', position);
+    assert.match(context.adminCyclesMessage.textContent, /Aprovação registrada/);
+    await context.loadAdminCycles();
+    assert.match(context.adminCyclesMessage.textContent, /Aprovação registrada/);
+    assert.equal(postCount, 3);
+
+    context.purchaseCash.hidden = false;
+    context.loadPurchaseCash = async () => { throw new Error('Falha ao atualizar o caixa'); };
+    await context.approveCyclePurchase('purchase', position);
+    assert.match(alerts[2], /aprovação foi registrada.*Falha ao atualizar o caixa/);
+    assert.equal(buttons[0].disabled, true);
+    assert.equal(postCount, 4);
+  }
 });

@@ -3289,6 +3289,7 @@
     const adminCyclesMessage = document.querySelector('#admin-cycles-message');
     let adminCyclesLoading = false;
     let adminCyclesSaving = false;
+    let adminCyclesApprovalNotice = '';
     let adminCyclesVersion = 0;
     let adminSelectedCycle = null;
     let adminPositionLocks = { 5: false, 10: false };
@@ -3740,10 +3741,10 @@
         if (version !== adminCyclesVersion || adminCycles.hidden || adminPanel.hidden) return;
         renderAdminPositionLocks(overview.positionLocks);
         renderAdminCycles(selectedCycleOverview(overview), adminSelectedCycle);
-        adminCyclesMessage.textContent = '';
+        adminCyclesMessage.textContent = adminCyclesApprovalNotice;
       } catch (error) {
         if (version === adminCyclesVersion && !adminCycles.hidden && !adminPanel.hidden) {
-          adminCyclesMessage.textContent = `Não foi possível atualizar os ciclos: ${error.message}`;
+          adminCyclesMessage.textContent = `${adminCyclesApprovalNotice}${adminCyclesApprovalNotice ? ' ' : ''}Não foi possível atualizar os ciclos: ${error.message}`;
         }
       } finally {
         adminCyclesLoading = false;
@@ -3754,6 +3755,7 @@
     async function toggleCycleBlock(block) {
       if (adminCyclesSaving) return;
       adminCyclesSaving = true;
+      adminCyclesApprovalNotice = '';
       adminCyclesVersion += 1;
       adminCyclesBody.querySelectorAll('button').forEach((button) => { button.disabled = true; });
       adminCyclesMessage.textContent = 'Atualizando bloqueio...';
@@ -3781,6 +3783,7 @@
     async function deleteCyclePosition(position) {
       if (adminCyclesSaving || !window.confirm('Excluir permanentemente esta posição do ciclo e da fila?')) return;
       adminCyclesSaving = true;
+      adminCyclesApprovalNotice = '';
       adminCyclesVersion += 1;
       adminCyclesBody.querySelectorAll('button').forEach((button) => { button.disabled = true; });
       adminCyclesMessage.textContent = 'Excluindo posição...';
@@ -3808,9 +3811,13 @@
     async function approveCyclePurchase(purchaseId, cyclePosition = null, action = 'purchase') {
       if (adminCyclesSaving) return;
       adminCyclesSaving = true;
+      adminCyclesApprovalNotice = '';
       adminCyclesVersion += 1;
-      adminCyclesBody.querySelectorAll('button').forEach((button) => { button.disabled = true; });
+      const buttons = [...adminCyclesBody.querySelectorAll('button')];
+      const previousDisabled = buttons.map((button) => button.disabled);
+      buttons.forEach((button) => { button.disabled = true; });
       adminCyclesMessage.textContent = 'Salvando aprovação...';
+      let approved = false;
       try {
         const url = action === 'stage3' ? '/api/admin/cycle-stage3/approve'
           : action === 'repurchase' ? '/api/admin/cycle-repurchases/approve'
@@ -3820,18 +3827,25 @@
           method: 'POST',
           body: JSON.stringify(cyclePosition || { status: 'aprovado' })
         });
+        approved = true;
+        adminCyclesApprovalNotice = 'Aprovação registrada. Confira a fila atualizada.';
         await loadAdminOverview({ silent: true });
         if (!purchaseCash.hidden) await loadPurchaseCash();
         adminCyclesSaving = false;
         if (adminCyclesLoading) {
-          adminCyclesMessage.textContent = 'Aprovado. Aguardando atualização da fila...';
+          adminCyclesMessage.textContent = `${adminCyclesApprovalNotice} Aguardando atualização...`;
         } else {
           await loadAdminCycles();
         }
       } catch (error) {
         console.error('Falha ao aprovar compra em Ciclos:', error);
-        adminCyclesMessage.textContent = `Não foi possível aprovar a compra: ${error.message}`;
-        adminCyclesBody.querySelectorAll('.adm-btn-aprovar, .adm-btn-rejeitar').forEach((button) => { button.disabled = Boolean(button.title); });
+        const message = approved
+          ? `A aprovação foi registrada, mas a atualização falhou: ${error.message}. Confira a fila antes de tentar novamente.`
+          : `Não foi possível confirmar a aprovação: ${error.message}. Confira a fila antes de tentar novamente.`;
+        adminCyclesApprovalNotice = message;
+        adminCyclesMessage.textContent = message;
+        if (!approved) buttons.forEach((button, index) => { button.disabled = previousDisabled[index]; });
+        window.alert(message);
       } finally {
         adminCyclesSaving = false;
       }

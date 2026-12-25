@@ -92,7 +92,7 @@ test('Pix por QR permite solicitação inicial e fatura da retroalimentação', 
   }];
   first.cycleReentries = [{
     id: 'retro', sourceType: 'purchase', sourceId: 'initial', sourcePositionIndex: 0,
-    unitValue: 5, quantity: 1, approvedAt: 2, cycleApproved: false, manualRetro: true
+    unitValue: 5, quantity: 1, approvedAt: 2, cycleApproved: false, manualRetro: false
   }];
   const timestamp = new Date().toISOString();
   await fs.writeFile(usersFilePath, JSON.stringify({
@@ -167,6 +167,8 @@ test('Pix por QR permite solicitação inicial e fatura da retroalimentação', 
     .find((item) => item.id === 'pix-purchase').status, 'pendente');
   assert.equal((await post(admin, '/api/admin/cycle-stage3/approve',
     { email: firstEmail, entryId: 'retro', approvedAt: 2 })).status, 200);
+  const promotedRetro = await (await fetch(`${url}/api/state`, { headers: { Cookie: user } })).json();
+  assert.equal(promotedRetro.cycleReentries[0].manualRetro, true);
   const locked = await (await fetch(`${url}/api/state`, { headers: { Cookie: user } })).json();
   assert.equal(locked.depositLock.active, true);
   const declaration = await post(user, '/api/positions', {
@@ -403,6 +405,12 @@ for (const quantity of [1, 2, 3]) {
     });
     assert.equal((await declare('declaration-1')).status, 201);
     assert.equal((await declare('declaration-duplicate')).status, 200);
+    const invoiceOverview = await fetch(`${url}/api/admin/overview`, { headers: { Cookie: admin } });
+    assert.equal(invoiceOverview.status, 200);
+    const invoice = (await invoiceOverview.json()).users
+      .find((entry) => entry.email === firstEmail).purchases
+      .find((purchase) => purchase.id === 'declaration-1');
+    assert.equal(invoice.cycleUnlockInvoice, true);
     if (quantity === 2) {
       assert.equal((await post('/api/admin/purchases/declaration-1/status', { status: 'rejeitado' })).status, 200);
       assert.equal((await declare('declaration-1')).status, 409);
@@ -418,6 +426,14 @@ for (const quantity of [1, 2, 3]) {
     const unlocked = await unlockedResponse.json();
     assert.equal(unlocked.depositLock.active, false);
     assert.equal(unlocked.balance, 15 * quantity);
+    const restartedPurchase = unlocked.positionPurchases.find((purchase) => purchase.id === finalDeclaration);
+    assert.equal(restartedPurchase.cycleRestartQueue, true);
+    assert.equal(restartedPurchase.cycleRestartQuantity, quantity);
+    assert.equal(restartedPurchase.paymentQuantity, quantity);
+    assert.equal(restartedPurchase.quantity, 1);
+    data = await queues();
+    assert.deepEqual(data[5].filter((entry) => entry.isMine)
+      .map((entry) => [entry.position, entry.purchasedPositions]), [[4, quantity]]);
     if (quantity === 2) {
       assert.equal(unlocked.positionPurchases.find((purchase) => purchase.id === 'declaration-1').status, 'rejeitado');
     }
@@ -439,7 +455,7 @@ for (const quantity of [1, 2, 3]) {
     assert.equal(data.retro5History.length, 1);
     assert.equal(data.retro5History[0].status, 'concluida');
     assert.equal(data.retro5History[0].purchasedPositions, quantity);
-    assert.deepEqual(data[5].map((entry) => entry.position), [1, 2, 3]);
+    assert.deepEqual(data[5].map((entry) => entry.position), [1, 2, 3, 4]);
     assert.equal(data[10].length, 2);
     const secondAfterRestart = await login(secondEmail);
     const restored = await (await fetch(`${url}/api/queues`, { headers: { Cookie: secondAfterRestart } })).json();
