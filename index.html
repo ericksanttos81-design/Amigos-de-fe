@@ -3011,7 +3011,8 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       if (purchase.status === 'rejeitado') return '<span style="color:#dc2626;font-weight:700;">Rejeitado</span>';
       const id = purchase.id || '';
       const disabled = adminPurchaseDecisionsInProgress.has(id) ? ' disabled' : '';
-      return `<div class="adm-compra-acoes"><button type="button" class="adm-btn-aprovar"${disabled} onclick="atualizarStatusCompra('${id}', 'aprovado')">Aprovar</button><button type="button" class="adm-btn-rejeitar"${disabled} onclick="atualizarStatusCompra('${id}', 'rejeitado')">Recusar</button></div>`;
+      const encodedId = encodeURIComponent(id);
+      return `<div class="adm-compra-acoes"><button type="button" class="adm-btn-aprovar" data-purchase-action="aprovado" data-purchase-id="${encodedId}"${disabled}>Aprovar</button><button type="button" class="adm-btn-rejeitar" data-purchase-action="rejeitado" data-purchase-id="${encodedId}"${disabled}>Recusar</button></div>`;
     }
 
     function renderAdminOverview(overview, { renderPix = true } = {}) {
@@ -3411,7 +3412,13 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
     async function atualizarStatusCompra(purchaseId, status) {
       if (adminPurchaseDecisionsInProgress.has(purchaseId)) return;
       const botoes = [...document.querySelectorAll('#admin-purchases-body button')]
-        .filter((botao) => (botao.getAttribute('onclick') || '').includes(`'${purchaseId}'`));
+        .filter((botao) => {
+          const dataId = botao.dataset && botao.dataset.purchaseId;
+          if (dataId) {
+            try { return decodeURIComponent(dataId) === purchaseId; } catch { return dataId === purchaseId; }
+          }
+          return (botao.getAttribute('onclick') || '').includes(`'${purchaseId}'`);
+        });
       const celula = botoes.length ? botoes[0].closest('td') : null;
       if (!celula) {
         adminMessage.dataset.status = 'error';
@@ -3455,9 +3462,27 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       } finally {
         adminPurchaseDecisionsInProgress.delete(purchaseId);
         document.querySelectorAll('#admin-purchases-body button').forEach((botao) => {
-          if ((botao.getAttribute('onclick') || '').includes(`'${purchaseId}'`)) botao.disabled = false;
+          const dataId = botao.dataset && botao.dataset.purchaseId;
+          let matches = (botao.getAttribute('onclick') || '').includes(`'${purchaseId}'`);
+          if (dataId) {
+            try { matches = decodeURIComponent(dataId) === purchaseId; } catch { matches = dataId === purchaseId; }
+          }
+          if (matches) botao.disabled = false;
         });
       }
+    }
+
+    const adminPurchasesBody = typeof document.querySelector === 'function'
+      ? document.querySelector('#admin-purchases-body') : null;
+    if (adminPurchasesBody && typeof adminPurchasesBody.addEventListener === 'function') {
+      adminPurchasesBody.addEventListener('click', (event) => {
+        const button = event.target.closest('button[data-purchase-action][data-purchase-id]');
+        if (!button || button.disabled) return;
+        let purchaseId;
+        try { purchaseId = decodeURIComponent(button.dataset.purchaseId); }
+        catch { purchaseId = button.dataset.purchaseId; }
+        atualizarStatusCompra(purchaseId, button.dataset.purchaseAction);
+      });
     }
 
     const adminCyclesTab = document.querySelector('#admin-cycles-tab');

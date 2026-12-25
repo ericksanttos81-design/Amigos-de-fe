@@ -2407,7 +2407,6 @@ function createServer(options = {}) {
   }
 
   async function processAutomaticStep(users, cycle = 5, manualPosition = null) {
-    if (!manualPosition) return { status: 'disabled' };
     let enabled;
     let available;
     let ten;
@@ -3936,7 +3935,7 @@ function createServer(options = {}) {
               if (!readSession(client.request, authenticatedSessions)) client.response.end();
               else client.response.write('data: bloqueio-atualizado\n\n');
             }
-            requestAutomaticProcessing(users);
+            await requestAutomaticProcessing(users);
           }
         }
         sendJson(response, 200, { reset: true });
@@ -4504,7 +4503,7 @@ function createServer(options = {}) {
         });
         if (awardedReferralEmail) notifyAutomaticChange(awardedReferralEmail);
         if (purchaseChanged || (owner.state.manualCycleBlock && !owner.state.manualCycleBlock.active)) notifyAutomaticChange(ownerEmail);
-        requestAutomaticProcessing(users);
+        await requestAutomaticProcessing(users);
         sendJson(response, 200, {
           id: purchaseId,
           status: found.status,
@@ -4585,7 +4584,15 @@ function createServer(options = {}) {
           }
           requireExistingCyclePosition(state, body.sourceType, body.sourceId, body.positionIndex, body.approvedAt);
           if (source.unitValue === 5) {
-            throw new HttpError(409, 'Use as aprovações manuais da fila inicial e da retroalimentação.', 'MANUAL_QUEUE_REQUIRED');
+            const result = await approveManualFive(users, ownerEmail, {
+              purchaseId: body.sourceId,
+              positionIndex: body.positionIndex,
+              approvedAt: body.approvedAt
+            }, false);
+            const entry = getCycleReentries(owner.state).find((item) =>
+              item.sourceType === 'purchase' && item.sourceId === body.sourceId &&
+              item.sourcePositionIndex === body.positionIndex);
+            return { entry: entry || null, duplicate: result.duplicate };
           }
           const existing = reentries.find((item) => item.sourceType === body.sourceType &&
             item.sourceId === body.sourceId && item.sourcePositionIndex === body.positionIndex);
