@@ -26,7 +26,7 @@ begin
     ) then
     raise exception 'Não é permitido sobrescrever o histórico de saques';
   end if;
-  return new;
+  return new;    
 end;
 $$;
 
