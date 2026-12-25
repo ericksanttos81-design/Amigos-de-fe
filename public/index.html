@@ -1060,7 +1060,7 @@
           </div>
           <p id="admin-position-lock-message" class="admin-message" role="status" aria-live="polite"></p>
           <div id="admin-cycles-content" hidden>
-          <p class="admin-section-description">A fila e as recompras são exibidas conforme os registros existentes. Cada vaga de recompra inicia uma nova posição na fila.</p>
+          <p class="admin-section-description">As posições indicam o que aparece para os usuários. Bloqueios e registros anteriores são identificados; a ordem de aprovação não foi alterada.</p>
           <p id="admin-cycles-message" class="admin-message" role="status" aria-live="polite"></p>
           <div class="admin-table-wrap">
             <table class="admin-table">
@@ -2733,7 +2733,8 @@
       if (purchase.status === 'rejeitado') return '<span style="color:#dc2626;font-weight:700;">Rejeitado</span>';
       const id = purchase.id || '';
       const disabled = adminPurchaseDecisionsInProgress.has(id) ? ' disabled' : '';
-      return `<div class="adm-compra-acoes"><button type="button" class="adm-btn-aprovar"${disabled} onclick="atualizarStatusCompra('${id}', 'aprovado')">Aprovar</button><button type="button" class="adm-btn-rejeitar"${disabled} onclick="atualizarStatusCompra('${id}', 'rejeitado')">Recusar</button></div>`;
+      const encodedId = encodeURIComponent(id);
+      return `<div class="adm-compra-acoes"><button type="button" class="adm-btn-aprovar" data-purchase-action="aprovado" data-purchase-id="${encodedId}"${disabled}>Aprovar</button><button type="button" class="adm-btn-rejeitar" data-purchase-action="rejeitado" data-purchase-id="${encodedId}"${disabled}>Recusar</button></div>`;
     }
 
     function renderAdminOverview(overview, { renderPix = true } = {}) {
@@ -3209,7 +3210,13 @@
     async function atualizarStatusCompra(purchaseId, status) {
       if (adminPurchaseDecisionsInProgress.has(purchaseId)) return;
       const botoes = [...document.querySelectorAll('#admin-purchases-body button')]
-        .filter((botao) => (botao.getAttribute('onclick') || '').includes(`'${purchaseId}'`));
+        .filter((botao) => {
+          const dataId = botao.dataset && botao.dataset.purchaseId;
+          if (dataId) {
+            try { return decodeURIComponent(dataId) === purchaseId; } catch { return dataId === purchaseId; }
+          }
+          return (botao.getAttribute('onclick') || '').includes(`'${purchaseId}'`);
+        });
       const celula = botoes.length ? botoes[0].closest('td') : null;
       if (!celula) {
         adminMessage.dataset.status = 'error';
@@ -3253,9 +3260,27 @@
       } finally {
         adminPurchaseDecisionsInProgress.delete(purchaseId);
         document.querySelectorAll('#admin-purchases-body button').forEach((botao) => {
-          if ((botao.getAttribute('onclick') || '').includes(`'${purchaseId}'`)) botao.disabled = false;
+          const dataId = botao.dataset && botao.dataset.purchaseId;
+          let matches = (botao.getAttribute('onclick') || '').includes(`'${purchaseId}'`);
+          if (dataId) {
+            try { matches = decodeURIComponent(dataId) === purchaseId; } catch { matches = dataId === purchaseId; }
+          }
+          if (matches) botao.disabled = false;
         });
       }
+    }
+
+    const adminPurchasesBody = typeof document.querySelector === 'function'
+      ? document.querySelector('#admin-purchases-body') : null;
+    if (adminPurchasesBody && typeof adminPurchasesBody.addEventListener === 'function') {
+      adminPurchasesBody.addEventListener('click', (event) => {
+        const button = event.target.closest('button[data-purchase-action][data-purchase-id]');
+        if (!button || button.disabled) return;
+        let purchaseId;
+        try { purchaseId = decodeURIComponent(button.dataset.purchaseId); }
+        catch { purchaseId = button.dataset.purchaseId; }
+        atualizarStatusCompra(purchaseId, button.dataset.purchaseAction);
+      });
     }
 
     const adminCyclesTab = document.querySelector('#admin-cycles-tab');
@@ -3372,13 +3397,31 @@
         throw new Error('Os dados das filas ou dos usuários estão em formato inválido.');
       }
       const currentReceiverKey = getCurrentCycleReceiverKey(overview, selectedCycle);
-      const initialQueueRanks = new Map(overview.queueList[5]
-        .filter((entry) => entry.initialQueuePurchase === true)
+      const usersByEmail = new Map(overview.users.map((user) =>
+        [String(user.email || '').trim().toLowerCase(), user]));
+      const fiveEntries = overview.queueList[5].map((entry) => {
+        const owner = usersByEmail.get(String(entry.email || '').trim().toLowerCase());
+        return { ...entry, blocked: Boolean(owner && owner.depositLock && owner.depositLock.active) };
+      });
+      const initial = fiveEntries.filter((entry) => entry.initialQueuePurchase === true);
+      const retro = fiveEntries.filter((entry) => entry.entryType === 'reentry' && entry.manualRetro === true);
+      const legacy = fiveEntries.filter((entry) => entry.entryType === 'purchase'
+        ? entry.initialQueuePurchase !== true : entry.manualRetro !== true);
+      const visibleFive = [...initial, ...retro, ...legacy.filter((entry) => entry.blocked)];
+      const initialQueueRanks = new Map(getQueueTabEntries(visibleFive, 5, 'purchase')
         .map((entry, index) => [getCycleReceiverKey(entry.email, entry, 5), index + 1]));
-      const retroQueueRanks = new Map(overview.queueList[5]
-        .filter((entry) => entry.entryType === 'reentry' &&
-          (entry.manualRetro === true || entry.legacyRetroEligible === true))
+      const retroQueueRanks = new Map(getQueueTabEntries(visibleFive, 5, 'reentry')
         .map((entry, index) => [getCycleReceiverKey(entry.email, entry, 5), index + 1]));
+      const legacyQueueRanks = new Map();
+      ['purchase', 'reentry'].forEach((tab) => {
+        const currentCount = getQueueTabEntries(visibleFive, 5, tab).length;
+        legacy.filter((entry) => entry.entryType === tab && !entry.blocked).forEach((entry, index) => {
+          legacyQueueRanks.set(getCycleReceiverKey(entry.email, entry, 5), currentCount + index + 1);
+        });
+      });
+      const tenQueueRanks = new Map(['purchase', 'reentry'].flatMap((tab) =>
+        getQueueTabEntries(overview.queueList[10], 10, tab)
+          .map((entry, index) => [getCycleReceiverKey(entry.email, entry, 10), index + 1])));
       const queuesByEmail = new Map();
       const queueRanks = new Map();
       [5, 10].forEach((amount) => overview.cycleQueueList[amount].forEach((entry) => {
@@ -3463,6 +3506,20 @@
             const stage = document.createElement('span');
             stage.className = 'cycle-identity-stage';
             stage.textContent = entry.entryType === 'reentry' ? 'Recompra' : entry.cycleApproved ? 'Fila concluída' : 'Primeira compra';
+            if (entry.position !== null) {
+              const key = getCycleReceiverKey(userEmail, entry, entry.amount);
+              if (entry.amount === 5) {
+                const initialRank = initialQueueRanks.get(key);
+                const retroRank = retroQueueRanks.get(key);
+                const legacyRank = legacyQueueRanks.get(key);
+                stage.textContent += initialRank ? ` · Fila inicial: ${initialRank}º`
+                  : retroRank ? ` · Retroalimentação: ${retroRank}º${user.depositLock && user.depositLock.active ? ' (bloqueado)' : ''}`
+                    : ` · Registro anterior${legacyRank ? ` — ${entry.entryType === 'purchase' ? 'fila inicial' : 'retroalimentação'}: ${legacyRank}º` : ''}`;
+              } else {
+                const rank = tenQueueRanks.get(key);
+                if (rank) stage.textContent += ` · ${entry.entryType === 'purchase' ? 'Fila inicial' : 'Retroalimentação'}: ${rank}º`;
+              }
+            }
             item.append(name);
             if (isReceiving) {
               const badge = document.createElement('span');
@@ -3482,11 +3539,20 @@
           initialEntries.forEach(({ amount, position, purchasedPositions, purchaseId, positionIndex, cycleApproved, approvedAt, entryType, consolidatedQueue }) => {
             const item = document.createElement('div');
             item.className = 'cycle-item cycle-queue-item';
-            const initialPosition = amount === 5 && position !== null
-              ? initialQueueRanks.get(getCycleReceiverKey(userEmail, { entryType, purchaseId, positionIndex, approvedAt }, amount))
-              : position;
-            if (initialPosition === undefined) throw new Error('Posição da fila inicial não encontrada.');
-            item.append(`Fila ${initialPosition === null ? 'concluída' : initialPosition} (R$ ${amount}) — ${purchasedPositions} ${purchasedPositions === 1 ? 'posição' : 'posições'} • R$ ${amount * purchasedPositions} `);
+            const key = getCycleReceiverKey(userEmail, { entryType, purchaseId, positionIndex, approvedAt }, amount);
+            const initialPosition = position === null ? null
+              : amount === 5 ? initialQueueRanks.get(key) : tenQueueRanks.get(key);
+            const retroPosition = amount === 5 && position !== null ? retroQueueRanks.get(key) : null;
+            if (amount === 5 && position !== null && initialPosition === undefined && retroPosition === undefined) {
+              throw new Error('Posição da fila inicial não encontrada.');
+            }
+            if (amount === 10 && position !== null && initialPosition === undefined) {
+              throw new Error('Posição da fila de R$ 10 não encontrada.');
+            }
+            const positionLabel = initialPosition === null ? 'concluída'
+              : initialPosition === undefined ? `bloqueada; retroalimentação ${retroPosition}º` : initialPosition;
+            const queueLabel = amount === 10 && entryType === 'reentry' ? 'Retroalimentação' : 'Fila';
+            item.append(`${queueLabel} ${positionLabel} (R$ ${amount}) — ${purchasedPositions} ${purchasedPositions === 1 ? 'posição' : 'posições'} • R$ ${amount * purchasedPositions} `);
             const approved = document.createElement('button');
             approved.type = 'button';
             const queueApproved = cycleApproved || amount === 10;
@@ -3517,8 +3583,12 @@
           if (amount === 5) {
             const rank = position === null ? null : retroQueueRanks.get(getCycleReceiverKey(userEmail,
               { entryType, purchaseId, positionIndex, approvedAt }, amount));
-            if (rank === undefined) throw new Error('Posição da retroalimentação não encontrada.');
-            item.append(`Fila ${rank === null ? 'concluída' : rank} — `);
+            const legacyRank = legacyQueueRanks.get(getCycleReceiverKey(userEmail,
+              { entryType, purchaseId, positionIndex, approvedAt }, amount));
+            const label = rank === null ? 'Fila concluída'
+              : rank === undefined ? `Registro anterior (fila geral)${legacyRank ? ` — retroalimentação ${legacyRank}º` : ''}`
+                : `Fila ${rank}${user.depositLock && user.depositLock.active ? ' (bloqueado)' : ''}`;
+            item.append(`${label} — `);
             button.className = stage3Approved ? 'cycle-approved' : 'adm-btn-aprovar';
             button.textContent = stage3Approved ? 'Aprovado' : 'Aprovar';
             button.disabled = stage3Approved || adminCyclesSaving || (!manualRetro && !legacyRetroEligible);
@@ -3535,7 +3605,10 @@
             (consolidatedQueue && !repurchaseReady);
           if (amount === 10 && entryType === 'reentry') button.title = 'Aprove esta vaga na Etapa 3.';
           if (consolidatedQueue && !repurchaseReady) button.title = 'Aguarde dois novos compradores na fila.';
-          button.setAttribute('aria-label', `${button.textContent} recompra da fila ${position === null ? 'concluída' : position} de R$ ${amount}`);
+          const visiblePosition = position === null ? 'concluída'
+            : tenQueueRanks.get(getCycleReceiverKey(userEmail, { entryType, purchaseId, positionIndex, approvedAt }, amount));
+          if (visiblePosition === undefined) throw new Error('Posição da fila não encontrada.');
+          button.setAttribute('aria-label', `${button.textContent} recompra da fila ${visiblePosition} de R$ ${amount}`);
           if (!repurchaseApproved) {
             button.addEventListener('click', () => approveCyclePurchase(purchaseId, {
               email: user.email, sourceType: entryType, sourceId: purchaseId, positionIndex, approvedAt
@@ -3558,7 +3631,10 @@
           }
           if (next && !next.deleted) {
             const total = amount * purchasedPositions;
-            item.append(`Fila ${next.position === null ? 'concluída' : next.position} (R$ ${total}) — ${purchasedPositions} ${purchasedPositions === 1 ? 'posição' : 'posições'} • R$ ${amount === 10 ? 20 : total * 2} `);
+            const nextRank = next.position === null ? 'concluída'
+              : tenQueueRanks.get(getCycleReceiverKey(userEmail, next, amount));
+            if (nextRank === undefined) throw new Error('Posição da retroalimentação não encontrada.');
+            item.append(`Retroalimentação ${nextRank} (R$ ${total}) — ${purchasedPositions} ${purchasedPositions === 1 ? 'posição' : 'posições'} • R$ ${amount === 10 ? 20 : total * 2} `);
             const button = document.createElement('button');
             button.type = 'button';
             button.className = next.stage3Approved ? 'cycle-approved' : 'adm-btn-aprovar';
@@ -3812,11 +3888,11 @@
         ? ` é a primeira posição da ${queueTab === 'reentry' ? 'Retroalimentação' : 'Fila Inicial'}.` : ' está recebendo.'));
     }
 
-    function getQueueTabEntries(entries, amount) {
+    function getQueueTabEntries(entries, amount, tab = queueTab) {
       const activeEntries = getActiveQueueEntries(entries, amount);
       const tabEntries = activeEntries.filter((entry) =>
-        (entry.entryType === 'reentry' ? 'reentry' : 'purchase') === queueTab);
-      if (queueTab === 'reentry' && amount === 5 && Array.isArray(entries)) {
+        (entry.entryType === 'reentry' ? 'reentry' : 'purchase') === tab);
+      if (tab === 'reentry' && amount === 5 && Array.isArray(entries)) {
         tabEntries.push(...entries.filter((entry) => entry.blocked === true));
       }
       return tabEntries;
