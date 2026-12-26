@@ -68,6 +68,13 @@ test('aprovação move somente o topo e registra uma saída idempotente sem alte
     });
     return { status: response.status, data: await response.json() };
   }
+  async function defer(entry) {
+    const response = await fetch(`${client.url}/api/admin/operational-queue/defer`, {
+      method: 'POST', headers: { Cookie: client.cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: entry.id, revision: entry.revision })
+    });
+    return { status: response.status, data: await response.json() };
+  }
   let queue = await overview();
   const before = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
   for (const amount of [5, 10]) {
@@ -86,14 +93,31 @@ test('aprovação move somente o topo e registra uma saída idempotente sem alte
       .map((entry) => entry.id), initial.slice(1).map((entry) => entry.id));
     assert.deepEqual(queue.filter((entry) => entry.unitValue === amount && entry.stage === 'retro')
       .map((entry) => entry.id), [retro[0].id, initial[0].id]);
-    assert.ok(queue.filter((entry) => entry.unitValue === amount && entry.stage === 'retro')
-      .every((entry) => entry.blocked));
-    assert.equal((await move(retro[0])).status, 200);
+    let retroQueue = queue.filter((entry) => entry.unitValue === amount && entry.stage === 'retro');
+    assert.deepEqual(retroQueue.map((entry) => entry.blocked), [true, false]);
+    const publicResponse = await fetch(`${client.url}/api/queues`, { headers: { Cookie: client.cookie } });
+    assert.equal(publicResponse.status, 200);
+    const publicQueues = await publicResponse.json();
+    const publicRetro = (amount === 5 ? publicQueues.retro5 : publicQueues[10])
+      .filter((entry) => entry.entryType === 'reentry');
+    assert.deepEqual(publicRetro.map((entry) => entry.blocked), [true, false]);
+    assert.equal((await defer(retroQueue[0])).status, 200);
+    queue = await overview();
+    retroQueue = queue.filter((entry) => entry.unitValue === amount && entry.stage === 'retro');
+    assert.deepEqual(retroQueue.map((entry) => entry.id), [initial[0].id, retro[0].id]);
+    assert.deepEqual(retroQueue.map((entry) => entry.blocked), [true, false]);
+    assert.equal((await defer(retroQueue[0])).status, 200);
+    queue = await overview();
+    retroQueue = queue.filter((entry) => entry.unitValue === amount && entry.stage === 'retro');
+    assert.deepEqual(retroQueue.map((entry) => entry.blocked), [true, false]);
+    assert.equal((await move(retroQueue[0])).status, 200);
     queue = await overview();
     assert.deepEqual(queue.filter((entry) => entry.unitValue === amount && entry.stage === 'initial')
       .map((entry) => entry.id), [...initial.slice(1).map((entry) => entry.id), retro[0].id]);
     assert.deepEqual(queue.filter((entry) => entry.unitValue === amount && entry.stage === 'retro')
       .map((entry) => entry.id), [initial[0].id]);
+    assert.equal(queue.find((entry) => entry.id === retro[0].id).blocked, false);
+    assert.equal(queue.find((entry) => entry.id === initial[0].id).blocked, true);
   }
   const publicResponse = await fetch(`${client.url}/api/queues`, { headers: { Cookie: client.cookie } });
   assert.equal(publicResponse.status, 200);
@@ -160,14 +184,16 @@ test('saídas consideram vagas individuais e agrupadas e não ultrapassam o caix
         body: JSON.stringify({ id: entry.id, stage: entry.stage, revision: entry.revision })
       });
       let queue = await overview();
-      assert.equal(queue[0].blocked, false);
+      const original = queue[0];
       assert.equal((await move(queue[0])).status, 200);
       queue = await overview();
-      const retro = queue.find((entry) => entry.stage === 'retro');
-      assert.equal(retro.blocked, true);
-      assert.equal((await move(retro)).status, 200);
+      assert.equal((await move(queue.find((entry) => entry.stage === 'retro'))).status, 200);
       queue = await overview();
-      assert.equal(queue.find((entry) => entry.id === retro.id).blocked, false);
+      const returned = queue.find((entry) => entry.id === original.id);
+      assert.equal(returned.stage, 'initial');
+      assert.equal(returned.blocked, false);
+      assert.equal(returned.unitValue, value);
+      assert.equal(returned.purchasedPositions, original.purchasedPositions);
       const saved = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
       const perApproval = value * 100 * (grouped ? quantity : 1);
       assert.deepEqual(saved.cashPurchaseEntries.slice(1).map((entry) => entry.amount_cents), [perApproval, perApproval * 2]);

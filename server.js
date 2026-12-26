@@ -2045,10 +2045,13 @@ function createServer(options = {}) {
         new Set(rows.map((entry) => entry.order)).size !== rows.length) {
       throw new Error('Posições duplicadas na fila operacional.');
     }
-    return rows.map((entry) => ({
-      ...entry,
-      blocked: entry.stage === 'retro' || entry.blocked
-    })).sort((a, b) => a.order - b.order);
+    const retroHeads = new Set();
+    return rows.sort((a, b) => a.order - b.order).map((entry) => {
+      if (entry.stage !== 'retro') return entry;
+      const blocked = !retroHeads.has(entry.unitValue);
+      retroHeads.add(entry.unitValue);
+      return { ...entry, blocked };
+    });
   }
   const writePaymentPlans = (users) => supabaseStore
     ? supabaseStore.savePaymentPlans(users, usersFilePath)
