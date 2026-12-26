@@ -2045,7 +2045,10 @@ function createServer(options = {}) {
         new Set(rows.map((entry) => entry.order)).size !== rows.length) {
       throw new Error('Posições duplicadas na fila operacional.');
     }
-    return rows.sort((a, b) => a.order - b.order);
+    return rows.map((entry) => ({
+      ...entry,
+      blocked: entry.stage === 'retro' || entry.blocked
+    })).sort((a, b) => a.order - b.order);
   }
   const writePaymentPlans = (users) => supabaseStore
     ? supabaseStore.savePaymentPlans(users, usersFilePath)

@@ -76,6 +76,7 @@ test('aprovação move somente o topo e registra uma saída idempotente sem alte
     assert.equal(initial.length, 4);
     assert.equal(retro.length, 1);
     assert.equal(initial[0].blocked, true);
+    assert.equal(retro[0].blocked, true);
     assert.equal((await move(initial[1])).status, 409);
     const results = await Promise.all([move(initial[0]), move(initial[0])]);
     assert.deepEqual(results.map((result) => result.status), [200, 200]);
@@ -85,6 +86,8 @@ test('aprovação move somente o topo e registra uma saída idempotente sem alte
       .map((entry) => entry.id), initial.slice(1).map((entry) => entry.id));
     assert.deepEqual(queue.filter((entry) => entry.unitValue === amount && entry.stage === 'retro')
       .map((entry) => entry.id), [retro[0].id, initial[0].id]);
+    assert.ok(queue.filter((entry) => entry.unitValue === amount && entry.stage === 'retro')
+      .every((entry) => entry.blocked));
     assert.equal((await move(retro[0])).status, 200);
     queue = await overview();
     assert.deepEqual(queue.filter((entry) => entry.unitValue === amount && entry.stage === 'initial')
@@ -157,9 +160,14 @@ test('saídas consideram vagas individuais e agrupadas e não ultrapassam o caix
         body: JSON.stringify({ id: entry.id, stage: entry.stage, revision: entry.revision })
       });
       let queue = await overview();
+      assert.equal(queue[0].blocked, false);
       assert.equal((await move(queue[0])).status, 200);
       queue = await overview();
-      assert.equal((await move(queue.find((entry) => entry.stage === 'retro'))).status, 200);
+      const retro = queue.find((entry) => entry.stage === 'retro');
+      assert.equal(retro.blocked, true);
+      assert.equal((await move(retro)).status, 200);
+      queue = await overview();
+      assert.equal(queue.find((entry) => entry.id === retro.id).blocked, false);
       const saved = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
       const perApproval = value * 100 * (grouped ? quantity : 1);
       assert.deepEqual(saved.cashPurchaseEntries.slice(1).map((entry) => entry.amount_cents), [perApproval, perApproval * 2]);
