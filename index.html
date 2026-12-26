@@ -3618,6 +3618,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       const initialQueueRanks = new Map(getQueueTabEntries(visibleFive, 5, 'purchase')
         .map((entry, index) => [getCycleReceiverKey(entry.email, entry, 5), index + 1]));
       const retroQueueRanks = new Map(getQueueTabEntries(visibleFive, 5, 'reentry')
+        .filter((entry) => entry.blocked !== true)
         .map((entry, index) => [getCycleReceiverKey(entry.email, entry, 5), index + 1]));
       const legacyQueueRanks = new Map();
       ['purchase', 'reentry'].forEach((tab) => {
@@ -3720,8 +3721,10 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
                 const retroRank = retroQueueRanks.get(key);
                 const legacyRank = legacyQueueRanks.get(key);
                 stage.textContent += initialRank ? ` · Fila inicial: ${initialRank}º`
-                  : retroRank ? ` · Retroalimentação: ${retroRank}º${user.depositLock && user.depositLock.active ? ' (bloqueado)' : ''}`
-                    : ` · Registro anterior${legacyRank ? ` — ${entry.entryType === 'purchase' ? 'fila inicial' : 'retroalimentação'}: ${legacyRank}º` : ''}`;
+                  : user.depositLock && user.depositLock.active && entry.entryType === 'purchase'
+                    ? ' · Bloqueado — aguardando desbloqueio'
+                    : retroRank ? ` · Retroalimentação: ${retroRank}º`
+                      : ` · Registro anterior${legacyRank ? ` — ${entry.entryType === 'purchase' ? 'fila inicial' : 'retroalimentação'}: ${legacyRank}º` : ''}`;
               } else {
                 const rank = tenQueueRanks.get(key);
                 if (rank) stage.textContent += ` · ${entry.entryType === 'purchase' ? 'Fila inicial' : 'Retroalimentação'}: ${rank}º`;
@@ -3757,7 +3760,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
               throw new Error('Posição da fila de R$ 10 não encontrada.');
             }
             const positionLabel = initialPosition === null ? 'concluída'
-              : initialPosition === undefined ? `bloqueada; retroalimentação ${retroPosition}º` : initialPosition;
+              : initialPosition === undefined ? 'bloqueada — aguardando desbloqueio' : initialPosition;
             const queueLabel = amount === 10 && entryType === 'reentry' ? 'Retroalimentação' : 'Fila';
             item.append(`${queueLabel} ${positionLabel} (R$ ${amount}) — ${purchasedPositions} ${purchasedPositions === 1 ? 'posição' : 'posições'} • R$ ${amount * purchasedPositions} `);
             const approved = document.createElement('button');
@@ -4112,8 +4115,15 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       const activeEntries = getActiveQueueEntries(entries, amount);
       const tabEntries = activeEntries.filter((entry) =>
         (entry.entryType === 'reentry' ? 'reentry' : 'purchase') === tab);
+      // A retroalimentação é FIFO: a entrada aprovada mais antiga fica primeiro.
+      // A aprovação da fila inicial cria a nova entrada com approvedAt posterior
+      // às entradas existentes; ordenar aqui impede que ela apareça no topo.
+      tabEntries.sort((a, b) => (Number(a.approvedAt) || 0) - (Number(b.approvedAt) || 0) ||
+        String(a.email || '').localeCompare(String(b.email || '')) ||
+        String(a.purchaseId || '').localeCompare(String(b.purchaseId || '')));
       if (tab === 'reentry' && amount === 5 && Array.isArray(entries)) {
-        tabEntries.push(...entries.filter((entry) => entry.blocked === true));
+        tabEntries.push(...entries.filter((entry) => entry.blocked === true)
+          .sort((a, b) => (Number(a.approvedAt) || 0) - (Number(b.approvedAt) || 0)));
       }
       return tabEntries;
     }
@@ -4136,11 +4146,18 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       }
       const ol = document.createElement('ol');
       ol.className = 'queue-entries';
-      visibleEntries.forEach((entry, index) => {
+      let activeRank = 0;
+      visibleEntries.forEach((entry) => {
         const li = document.createElement('li');
         const purchasedPositions = entry.purchasedPositions ?? 1;
-        li.textContent = `${index + 1}º — ${entry.name}${entry.isMine ? ' (você)' : ''} (vai receber ${purchasedPositions} ${purchasedPositions === 1 ? 'posição' : 'posições'})`;
-        if (entry.isMine) li.className = 'queue-mine';
+        if (amount === 5 && entry.blocked === true) {
+          li.textContent = `Bloqueado — ${entry.name}${entry.isMine ? ' (você)' : ''} (aguardando desbloqueio)`;
+          li.className = entry.isMine ? 'queue-mine queue-blocked' : 'queue-blocked';
+        } else {
+          activeRank += 1;
+          li.textContent = `${activeRank}º — ${entry.name}${entry.isMine ? ' (você)' : ''} (vai receber ${purchasedPositions} ${purchasedPositions === 1 ? 'posição' : 'posições'})`;
+          if (entry.isMine) li.className = 'queue-mine';
+        }
         ol.append(li);
       });
       list.append(ol);
