@@ -1560,6 +1560,14 @@
       </div>
     </dialog>
 
+    <dialog id="retro-checkout-dialog" class="buy-dialog" aria-labelledby="retro-checkout-title">
+      <h2 id="retro-checkout-title">Fatura da retroalimentação</h2>
+      <p id="retro-checkout-details" aria-live="polite"></p>
+      <p id="retro-checkout-status" role="status" aria-live="polite"></p>
+      <button id="retro-checkout-send" type="button" disabled>Enviar ao ADM</button>
+      <button id="retro-checkout-close" type="button">Fechar</button>
+    </dialog>
+
     <dialog id="queue-dialog" class="buy-dialog queue-dialog" aria-labelledby="queue-dialog-title">
       <div class="buy-dialog-header queue-dialog-header">
         <div class="queue-header-side">
@@ -3413,7 +3421,7 @@
         positions.forEach((entry, index) => {
           const item = document.createElement('li');
           const label = document.createElement('span');
-          label.textContent = `${index + 1}º — ${entry.name || 'Sem nome'} (${entry.email})${entry.blocked ? ' — bloqueado' : ''} `;
+          label.textContent = `${index + 1}º — ${entry.name || 'Sem nome'} (${entry.email})${entry.blocked ? ' — bloqueado' : ''}${entry.retroCheckoutSubmitted ? ' — enviado ao ADM; pagamento não confirmado' : ''} `;
           const button = document.createElement('button');
           button.type = 'button';
           button.className = 'adm-btn-aprovar';
@@ -3821,7 +3829,7 @@
         if (version !== adminCyclesVersion || adminCycles.hidden || adminPanel.hidden) return;
         renderAdminPositionLocks(overview.positionLocks);
         renderAdminCycles(selectedCycleOverview(overview), adminSelectedCycle);
-        adminCyclesMessage.textContent = adminCyclesApprovalNotice;
+        adminCyclesMessage.textContent = [adminCyclesApprovalNotice, overview.retroCheckoutError].filter(Boolean).join(' ');
       } catch (error) {
         if (version === adminCyclesVersion && !adminCycles.hidden && !adminPanel.hidden) {
           adminCyclesMessage.textContent = `${adminCyclesApprovalNotice}${adminCyclesApprovalNotice ? ' ' : ''}Não foi possível atualizar os ciclos: ${error.message}`;
@@ -4009,10 +4017,87 @@
         const purchasedPositions = entry.purchasedPositions ?? 1;
         li.textContent = `${entry.position}º — ${entry.name}${entry.isMine ? ' (você)' : ''}${entry.blocked ? ' — bloqueado' : ''} (${purchasedPositions} ${purchasedPositions === 1 ? 'posição registrada' : 'posições registradas'})`;
         if (entry.isMine) li.className = 'queue-mine';
+        if (entry.checkoutPosition) {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.textContent = 'Ver fatura';
+          button.addEventListener('click', () => openRetroCheckout(entry.checkoutPosition));
+          li.append(document.createTextNode(' '), button);
+        }
         ol.append(li);
       });
       list.append(ol);
     }
+
+    const retroCheckoutDialog = document.querySelector('#retro-checkout-dialog');
+    const retroCheckoutDetails = document.querySelector('#retro-checkout-details');
+    const retroCheckoutStatus = document.querySelector('#retro-checkout-status');
+    const retroCheckoutSend = document.querySelector('#retro-checkout-send');
+    const retroCheckoutClose = document.querySelector('#retro-checkout-close');
+    let retroCheckoutSelection = null;
+    let retroCheckoutBusy = false;
+    let retroCheckoutVersion = 0;
+
+    async function openRetroCheckout(position) {
+      const version = ++retroCheckoutVersion;
+      retroCheckoutSelection = null;
+      retroCheckoutSend.disabled = true;
+      retroCheckoutDetails.textContent = 'Consultando fatura...';
+      retroCheckoutStatus.textContent = '';
+      if (!retroCheckoutDialog.open) retroCheckoutDialog.showModal();
+      try {
+        const invoice = await request('/api/retro-checkout/preview', {
+          method: 'POST', body: JSON.stringify(position)
+        });
+        if (version !== retroCheckoutVersion || !retroCheckoutDialog.open) return;
+        if (![1, 2, 3].includes(invoice.quantity) || invoice.amount !== invoice.quantity * 5 ||
+            invoice.profit !== invoice.quantity * 10 || typeof invoice.configured !== 'boolean') {
+          throw new Error('Fatura inválida.');
+        }
+        retroCheckoutSelection = { ...position, quantity: invoice.quantity };
+        retroCheckoutDetails.textContent = `${invoice.quantity} posição(ões) inicial(is) — R$ ${invoice.amount}. Enviar ao ADM para receber seus lucros de R$ ${invoice.profit}.`;
+        retroCheckoutStatus.textContent = invoice.configured
+          ? 'O envio não confirma o pagamento. Se já pagou, não pague novamente. A aprovação depende do ADM.'
+          : 'O link de checkout deste valor não foi configurado pelo ADM.';
+        retroCheckoutSend.disabled = !invoice.configured;
+      } catch (error) {
+        if (version === retroCheckoutVersion && retroCheckoutDialog.open) {
+          retroCheckoutDetails.textContent = '';
+          retroCheckoutStatus.textContent = `Não foi possível consultar a fatura: ${error.message}`;
+        }
+      }
+    }
+
+    retroCheckoutClose.addEventListener('click', () => {
+      if (!retroCheckoutBusy) { retroCheckoutVersion++; retroCheckoutDialog.close(); }
+    });
+    retroCheckoutDialog.addEventListener('cancel', (event) => {
+      if (retroCheckoutBusy) event.preventDefault();
+      else retroCheckoutVersion++;
+    });
+    retroCheckoutSend.addEventListener('click', async () => {
+      if (retroCheckoutBusy || !retroCheckoutSelection) return;
+      retroCheckoutBusy = true;
+      retroCheckoutSend.disabled = true;
+      retroCheckoutClose.disabled = true;
+      retroCheckoutStatus.textContent = 'Enviando ao ADM...';
+      try {
+        const result = await request('/api/retro-checkout/send', {
+          method: 'POST', body: JSON.stringify(retroCheckoutSelection)
+        });
+        if (result.quantity !== retroCheckoutSelection.quantity || typeof result.checkoutUrl !== 'string' ||
+            !/^https?:\/\//i.test(result.checkoutUrl) ||
+            !['http:', 'https:'].includes(new URL(result.checkoutUrl).protocol)) {
+          throw new Error('Checkout retornado inválido.');
+        }
+        window.location.assign(result.checkoutUrl);
+      } catch (error) {
+        retroCheckoutStatus.textContent = `Não foi possível continuar para o checkout: ${error.message}`;
+        retroCheckoutSend.disabled = false;
+        retroCheckoutClose.disabled = false;
+        retroCheckoutBusy = false;
+      }
+    });
 
     function renderLegacyQueue(entries, amount) {
       const section = document.querySelector('#queue-legacy');

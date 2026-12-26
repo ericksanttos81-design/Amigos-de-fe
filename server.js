@@ -7,6 +7,7 @@ require('dotenv').config({ path: path.join(__dirname, '.env') });
 const { SMTPClient } = require('emailjs');
 const recommitment = require('./recommitment');
 const { syncQueueMovements, moveQueuePosition, deferQueuePosition } = require('./queue-movement');
+const { initialQuantity } = require('./retro-checkout');
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = '0.0.0.0';
@@ -1741,6 +1742,23 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
+  async function loadCurrentCheckoutPlans() {
+    const rows = await request(paymentPlanStorageTable, 'GET', '?setting_name=eq.payment_plans&select=setting_value');
+    if (!Array.isArray(rows) || rows.length > 1) throw new Error('Configuração Pix inválida.');
+    return rows.length ? normalizeStoredPaymentPlans(rows[0].setting_value) : createDefaultPaymentPlans();
+  }
+
+  async function retroCheckout(id, revision, email, generation, submit, quantity, checkoutUrl) {
+    return request('rpc/amigos_retro_checkout_enviar', 'POST', '', {
+      p_id: id, p_revision: revision, p_email: email, p_generation: generation,
+      p_submit: submit, p_quantity: quantity, p_plan_table: paymentPlanStorageTable, p_checkout_url: checkoutUrl
+    });
+  }
+
+  async function listRetroCheckoutSubmissions() {
+    return request('rpc/amigos_retro_checkout_envios_ativos', 'POST', '', {});
+  }
+
   async function approveManualRetro(rpc, params) {
     try {
       const ready = await request('rpc/amigos_regra_retro_manual', 'POST', '', {});
@@ -1826,7 +1844,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
-  return { load, save, createUser, deletePurchaseHistory, loadPaymentPlans, savePaymentPlans, loadPositionLocks, savePositionLocks, loadAppDownloadUrl, saveAppDownloadUrl, loadSupportWhatsapp, saveSupportWhatsapp, loadNewYearCampaignConfig, saveNewYearCampaignConfig, saveRecommitmentConfig, saveRecommitmentRequest, decideRecommitment, loadCash, saveCash, setCashAutomatic, setTenCashAutomatic, resetTestData, approvePurchase, getReferralBonus, setReferralBonus, approveReferredPurchase, processCashStep, checkConsolidatedQueueFeature, checkConsolidatedQueueMigration, checkManualCycleRestartMigration, confirmInitialQueuePurchase, listOperationalQueue, moveOperationalQueue, deferOperationalQueue, approveManualRetro, approveManualCycleRestart, processConsolidatedStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteUser };
+  return { load, save, createUser, deletePurchaseHistory, loadPaymentPlans, savePaymentPlans, loadPositionLocks, savePositionLocks, loadAppDownloadUrl, saveAppDownloadUrl, loadSupportWhatsapp, saveSupportWhatsapp, loadNewYearCampaignConfig, saveNewYearCampaignConfig, saveRecommitmentConfig, saveRecommitmentRequest, decideRecommitment, loadCash, saveCash, setCashAutomatic, setTenCashAutomatic, resetTestData, approvePurchase, getReferralBonus, setReferralBonus, approveReferredPurchase, processCashStep, checkConsolidatedQueueFeature, checkConsolidatedQueueMigration, checkManualCycleRestartMigration, confirmInitialQueuePurchase, listOperationalQueue, moveOperationalQueue, deferOperationalQueue, loadCurrentCheckoutPlans, retroCheckout, listRetroCheckoutSubmissions, approveManualRetro, approveManualCycleRestart, processConsolidatedStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteUser };
 }
 
 function createRecoveryEmailSender(env = process.env) {
@@ -2052,6 +2070,17 @@ function createServer(options = {}) {
       retroHeads.add(entry.unitValue);
       return { ...entry, blocked };
     });
+  }
+  async function getRetroCheckoutSubmissions(users, queue) {
+    const submissions = supabaseStore ? await supabaseStore.listRetroCheckoutSubmissions()
+      : (users.retroCheckoutSubmissions === undefined ? [] : users.retroCheckoutSubmissions);
+    if (!Array.isArray(submissions) || submissions.some((item) => !item ||
+        typeof item.id !== 'string' || !Number.isSafeInteger(item.revision) || item.revision < 0 ||
+        !Number.isSafeInteger(item.quantity) || item.quantity < 1 || item.quantity > 3)) {
+      throw new Error('Envios de checkout inválidos.');
+    }
+    return submissions.filter((item) => queue.some((entry) =>
+      entry.id === item.id && entry.revision === item.revision && entry.stage === 'retro'));
   }
   const writePaymentPlans = (users) => supabaseStore
     ? supabaseStore.savePaymentPlans(users, usersFilePath)
@@ -5547,7 +5576,19 @@ function createServer(options = {}) {
         if (referralCodesAdded) await persistUsers(users);
         const cycleQueueList = { 5: [], 10: [] };
         const queueList = buildQueues(users, cycleQueueList);
-        const operationalQueue = await withStoreWrite(() => getOperationalQueue(users));
+        const { operationalQueue, retroCheckoutError } = await withStoreWrite(async () => {
+          const queue = await getOperationalQueue(users);
+          try {
+            const submissions = await getRetroCheckoutSubmissions(users, queue);
+            return { operationalQueue: queue.map((entry) => ({
+              ...entry, retroCheckoutSubmitted: submissions.some((item) =>
+                item.id === entry.id && item.revision === entry.revision)
+            })), retroCheckoutError: null };
+          } catch (error) {
+            console.error('Falha ao consultar envios do checkout da retroalimentação:', error);
+            return { operationalQueue: queue, retroCheckoutError: 'Não foi possível consultar os envios da retroalimentação.' };
+          }
+        });
         sendJson(response, 200, {
           newYearCampaign: normalizeNewYearCampaignConfig(users.newYearCampaign),
           maintenance: normalizeMaintenanceConfig(users.users[ADMIN_EMAIL]?.maintenanceConfig),
@@ -5555,6 +5596,7 @@ function createServer(options = {}) {
           positionLocks: normalizePositionLocks(positionLocks),
           cycleQueueList,
           operationalQueue,
+          retroCheckoutError,
           extraPaymentPlans: getExtraPaymentPlans(users, cycleQueueList),
           users: Object.entries(users.users).map(([userEmail, user]) => ({
             ...getAdminUserOverview(userEmail, user),
@@ -5595,6 +5637,95 @@ function createServer(options = {}) {
           'ACCOUNT_DEPOSIT_LOCKED',
           { depositLock }
         );
+      }
+
+      if (request.method === 'POST' &&
+          ['/api/retro-checkout/preview', '/api/retro-checkout/send'].includes(url.pathname)) {
+        const body = await readBody(request);
+        const submit = url.pathname.endsWith('/send');
+        if (!body || typeof body.id !== 'string' ||
+            !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.id) ||
+            !Number.isSafeInteger(body.revision) || body.revision < 0 ||
+            (submit && (!Number.isSafeInteger(body.quantity) || body.quantity < 1 || body.quantity > 3))) {
+          throw new HttpError(400, 'Identificação da fatura inválida.', 'INVALID_RETRO_CHECKOUT');
+        }
+        const result = await withStoreWrite(async () => {
+          const generation = typeof user.accountGeneration === 'string' ? user.accountGeneration.trim() : '';
+          let quantity;
+          let duplicate = false;
+          let checkoutUrl = '';
+          if (supabaseStore) {
+            try {
+              const plans = await supabaseStore.loadCurrentCheckoutPlans();
+              if (submit) {
+                checkoutUrl = getCheckoutUrl(plans, 5, body.quantity);
+                if (!checkoutUrl) {
+                  throw new HttpError(409, 'O link de checkout deste valor não foi configurado pelo ADM.', 'RETRO_CHECKOUT_NOT_CONFIGURED');
+                }
+                if (!isValidCheckoutUrl(checkoutUrl)) throw new Error('Checkout configurado inválido.');
+              }
+              const saved = await supabaseStore.retroCheckout(body.id, body.revision, email, generation,
+                submit, submit ? body.quantity : null, checkoutUrl);
+              if (!saved || !Number.isSafeInteger(saved.quantity) || saved.quantity < 1 || saved.quantity > 3 ||
+                  typeof saved.duplicate !== 'boolean' || (submit && saved.quantity !== body.quantity)) {
+                throw new Error('Resposta inválida do checkout.');
+              }
+              quantity = saved.quantity;
+              duplicate = saved.duplicate;
+              if (!submit) checkoutUrl = getCheckoutUrl(plans, 5, quantity);
+            } catch (error) {
+              if (error instanceof HttpError) throw error;
+              console.error('Falha ao consultar checkout da retroalimentação:', error);
+              if (error.status === 400) {
+                throw new HttpError(409, 'Posição, valor ou checkout alterado. Atualize a fila.', 'RETRO_CHECKOUT_CONFLICT');
+              }
+              throw new HttpError(503, 'Fatura indisponível. Verifique a migração de checkout e a configuração Pix.', 'RETRO_CHECKOUT_UNAVAILABLE');
+            }
+          } else {
+            const queue = await getOperationalQueue(users);
+            const entry = queue.find((item) => item.id === body.id);
+            if (!entry || entry.email !== email || entry.unitValue !== 5 || entry.stage !== 'retro' ||
+                !entry.blocked || entry.revision !== body.revision) {
+              throw new HttpError(409, 'Posição alterada. Atualize a fila.', 'RETRO_CHECKOUT_CONFLICT');
+            }
+            quantity = initialQuantity(user.state, entry);
+            checkoutUrl = getCheckoutUrl(users.paymentPlans, 5, quantity);
+            if (checkoutUrl && !isValidCheckoutUrl(checkoutUrl)) throw new Error('Checkout configurado inválido.');
+            if (submit) {
+              if (quantity !== body.quantity) throw new HttpError(409, 'Valor alterado. Atualize a fatura.', 'RETRO_CHECKOUT_CONFLICT');
+              if (!checkoutUrl) throw new HttpError(409, 'O link de checkout deste valor não foi configurado pelo ADM.', 'RETRO_CHECKOUT_NOT_CONFIGURED');
+              const previousSubmissions = users.retroCheckoutSubmissions;
+              const submissions = previousSubmissions === undefined ? [] : previousSubmissions;
+              if (!Array.isArray(submissions)) throw new Error('Envios de checkout inválidos.');
+              const previous = submissions.find((item) => item.id === body.id && item.revision === body.revision);
+              if (previous) {
+                if (previous.email !== email || previous.generation !== generation || previous.quantity !== quantity) {
+                  throw new Error('Envio existente exige revisão.');
+                }
+                duplicate = true;
+              } else {
+                users.retroCheckoutSubmissions = [...submissions, {
+                  id: body.id, revision: body.revision, email, generation, quantity, submittedAt: new Date().toISOString()
+                }];
+                try {
+                  await saveUsers(users, usersFilePath);
+                } catch (error) {
+                  if (previousSubmissions === undefined) delete users.retroCheckoutSubmissions;
+                  else users.retroCheckoutSubmissions = previousSubmissions;
+                  throw error;
+                }
+              }
+            }
+          }
+          return { quantity, duplicate, checkoutUrl };
+        });
+        if (submit && !result.duplicate) notifyAutomaticChange();
+        sendJson(response, 200, {
+          quantity: result.quantity, amount: 5 * result.quantity, profit: 10 * result.quantity,
+          configured: Boolean(result.checkoutUrl),
+          ...(submit ? { checkoutUrl: result.checkoutUrl, duplicate: result.duplicate } : {})
+        });
+        return;
       }
 
       if (request.method === 'POST' && url.pathname === '/api/withdrawals') {
@@ -5692,7 +5823,9 @@ function createServer(options = {}) {
           .map((entry, index) => ({
             position: index + 1, name: entry.name, isMine: entry.email === email,
             entryType: stage === 'initial' ? 'purchase' : 'reentry',
-            purchasedPositions: entry.purchasedPositions, blocked: entry.blocked
+            purchasedPositions: entry.purchasedPositions, blocked: entry.blocked,
+            ...(entry.email === email && unitValue === 5 && stage === 'retro' && index === 0
+              ? { checkoutPosition: { id: entry.id, revision: entry.revision } } : {})
           }));
         const retro = queues[5].filter((entry) =>
           entry.entryType === 'reentry' && entry.manualRetro === true && entry.position !== null && !entry.deleted);
