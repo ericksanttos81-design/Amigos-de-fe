@@ -3422,6 +3422,14 @@
           if (index !== 0) button.title = 'Somente a primeira posição pode ser aprovada.';
           button.addEventListener('click', () => approveOperationalQueue(entry));
           item.append(label, button);
+          if (stage === 'retro' && index === 0) {
+            const deferButton = document.createElement('button');
+            deferButton.type = 'button';
+            deferButton.textContent = 'Adiar';
+            deferButton.disabled = adminCyclesSaving;
+            deferButton.addEventListener('click', () => approveOperationalQueue(entry, true));
+            item.append(deferButton);
+          }
           list.append(item);
         });
         container.append(heading);
@@ -3434,17 +3442,21 @@
       }
     }
 
-    async function approveOperationalQueue(entry) {
+    async function approveOperationalQueue(entry, defer = false) {
       if (adminCyclesSaving) return;
       adminCyclesSaving = true;
       adminCyclesVersion += 1;
       document.querySelectorAll('#admin-cycles-content button').forEach((button) => { button.disabled = true; });
       adminCyclesMessage.textContent = 'Movimentando posição...';
       try {
-        await request('/api/admin/operational-queue/move', {
-          method: 'POST', body: JSON.stringify({ id: entry.id, revision: entry.revision, stage: entry.stage })
+        await request(defer ? '/api/admin/operational-queue/defer' : '/api/admin/operational-queue/move', {
+          method: 'POST', body: JSON.stringify(defer
+            ? { id: entry.id, revision: entry.revision }
+            : { id: entry.id, revision: entry.revision, stage: entry.stage })
         });
-        adminCyclesApprovalNotice = 'Posição movida para o final da outra fila.';
+        adminCyclesApprovalNotice = defer
+          ? 'Posição adiada para o final da retroalimentação.'
+          : 'Posição movida para o final da outra fila.';
       } catch (error) {
         console.error('Falha ao movimentar a fila operacional:', error);
         adminCyclesApprovalNotice = `Não foi possível confirmar a movimentação: ${error.message}. Confira a fila antes de tentar novamente.`;

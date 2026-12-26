@@ -6,7 +6,7 @@ const { promisify, isDeepStrictEqual } = require('node:util');
 require('dotenv').config({ path: path.join(__dirname, '.env') });
 const { SMTPClient } = require('emailjs');
 const recommitment = require('./recommitment');
-const { syncQueueMovements, moveQueuePosition } = require('./queue-movement');
+const { syncQueueMovements, moveQueuePosition, deferQueuePosition } = require('./queue-movement');
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = '0.0.0.0';
@@ -1735,6 +1735,12 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
+  async function deferOperationalQueue(id, revision) {
+    return request('rpc/amigos_fila_operacional_adiar', 'POST', '', {
+      p_id: id, p_revision: revision
+    });
+  }
+
   async function approveManualRetro(rpc, params) {
     try {
       const ready = await request('rpc/amigos_regra_retro_manual', 'POST', '', {});
@@ -1820,7 +1826,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
-  return { load, save, createUser, deletePurchaseHistory, loadPaymentPlans, savePaymentPlans, loadPositionLocks, savePositionLocks, loadAppDownloadUrl, saveAppDownloadUrl, loadSupportWhatsapp, saveSupportWhatsapp, loadNewYearCampaignConfig, saveNewYearCampaignConfig, saveRecommitmentConfig, saveRecommitmentRequest, decideRecommitment, loadCash, saveCash, setCashAutomatic, setTenCashAutomatic, resetTestData, approvePurchase, getReferralBonus, setReferralBonus, approveReferredPurchase, processCashStep, checkConsolidatedQueueFeature, checkConsolidatedQueueMigration, checkManualCycleRestartMigration, confirmInitialQueuePurchase, listOperationalQueue, moveOperationalQueue, approveManualRetro, approveManualCycleRestart, processConsolidatedStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteUser };
+  return { load, save, createUser, deletePurchaseHistory, loadPaymentPlans, savePaymentPlans, loadPositionLocks, savePositionLocks, loadAppDownloadUrl, saveAppDownloadUrl, loadSupportWhatsapp, saveSupportWhatsapp, loadNewYearCampaignConfig, saveNewYearCampaignConfig, saveRecommitmentConfig, saveRecommitmentRequest, decideRecommitment, loadCash, saveCash, setCashAutomatic, setTenCashAutomatic, resetTestData, approvePurchase, getReferralBonus, setReferralBonus, approveReferredPurchase, processCashStep, checkConsolidatedQueueFeature, checkConsolidatedQueueMigration, checkManualCycleRestartMigration, confirmInitialQueuePurchase, listOperationalQueue, moveOperationalQueue, deferOperationalQueue, approveManualRetro, approveManualCycleRestart, processConsolidatedStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteUser };
 }
 
 function createRecoveryEmailSender(env = process.env) {
@@ -4606,6 +4612,48 @@ function createServer(options = {}) {
           status: found.status,
           userBalance: Number(owner.state.balance) || 0
         });
+        return;
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/admin/operational-queue/defer') {
+        if (!email || !users.users[email]) {
+          throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
+        }
+        if (!isAuthorizedAdministrator(users.users[email], email)) {
+          throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
+        }
+        const body = await readBody(request);
+        if (!body || typeof body.id !== 'string' ||
+            !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.id) ||
+            !Number.isSafeInteger(body.revision) || body.revision < 0) {
+          throw new HttpError(400, 'Identificação da fila inválida.', 'INVALID_OPERATIONAL_QUEUE_POSITION');
+        }
+        const result = await withStoreWrite(async () => {
+          if (supabaseStore) {
+            try {
+              const saved = await supabaseStore.deferOperationalQueue(body.id, body.revision);
+              if (!saved || saved.deferred !== true) throw new Error('Resposta inválida do adiamento.');
+              return saved;
+            } catch (error) {
+              console.error('Falha ao adiar posição da fila operacional:', error);
+              if (error.status === 400) {
+                let detail;
+                try { detail = JSON.parse(error.responseBody).message; } catch { detail = null; }
+                if (typeof detail === 'string' && detail) {
+                  throw new HttpError(409, detail, 'OPERATIONAL_QUEUE_CONFLICT');
+                }
+              }
+              throw new HttpError(503, 'Não foi possível adiar a posição. Verifique a migração de adiamento e atualize a fila.', 'OPERATIONAL_QUEUE_UNAVAILABLE');
+            }
+          }
+          const current = syncQueueMovements(users, buildQueues(users));
+          const deferred = deferQueuePosition(current.state, current.entries, body.id, body.revision);
+          if (deferred.error) throw new HttpError(409, deferred.error, 'OPERATIONAL_QUEUE_CONFLICT');
+          await saveLocalOperationalQueue(users, current.state);
+          return deferred;
+        });
+        notifyAutomaticChange();
+        sendJson(response, 200, result);
         return;
       }
 
