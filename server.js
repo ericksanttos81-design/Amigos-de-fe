@@ -6,6 +6,7 @@ const { promisify, isDeepStrictEqual } = require('node:util');
 require('dotenv').config({ path: path.join(__dirname, '.env') });
 const { SMTPClient } = require('emailjs');
 const recommitment = require('./recommitment');
+const { syncQueueMovements, moveQueuePosition } = require('./queue-movement');
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = '0.0.0.0';
@@ -1693,6 +1694,16 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
+  async function listOperationalQueue() {
+    return request('rpc/amigos_fila_operacional_listar', 'POST', '', {});
+  }
+
+  async function moveOperationalQueue(id, revision, stage) {
+    return request('rpc/amigos_fila_operacional_mover', 'POST', '', {
+      p_id: id, p_revision: revision, p_stage: stage
+    });
+  }
+
   async function approveManualRetro(rpc, params) {
     try {
       const ready = await request('rpc/amigos_regra_retro_manual', 'POST', '', {});
@@ -1778,7 +1789,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
-  return { load, save, createUser, deletePurchaseHistory, loadPaymentPlans, savePaymentPlans, loadPositionLocks, savePositionLocks, loadAppDownloadUrl, saveAppDownloadUrl, loadSupportWhatsapp, saveSupportWhatsapp, loadNewYearCampaignConfig, saveNewYearCampaignConfig, saveRecommitmentConfig, saveRecommitmentRequest, decideRecommitment, loadCash, saveCash, setCashAutomatic, setTenCashAutomatic, resetTestData, approvePurchase, getReferralBonus, setReferralBonus, approveReferredPurchase, processCashStep, checkConsolidatedQueueFeature, checkConsolidatedQueueMigration, checkManualCycleRestartMigration, confirmInitialQueuePurchase, approveManualRetro, approveManualCycleRestart, processConsolidatedStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteUser };
+  return { load, save, createUser, deletePurchaseHistory, loadPaymentPlans, savePaymentPlans, loadPositionLocks, savePositionLocks, loadAppDownloadUrl, saveAppDownloadUrl, loadSupportWhatsapp, saveSupportWhatsapp, loadNewYearCampaignConfig, saveNewYearCampaignConfig, saveRecommitmentConfig, saveRecommitmentRequest, decideRecommitment, loadCash, saveCash, setCashAutomatic, setTenCashAutomatic, resetTestData, approvePurchase, getReferralBonus, setReferralBonus, approveReferredPurchase, processCashStep, checkConsolidatedQueueFeature, checkConsolidatedQueueMigration, checkManualCycleRestartMigration, confirmInitialQueuePurchase, listOperationalQueue, moveOperationalQueue, approveManualRetro, approveManualCycleRestart, processConsolidatedStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteUser };
 }
 
 function createRecoveryEmailSender(env = process.env) {
@@ -1945,6 +1956,60 @@ function createServer(options = {}) {
     return result;
   }
   const persistUsers = (users) => withStoreWrite(() => writeUsers(users));
+  async function saveLocalOperationalQueue(users, state) {
+    const previous = users.operationalQueue;
+    users.operationalQueue = state;
+    try {
+      await saveUsers(users, usersFilePath);
+    } catch (error) {
+      if (previous === undefined) delete users.operationalQueue;
+      else users.operationalQueue = previous;
+      throw error;
+    }
+  }
+  async function getOperationalQueue(users) {
+    let rows;
+    if (supabaseStore) {
+      try {
+        rows = await supabaseStore.listOperationalQueue();
+      } catch (error) {
+        console.error('Falha ao carregar a fila operacional:', error);
+        if (error.status === 404) {
+          throw new HttpError(503, 'Fila operacional indisponível. Revise e aplique a migração supabase-fila-operacional.sql.', 'OPERATIONAL_QUEUE_UNAVAILABLE');
+        }
+        throw error;
+      }
+    } else {
+      const current = syncQueueMovements(users, buildQueues(users));
+      if (current.changed) await saveLocalOperationalQueue(users, current.state);
+      rows = current.entries.map((entry) => ({
+        id: entry.id, email: entry.email, name: entry.name, unitValue: entry.unitValue,
+        sourceType: entry.entryType, sourceId: entry.purchaseId,
+        positionIndex: entry.purchasePositionIndex, approvedAt: entry.approvedAt,
+        purchasedPositions: entry.purchasedPositions,
+        blocked: getDepositLock(users.users[entry.email]?.state).active,
+        stage: entry.stage, order: entry.order, revision: entry.revision
+      }));
+    }
+    if (!Array.isArray(rows) || rows.some((entry) => !entry ||
+        typeof entry.id !== 'string' || !entry.id || typeof entry.email !== 'string' ||
+        typeof entry.name !== 'string' || ![5, 10].includes(entry.unitValue) ||
+        !['purchase', 'reentry'].includes(entry.sourceType) ||
+        typeof entry.sourceId !== 'string' || !entry.sourceId ||
+        !Number.isSafeInteger(entry.positionIndex) || entry.positionIndex < 0 ||
+        !Number.isSafeInteger(entry.approvedAt) || entry.approvedAt < 0 ||
+        !Number.isSafeInteger(entry.purchasedPositions) || entry.purchasedPositions < 1 ||
+        typeof entry.blocked !== 'boolean' || !['initial', 'retro'].includes(entry.stage) ||
+        !Number.isSafeInteger(entry.order) || entry.order < 1 ||
+        !Number.isSafeInteger(entry.revision) || entry.revision < 0)) {
+      throw new Error('Resposta inválida da fila operacional.');
+    }
+    if (new Set(rows.map((entry) => entry.id)).size !== rows.length ||
+        new Set(rows.map((entry) => entry.order)).size !== rows.length) {
+      throw new Error('Posições duplicadas na fila operacional.');
+    }
+    return rows.sort((a, b) => a.order - b.order);
+  }
   const writePaymentPlans = (users) => supabaseStore
     ? supabaseStore.savePaymentPlans(users, usersFilePath)
     : saveUsers(users, usersFilePath);
@@ -4513,6 +4578,49 @@ function createServer(options = {}) {
         return;
       }
 
+      if (request.method === 'POST' && url.pathname === '/api/admin/operational-queue/move') {
+        if (!email || !users.users[email]) {
+          throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
+        }
+        if (!isAuthorizedAdministrator(users.users[email], email)) {
+          throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
+        }
+        const body = await readBody(request);
+        if (!body || typeof body.id !== 'string' ||
+            !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.id) ||
+            !Number.isSafeInteger(body.revision) || body.revision < 0 ||
+            !['initial', 'retro'].includes(body.stage)) {
+          throw new HttpError(400, 'Identificação da fila inválida.', 'INVALID_OPERATIONAL_QUEUE_POSITION');
+        }
+        const result = await withStoreWrite(async () => {
+          if (supabaseStore) {
+            try {
+              const saved = await supabaseStore.moveOperationalQueue(body.id, body.revision, body.stage);
+              if (!saved || typeof saved.duplicate !== 'boolean') throw new Error('Resposta inválida da movimentação.');
+              return saved;
+            } catch (error) {
+              console.error('Falha ao movimentar a fila operacional:', error);
+              if (error.status === 400) {
+                let detail;
+                try { detail = JSON.parse(error.responseBody).message; } catch { detail = null; }
+                if (typeof detail === 'string' && detail) {
+                  throw new HttpError(409, detail, 'OPERATIONAL_QUEUE_CONFLICT');
+                }
+              }
+              throw new HttpError(503, 'Não foi possível movimentar a fila. Atualize antes de tentar novamente.', 'OPERATIONAL_QUEUE_UNAVAILABLE');
+            }
+          }
+          const current = syncQueueMovements(users, buildQueues(users));
+          const moved = moveQueuePosition(current.state, current.entries, body.id, body.revision, body.stage);
+          if (moved.error) throw new HttpError(409, moved.error, 'OPERATIONAL_QUEUE_CONFLICT');
+          if (current.changed || !moved.duplicate) await saveLocalOperationalQueue(users, current.state);
+          return moved;
+        });
+        if (!result.duplicate) notifyAutomaticChange();
+        sendJson(response, 200, result);
+        return;
+      }
+
       if (request.method === 'POST' && url.pathname === '/api/admin/cycle-positions/approve') {
         if (!email || !users.users[email]) {
           throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
@@ -5316,12 +5424,14 @@ function createServer(options = {}) {
         if (referralCodesAdded) await persistUsers(users);
         const cycleQueueList = { 5: [], 10: [] };
         const queueList = buildQueues(users, cycleQueueList);
+        const operationalQueue = await withStoreWrite(() => getOperationalQueue(users));
         sendJson(response, 200, {
           newYearCampaign: normalizeNewYearCampaignConfig(users.newYearCampaign),
           maintenance: normalizeMaintenanceConfig(users.users[ADMIN_EMAIL]?.maintenanceConfig),
           queueList,
           positionLocks: normalizePositionLocks(positionLocks),
           cycleQueueList,
+          operationalQueue,
           extraPaymentPlans: getExtraPaymentPlans(users, cycleQueueList),
           users: Object.entries(users.users).map(([userEmail, user]) => ({
             ...getAdminUserOverview(userEmail, user),
@@ -5453,20 +5563,16 @@ function createServer(options = {}) {
 
       if (request.method === 'GET' && url.pathname === '/api/queues') {
         const queues = buildQueues(users);
-        const toView = (list, unitValue) => list.map((entry) => ({
-          position: entry.position,
-          name: entry.name,
-          isMine: entry.email === email,
-          entryType: entry.entryType,
-          purchasedPositions: entry.purchasedPositions,
-          ...(unitValue === 5 ? { blocked: isFiveValueQueueEntryBlocked(users, entry) } : {})
-        }));
-        const initial = queues[5].filter((entry) =>
-          entry.initialQueuePurchase === true && entry.position !== null && !entry.deleted);
+        const operational = await withStoreWrite(() => getOperationalQueue(users));
+        const toOperationalView = (unitValue, stage) => operational
+          .filter((entry) => entry.unitValue === unitValue && entry.stage === stage)
+          .map((entry, index) => ({
+            position: index + 1, name: entry.name, isMine: entry.email === email,
+            entryType: stage === 'initial' ? 'purchase' : 'reentry',
+            purchasedPositions: entry.purchasedPositions, blocked: entry.blocked
+          }));
         const retro = queues[5].filter((entry) =>
           entry.entryType === 'reentry' && entry.manualRetro === true && entry.position !== null && !entry.deleted);
-        const legacy = queues[5].filter((entry) => entry.entryType === 'purchase'
-          ? entry.initialQueuePurchase !== true : entry.manualRetro !== true);
         const history = (entries, list) => entries.map((entry) => {
           const position = list.find((item) => item.entryType === 'reentry' &&
             item.email === email && item.purchaseId === entry.id);
@@ -5480,14 +5586,14 @@ function createServer(options = {}) {
         });
         const reentries = getCycleReentries(user.state);
         sendJson(response, 200, {
-          5: toView(initial.map((entry, index) => ({ ...entry, position: index + 1 })), 5),
-          retro5: toView(retro.map((entry, index) => ({ ...entry, position: index + 1 })), 5),
-          legacy5: toView(legacy, 5),
+          5: toOperationalView(5, 'initial'),
+          retro5: toOperationalView(5, 'retro'),
+          legacy5: [],
           retro5History: history(reentries.filter((entry) => entry.manualRetro === true),
             retro.map((entry, index) => ({ ...entry, position: index + 1 }))),
           legacy5History: history(reentries.filter((entry) => entry.unitValue === 5 && entry.manualRetro !== true), queues[5]),
           retro10History: history(reentries.filter((entry) => entry.unitValue === 10), queues[10]),
-          10: toView(queues[10], 10)
+          10: [...toOperationalView(10, 'initial'), ...toOperationalView(10, 'retro')]
         });
         return;
       }

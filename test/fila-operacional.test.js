@@ -1,0 +1,199 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const vm = require('node:vm');
+const { scryptSync } = require('node:crypto');
+const { createServer, createInitialState } = require('../server');
+const { syncQueueMovements } = require('../queue-movement');
+
+test('aprovação move somente o topo ao fim da outra fila e preserva dados financeiros', async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-fila-operacional-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  const password = 'senha-de-teste';
+  const salt = Buffer.alloc(16, 1);
+  const passwordHash = `${salt.toString('hex')}:${scryptSync(password, salt, 64).toString('hex')}`;
+  const adminEmail = 'ericksanttos81@gmail.com';
+  const users = {
+    [adminEmail]: { email: adminEmail, role: 'admin', adminAccessProvisioned: true,
+      passwordHash, state: createInitialState() }
+  };
+  for (const amount of [5, 10]) {
+    for (let i = 0; i < 3; i++) {
+      const email = `u${amount}-${i}@example.test`;
+      const state = createInitialState();
+      state.balance = 12 + i;
+      state.needsNextCycle = i === 0;
+      state.positionPurchases = [{ id: `p${amount}-${i}`, unitValue: amount,
+        quantity: i === 0 ? 2 : 1, status: 'aprovado', approvedAt: i + 1,
+        balanceCredited: false }];
+      if (i === 2) state.cycleReentries = [{ id: `r${amount}`, sourceType: 'purchase',
+        sourceId: 'old', sourcePositionIndex: 0, unitValue: amount, quantity: 1,
+        approvedAt: 4, cycleApproved: false }];
+      users[email] = { email, name: email, accountGeneration: `generation-${amount}-${i}`,
+        passwordHash, state };
+    }
+  }
+  await fs.writeFile(usersFilePath, JSON.stringify({ users, cashHistoryInUsers: true,
+    cashPurchaseEntries: [{ id: 'existing', type: 'entrada', amount_cents: 500 }] }));
+  let server;
+  async function start() {
+    server = createServer({ usersFilePath, supabaseEnabled: false });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${server.address().port}`;
+    const login = await fetch(`${url}/api/login`, { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: adminEmail, password }) });
+    assert.equal(login.status, 200);
+    return { url, cookie: login.headers.get('set-cookie').split(';', 1)[0] };
+  }
+  async function close() {
+    if (server) await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    server = null;
+  }
+  t.after(async () => {
+    await close();
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  let client = await start();
+  async function overview() {
+    const response = await fetch(`${client.url}/api/admin/overview`, { headers: { Cookie: client.cookie } });
+    assert.equal(response.status, 200, await response.clone().text());
+    return (await response.json()).operationalQueue;
+  }
+  async function move(entry) {
+    const response = await fetch(`${client.url}/api/admin/operational-queue/move`, {
+      method: 'POST', headers: { Cookie: client.cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: entry.id, stage: entry.stage, revision: entry.revision })
+    });
+    return { status: response.status, data: await response.json() };
+  }
+  let queue = await overview();
+  const before = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
+  for (const amount of [5, 10]) {
+    const initial = queue.filter((entry) => entry.unitValue === amount && entry.stage === 'initial');
+    const retro = queue.filter((entry) => entry.unitValue === amount && entry.stage === 'retro');
+    assert.equal(initial.length, 4);
+    assert.equal(retro.length, 1);
+    assert.equal(initial[0].blocked, true);
+    assert.equal((await move(initial[1])).status, 409);
+    const results = await Promise.all([move(initial[0]), move(initial[0])]);
+    assert.deepEqual(results.map((result) => result.status), [200, 200]);
+    assert.deepEqual(results.map((result) => result.data.duplicate).sort(), [false, true]);
+    queue = await overview();
+    assert.deepEqual(queue.filter((entry) => entry.unitValue === amount && entry.stage === 'initial')
+      .map((entry) => entry.id), initial.slice(1).map((entry) => entry.id));
+    assert.deepEqual(queue.filter((entry) => entry.unitValue === amount && entry.stage === 'retro')
+      .map((entry) => entry.id), [retro[0].id, initial[0].id]);
+    assert.equal((await move(retro[0])).status, 200);
+    queue = await overview();
+    assert.deepEqual(queue.filter((entry) => entry.unitValue === amount && entry.stage === 'initial')
+      .map((entry) => entry.id), [...initial.slice(1).map((entry) => entry.id), retro[0].id]);
+    assert.deepEqual(queue.filter((entry) => entry.unitValue === amount && entry.stage === 'retro')
+      .map((entry) => entry.id), [initial[0].id]);
+  }
+  const publicResponse = await fetch(`${client.url}/api/queues`, { headers: { Cookie: client.cookie } });
+  assert.equal(publicResponse.status, 200);
+  const publicQueues = await publicResponse.json();
+  for (const amount of [5, 10]) {
+    const displayed = amount === 5 ? [...publicQueues[5], ...publicQueues.retro5] : publicQueues[10];
+    for (const [stage, type] of [['initial', 'purchase'], ['retro', 'reentry']]) {
+      const expected = queue.filter((entry) => entry.unitValue === amount && entry.stage === stage);
+      const actual = displayed.filter((entry) => entry.entryType === type);
+      assert.deepEqual(actual.map((entry) => [entry.name, entry.blocked, entry.position]),
+        expected.map((entry, index) => [entry.name, entry.blocked, index + 1]));
+    }
+  }
+  const after = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
+  assert.deepEqual(after.users, before.users);
+  assert.deepEqual(after.cashPurchaseEntries, before.cashPurchaseEntries);
+  await close();
+  client = await start();
+  assert.deepEqual(await overview(), queue);
+});
+
+test('sincronização mantém ordem, descarta origem excluída e distingue nova conta', () => {
+  const store = { users: { 'x@example.test': { accountGeneration: 'old' } } };
+  const source = (id, approvedAt) => ({ email: 'x@example.test', name: 'X', entryType: 'purchase',
+    purchaseId: id, purchasePositionIndex: 0, approvedAt, purchasedPositions: 1 });
+  const queues = { 5: [source('a', 1), source('b', 2)], 10: [] };
+  let result = syncQueueMovements(store, queues);
+  store.operationalQueue = result.state;
+  const firstId = result.entries[0].id;
+  result = syncQueueMovements(store, { 5: [queues[5][1]], 10: [] });
+  store.operationalQueue = result.state;
+  result = syncQueueMovements(store, { 5: [queues[5][0], source('c', 3), queues[5][1]], 10: [] });
+  assert.deepEqual(result.entries.map((entry) => entry.purchaseId), ['b', 'a', 'c']);
+  assert.equal(result.entries[1].id, firstId);
+  store.operationalQueue = result.state;
+  store.users['x@example.test'].accountGeneration = 'new';
+  result = syncQueueMovements(store, queues);
+  assert.notEqual(result.entries[0].id, firstId);
+  assert.throws(() => syncQueueMovements({ ...store, operationalQueue: result.state },
+    { 5: [], 10: [queues[5][0]] }), /Valor da origem/);
+});
+
+test('as duas telas separam as etapas sem remover posições bloqueadas', async () => {
+  for (const file of ['index.html', path.join('public', 'index.html')]) {
+    const html = await fs.readFile(path.join(__dirname, '..', file), 'utf8');
+    const script = html.slice(html.indexOf('<script>') + 8, html.indexOf('</script>'));
+    new vm.Script(script, { filename: file });
+    const start = html.indexOf('    function getActiveQueueEntries(');
+    const end = html.indexOf('    function renderQueueList(', start);
+    const functions = vm.runInNewContext(`${html.slice(start, end)}; ({ getQueueTabEntries })`,
+      { queueTab: 'purchase' });
+    const entries = [
+      { name: 'Bloqueada', entryType: 'purchase', blocked: true },
+      { name: 'Retro', entryType: 'reentry', blocked: true }
+    ];
+    assert.deepEqual(Array.from(functions.getQueueTabEntries(entries, 5, 'purchase'), (entry) => entry.name), ['Bloqueada']);
+    assert.deepEqual(Array.from(functions.getQueueTabEntries(entries, 5, 'reentry'), (entry) => entry.name), ['Retro']);
+  }
+});
+
+test('as duas telas habilitam somente o topo e atualizam depois da aprovação', async () => {
+  for (const file of ['index.html', path.join('public', 'index.html')]) {
+    const html = await fs.readFile(path.join(__dirname, '..', file), 'utf8');
+    const start = html.indexOf('    function renderOperationalQueue(');
+    const end = html.indexOf('    function renderAdminCycles(', start);
+    assert.ok(start !== -1 && end !== -1);
+    const element = () => ({
+      children: [], append(...children) { this.children.push(...children); },
+      replaceChildren(...children) { this.children = children; },
+      addEventListener(_type, listener) { this.click = listener; }
+    });
+    const container = element();
+    const requests = [];
+    let refreshes = 0;
+    const context = {
+      document: {
+        createElement: element,
+        querySelector: () => container,
+        querySelectorAll: () => container.children.flatMap((list) =>
+          list.children.flatMap((item) => item.children.filter((child) => child.click)))
+      },
+      adminCyclesMessage: {}, console,
+      request: async (route, options) => { requests.push([route, JSON.parse(options.body)]); },
+      loadAdminCycles: async () => { refreshes++; }
+    };
+    const render = vm.runInNewContext(`let adminCyclesSaving = false, adminCyclesVersion = 0,
+      adminCyclesLoading = false, adminCyclesApprovalNotice = '';
+      ${html.slice(start, end)}; renderOperationalQueue`, context);
+    const entries = [
+      { id: 'one', name: 'Um', email: 'a@example.test', unitValue: 5, stage: 'initial', revision: 0 },
+      { id: 'two', name: 'Dois', email: 'b@example.test', unitValue: 5, stage: 'initial', revision: 1 },
+      { id: 'three', name: 'Três', email: 'c@example.test', unitValue: 5, stage: 'retro', revision: 2 }
+    ];
+    render(entries, 5);
+    const initialButtons = container.children[1].children.map((item) => item.children[1]);
+    const retroButton = container.children[3].children[0].children[1];
+    assert.equal(initialButtons[0].disabled, false);
+    assert.equal(initialButtons[1].disabled, true);
+    assert.equal(retroButton.disabled, false);
+    await initialButtons[0].click();
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0][0], '/api/admin/operational-queue/move');
+    assert.deepEqual(requests[0][1], { id: 'one', revision: 0, stage: 'initial' });
+    assert.equal(refreshes, 1);
+  }
+});

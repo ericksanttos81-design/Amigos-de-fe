@@ -594,6 +594,12 @@
     .admin-cycles .cycle-item button { min-height: 30px; max-width: 100%; padding: 4px 6px; font-size: .7rem; line-height: 1.15; white-space: normal; }
     .admin-cycles .cycle-approved { background: #e4f6e9; color: #176b3a; font-weight: 700; opacity: 1; }
     .admin-cycles .cycle-note { color: var(--muted); font-size: .82rem; }
+    .admin-cycles { --cycle-columns: minmax(0, 3fr) minmax(0, 1fr) minmax(0, 1fr); }
+    .admin-cycles .admin-table [hidden] { display: none !important; }
+    .admin-cycles .admin-table tbody td:nth-child(6) > .cycle-item { grid-column: 2; }
+    .admin-cycles .admin-table tbody td:nth-child(7) > .cycle-item { grid-column: 3; }
+    .admin-cycles .cycle-identity-stage, .admin-cycles .cycle-receiver-badge { display: none; }
+    .admin-cycles .cycle-receiver-name { color: inherit; font-weight: inherit; }
     @media (max-width: 700px) {
       .admin-cycles .admin-table { min-width: 700px; }
     }
@@ -1060,11 +1066,13 @@
           </div>
           <p id="admin-position-lock-message" class="admin-message" role="status" aria-live="polite"></p>
           <div id="admin-cycles-content" hidden>
-          <p class="admin-section-description">As posições indicam o que aparece para os usuários. Bloqueios e registros anteriores são identificados; a ordem de aprovação não foi alterada.</p>
+          <p class="admin-section-description">A aprovação movimenta apenas a fila operacional. Caixa, saldos, pagamentos e bloqueios não são alterados.</p>
           <p id="admin-cycles-message" class="admin-message" role="status" aria-live="polite"></p>
+          <div id="admin-operational-queues"></div>
+          <p class="admin-section-description">Registros financeiros anteriores e controles de bloqueio:</p>
           <div class="admin-table-wrap">
             <table class="admin-table">
-              <thead><tr><th>Usuário</th><th>Etapa 1 — Fila inicial</th><th>Etapa 2 — Recompra</th><th>Etapa 3 — Nova fila</th><th>Bloqueio</th><th>Excluir</th></tr></thead>
+              <thead><tr><th>Usuário</th><th hidden>Etapa 1 — Fila inicial</th><th hidden>Etapa 2 — Recompra</th><th hidden>Etapa 3 — Nova fila</th><th>Bloqueio</th><th>Excluir</th></tr></thead>
               <tbody id="admin-cycles-body"></tbody>
             </table>
           </div>
@@ -3392,12 +3400,67 @@
       return receiver ? getCycleReceiverKey(receiver.email, receiver, amount) : null;
     }
 
+    function renderOperationalQueue(entries, amount) {
+      if (!Array.isArray(entries)) throw new Error('Dados da fila operacional inválidos.');
+      const container = document.querySelector('#admin-operational-queues');
+      container.replaceChildren();
+      for (const [stage, title] of [['initial', 'Etapa 1 — Fila inicial'], ['retro', 'Etapa 2 — Retroalimentação']]) {
+        const heading = document.createElement('h4');
+        heading.textContent = title;
+        const list = document.createElement('ol');
+        list.className = 'queue-entries';
+        const positions = entries.filter((entry) => entry.unitValue === amount && entry.stage === stage);
+        positions.forEach((entry, index) => {
+          const item = document.createElement('li');
+          const label = document.createElement('span');
+          label.textContent = `${index + 1}º — ${entry.name || 'Sem nome'} (${entry.email})${entry.blocked ? ' — bloqueado' : ''} `;
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'adm-btn-aprovar';
+          button.textContent = 'Aprovar';
+          button.disabled = adminCyclesSaving || index !== 0;
+          if (index !== 0) button.title = 'Somente a primeira posição pode ser aprovada.';
+          button.addEventListener('click', () => approveOperationalQueue(entry));
+          item.append(label, button);
+          list.append(item);
+        });
+        container.append(heading);
+        if (positions.length) container.append(list);
+        else {
+          const empty = document.createElement('p');
+          empty.textContent = 'Nenhuma posição nesta fila.';
+          container.append(empty);
+        }
+      }
+    }
+
+    async function approveOperationalQueue(entry) {
+      if (adminCyclesSaving) return;
+      adminCyclesSaving = true;
+      adminCyclesVersion += 1;
+      document.querySelectorAll('#admin-cycles-content button').forEach((button) => { button.disabled = true; });
+      adminCyclesMessage.textContent = 'Movimentando posição...';
+      try {
+        await request('/api/admin/operational-queue/move', {
+          method: 'POST', body: JSON.stringify({ id: entry.id, revision: entry.revision, stage: entry.stage })
+        });
+        adminCyclesApprovalNotice = 'Posição movida para o final da outra fila.';
+      } catch (error) {
+        console.error('Falha ao movimentar a fila operacional:', error);
+        adminCyclesApprovalNotice = `Não foi possível confirmar a movimentação: ${error.message}. Confira a fila antes de tentar novamente.`;
+      } finally {
+        adminCyclesSaving = false;
+        if (!adminCyclesLoading) await loadAdminCycles();
+      }
+    }
+
     function renderAdminCycles(overview, selectedCycle) {
       if (!Array.isArray(overview.users) || !overview.queueList || !overview.cycleQueueList ||
           ![5, 10].every((amount) => Array.isArray(overview.queueList[amount]) && Array.isArray(overview.cycleQueueList[amount]))) {
         throw new Error('Os dados das filas ou dos usuários estão em formato inválido.');
       }
       const currentReceiverKey = getCurrentCycleReceiverKey(overview, selectedCycle);
+      renderOperationalQueue(overview.operationalQueue, selectedCycle);
       const usersByEmail = new Map(overview.users.map((user) =>
         [String(user.email || '').trim().toLowerCase(), user]));
       const fiveEntries = overview.queueList[5].map((entry) => {
@@ -3493,6 +3556,7 @@
         };
         const identity = addCell();
         const queueCell = addCell();
+        queueCell.hidden = true;
         const userEmail = String(user.email || '').trim().toLowerCase();
         const allEntries = queuesByEmail.get(userEmail) || [];
         const entries = allEntries.filter((entry) => !entry.deleted);
@@ -3576,6 +3640,7 @@
           });
         }
         const repurchaseCell = addCell();
+        repurchaseCell.hidden = true;
         entries.filter((entry) => entry.amount !== 5 || (entry.entryType === 'reentry' &&
           (entry.manualRetro || entry.legacyRetroEligible)))
           .forEach(({ amount, position, purchaseId, positionIndex, approvedAt, entryType, repurchaseApproved, consolidatedQueue, repurchaseReady, stage3Approved, manualRetro, legacyRetroEligible }) => {
@@ -3621,6 +3686,7 @@
           repurchaseCell.append(item);
         });
         const nextQueueCell = addCell();
+        nextQueueCell.hidden = true;
         const reentries = new Map(allEntries.filter((entry) => entry.entryType === 'reentry').map((entry) =>
           [JSON.stringify([entry.sourceType, entry.sourceId, entry.sourcePositionIndex]), entry]
         ));
@@ -3885,9 +3951,7 @@
 
     function getActiveQueueEntries(entries, amount) {
       if (!Array.isArray(entries)) return [];
-      if (amount !== 5) return entries;
-      return entries.filter((entry) => entry.blocked !== true)
-        .map((entry, index) => ({ ...entry, position: index + 1 }));
+      return entries;
     }
 
     function renderQueueSummary(queues, amount) {
@@ -3900,18 +3964,14 @@
       const name = document.createElement('span');
       name.className = 'queue-recipient-name';
       name.textContent = first.name;
-      summary.replaceChildren(name, document.createTextNode(amount === 5
-        ? ` é a primeira posição da ${queueTab === 'reentry' ? 'Retroalimentação' : 'Fila Inicial'}.` : ' está recebendo.'));
+      summary.replaceChildren(name, document.createTextNode(
+        ` é a primeira posição da ${queueTab === 'reentry' ? 'Retroalimentação' : 'Fila Inicial'}.`));
     }
 
     function getQueueTabEntries(entries, amount, tab = queueTab) {
       const activeEntries = getActiveQueueEntries(entries, amount);
-      const tabEntries = activeEntries.filter((entry) =>
+      return activeEntries.filter((entry) =>
         (entry.entryType === 'reentry' ? 'reentry' : 'purchase') === tab);
-      if (tab === 'reentry' && amount === 5 && Array.isArray(entries)) {
-        tabEntries.push(...entries.filter((entry) => entry.blocked === true));
-      }
-      return tabEntries;
     }
 
     function renderQueueList(entries, amount) {
@@ -3935,7 +3995,7 @@
       visibleEntries.forEach((entry, index) => {
         const li = document.createElement('li');
         const purchasedPositions = entry.purchasedPositions ?? 1;
-        li.textContent = `${index + 1}º — ${entry.name}${entry.isMine ? ' (você)' : ''} (vai receber ${purchasedPositions} ${purchasedPositions === 1 ? 'posição' : 'posições'})`;
+        li.textContent = `${entry.position}º — ${entry.name}${entry.isMine ? ' (você)' : ''}${entry.blocked ? ' — bloqueado' : ''} (${purchasedPositions} ${purchasedPositions === 1 ? 'posição registrada' : 'posições registradas'})`;
         if (entry.isMine) li.className = 'queue-mine';
         ol.append(li);
       });
@@ -3991,7 +4051,7 @@
           throw new Error('Registro do histórico de retroalimentação inválido.');
         }
         const li = document.createElement('li');
-        const status = entry.status === 'aguardando' ? `${entry.position}º na ${entry.legacy ? 'fila geral' : 'fila'}`
+        const status = entry.status === 'aguardando' ? `${entry.position}º no registro financeiro anterior`
           : entry.status === 'concluida' ? 'Concluída' : 'Removida';
         li.textContent = `${new Date(entry.approvedAt).toLocaleString('pt-BR')} — ${status} — ${entry.purchasedPositions} ${entry.purchasedPositions === 1 ? 'posição' : 'posições'}${entry.legacy ? ' — registro anterior ou de outro fluxo' : ''}`;
         ol.append(li);
@@ -4057,7 +4117,7 @@
         const data = await request('/api/queues');
         if (requestVersion !== queueRequestVersion) return;
         const entries = amount === 5
-          ? [...data['5'], ...data.retro5, ...data.legacy5.filter((entry) => entry.blocked === true)]
+          ? [...data['5'], ...data.retro5]
           : data[String(amount)];
         if (!Array.isArray(entries)) throw new Error('Dados da fila inválidos.');
         renderQueueSummary({ [amount]: entries }, amount);
