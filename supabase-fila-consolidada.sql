@@ -1,233 +1,149 @@
--- Execute depois de supabase-ciclo-dez-v2.sql e antes de atualizar o servidor.
--- Compras já aprovadas permanecem na regra anterior.
+-- Execute apenas em um banco de teste vazio, após supabase-fila-consolidada.sql.
 begin;
-
-create or replace function public.amigos_regra_compra_consolidada()
-returns boolean language sql stable security invoker set search_path = ''
-as $$
-  select coalesce(
-    exists (select 1 from pg_catalog.pg_trigger
-      where tgrelid = pg_catalog.to_regclass('public.amigos_usuarios')
-        and tgname = 'amigos_marcar_fila_consolidada' and not tgisinternal and tgenabled in ('O', 'A'))
-    and pg_catalog.to_regprocedure('public.amigos_dois_compradores_posteriores(text,integer,bigint)') is not null
-    and pg_catalog.to_regprocedure('public.amigos_aprovar_recompra_consolidada(text,text,bigint,uuid,bigint)') is not null
-    and strpos(pg_catalog.pg_get_functiondef(pg_catalog.to_regprocedure(
-      'public.amigos_caixa_automatico_passo_legado(text,text,text,integer,bigint,text,jsonb)')),
-      'p.value->''consolidatedQueue''') > 0
-    and strpos(pg_catalog.pg_get_functiondef(pg_catalog.to_regprocedure(
-      'public.amigos_caixa_automatico_passo_legado(text,text,text,integer,bigint,text,jsonb)')),
-      'public.amigos_dois_compradores_posteriores(p_email, 5, p_time)') > 0
-    and strpos(pg_catalog.pg_get_functiondef(pg_catalog.to_regprocedure(
-      'public.amigos_caixa_separado_passo(text,text,text,integer,bigint,text,jsonb,integer)')),
-      'p.value->''consolidatedQueue''') > 0
-    and strpos(pg_catalog.pg_get_functiondef(pg_catalog.to_regprocedure(
-      'public.amigos_caixa_separado_passo(text,text,text,integer,bigint,text,jsonb,integer)')),
-      'public.amigos_dois_compradores_posteriores(p_email, 5, p_time)') > 0
-    and strpos(pg_catalog.pg_get_functiondef(pg_catalog.to_regprocedure(
-      'public.amigos_aprovar_posicao_ciclo_total(text,text,integer,bigint,numeric)')),
-      'amigos.consolidated_stage2') > 0
-    and strpos(pg_catalog.pg_get_functiondef(pg_catalog.to_regprocedure(
-      'public.amigos_aprovar_recompra_ciclo_quantidade(text,text,text,integer,bigint,uuid,bigint)')),
-      'amigos.consolidated_stage2') > 0,
-    false)
-$$;
-
-create or replace function public.amigos_dois_compradores_posteriores(
-  p_email text, p_unit_value integer, p_approved_at bigint
-)
-returns boolean language sql stable security invoker set search_path = ''
-as $$
-  select count(distinct u.email) >= 2
-  from public.amigos_usuarios u
-  cross join lateral jsonb_array_elements(coalesce(u.user_data->'state'->'positionPurchases', '[]'::jsonb)) p
-  where u.email <> p_email and p->>'status' = 'aprovado'
-    and p->>'source' is distinct from 'referral_bonus'
-    and (p->>'unitValue')::integer = p_unit_value
-    and (p->>'approvedAt')::bigint > p_approved_at
-$$;
-
-create or replace function public.amigos_marcar_fila_consolidada()
-returns trigger language plpgsql security invoker set search_path = ''
-as $$
+do $test$
 declare
-  previous_item jsonb;
-  next_item jsonb;
-  item_index bigint;
-begin
-  if current_setting('amigos.test_reset', true) = '1' then return new; end if;
-  for previous_item in
-    select item from jsonb_array_elements(coalesce(old.user_data->'state'->'positionPurchases', '[]'::jsonb)) item
-  loop
-    select item, ordinality - 1 into next_item, item_index
-    from jsonb_array_elements(coalesce(new.user_data->'state'->'positionPurchases', '[]'::jsonb))
-      with ordinality as records(item, ordinality)
-    where item->>'id' = previous_item->>'id';
-    if previous_item->'consolidatedQueue' = 'true'::jsonb then
-      if next_item is null or next_item->'consolidatedQueue' is distinct from 'true'::jsonb
-        or next_item->'unitValue' is distinct from previous_item->'unitValue'
-        or next_item->'quantity' is distinct from previous_item->'quantity' then
-        raise exception 'Não é permitido alterar a quantidade da compra consolidada';
-      end if;
-    elsif next_item->>'status' = 'aprovado' and previous_item->>'status' is distinct from 'aprovado'
-      and previous_item->'everApproved' is distinct from 'true'::jsonb
-      and previous_item->'referralFirstActivation' is distinct from 'true'::jsonb
-      and jsonb_array_length(coalesce(previous_item->'cycleApprovals', '[]'::jsonb)) = 0
-      and (next_item->>'unitValue')::integer = 5
-      and (next_item->>'quantity')::integer between 1 and 3
-      and next_item->>'source' is distinct from 'referral_bonus' then
-      new.user_data := jsonb_set(new.user_data,
-        array['state', 'positionPurchases', item_index::text, 'consolidatedQueue'], 'true'::jsonb, true);
-    end if;
-  end loop;
-  return new;
-end;
-$$;
-
-drop trigger if exists amigos_marcar_fila_consolidada on public.amigos_usuarios;
-create trigger amigos_marcar_fila_consolidada before update on public.amigos_usuarios
-for each row execute function public.amigos_marcar_fila_consolidada();
-
-create or replace function public.amigos_aprovar_recompra_consolidada(
-  p_email text, p_purchase_id text, p_approved_at bigint, p_entry_id uuid, p_entry_time bigint
-)
-returns jsonb language plpgsql security invoker set search_path = ''
-as $$
-declare
-  current_data jsonb;
-  purchase jsonb;
-  existing jsonb;
+  mode text;
+  quantity integer;
+  email text;
+  id text;
+  stamp bigint;
+  amount integer;
+  entry jsonb;
+  data jsonb;
   result jsonb;
 begin
-  perform pg_catalog.pg_advisory_xact_lock(887562450001::bigint);
-  lock table public.amigos_usuarios in share row exclusive mode;
-  select user_data into current_data from public.amigos_usuarios where email = p_email for update;
-  if current_data is null then raise exception 'Usuário não encontrado'; end if;
-  select item into purchase
-  from jsonb_array_elements(coalesce(current_data->'state'->'positionPurchases', '[]'::jsonb)) item
-  where item->>'id' = p_purchase_id and item->>'status' = 'aprovado';
-  if purchase is null or purchase->'consolidatedQueue' is distinct from 'true'::jsonb
-    or (purchase->>'unitValue')::integer <> 5 or (purchase->>'quantity')::integer not between 1 and 3
-    or (purchase->>'approvedAt')::bigint is distinct from p_approved_at then
-    raise exception 'Compra consolidada inválida ou alterada';
+  if exists (select 1 from public.amigos_usuarios) or exists (select 1 from public.amigos_caixa) then
+    raise exception 'O teste exige usuários e caixa vazios';
   end if;
-  select item into existing
-  from jsonb_array_elements(coalesce(current_data->'state'->'cycleReentries', '[]'::jsonb)) item
-  where item->>'sourceType' = 'purchase' and item->>'sourceId' = p_purchase_id
-    and (item->>'sourcePositionIndex')::integer = 0;
-  if existing is not null then
-    return jsonb_build_object('duplicate', true, 'entry', existing, 'state', current_data->'state');
+  if public.amigos_regra_compra_consolidada() is distinct from true then
+    raise exception 'A migração não foi detectada';
   end if;
-  if exists (
-    select 1 from jsonb_array_elements(coalesce(current_data->'state'->'cycleDeletions', '[]'::jsonb)) item
-    where item->>'sourceType' = 'purchase' and item->>'sourceId' = p_purchase_id
-      and (item->>'positionIndex')::integer = 0 and (item->>'approvedAt')::bigint = p_approved_at
-  ) then raise exception 'A posição foi excluída'; end if;
-  if not public.amigos_dois_compradores_posteriores(p_email, 5, p_approved_at) then
-    raise exception 'Aguarde dois novos compradores na fila';
+  alter table public.amigos_usuarios disable trigger amigos_marcar_fila_consolidada;
+  if public.amigos_regra_compra_consolidada() is distinct from false then
+    raise exception 'A migração incompleta não foi detectada';
   end if;
-  perform pg_catalog.set_config('amigos.consolidated_stage2', '1', true);
-  result := public.amigos_aprovar_posicao_ciclo_sair_fila(
-    p_email, p_purchase_id, 0, p_approved_at, (current_data->'state'->>'balance')::numeric);
-  if result->'duplicate' is distinct from 'false'::jsonb then raise exception 'Posição já processada'; end if;
-  result := public.amigos_aprovar_recompra_ciclo_quantidade(
-    p_email, 'purchase', p_purchase_id, 0, p_approved_at, p_entry_id, p_entry_time);
-  if result->'duplicate' is distinct from 'false'::jsonb then raise exception 'Recompra já processada'; end if;
-  select user_data into current_data from public.amigos_usuarios where email = p_email;
-  return jsonb_build_object('duplicate', false, 'entry', result->'entry', 'state', current_data->'state');
-end;
-$$;
+  alter table public.amigos_usuarios enable trigger amigos_marcar_fila_consolidada;
+  foreach mode in array array['manual', 'automatico', 'separado'] loop
+    for quantity in 1..3 loop
+      begin
+        insert into public.amigos_usuarios (email, name, user_data)
+        select item.email, item.email, jsonb_build_object('email', item.email, 'state', jsonb_build_object(
+          'balance', 0, 'needsNextCycle', false, 'cycleReentries', '[]'::jsonb, 'cycleDeletions', '[]'::jsonb,
+          'positionPurchases', item.purchases))
+        from (values
+          ('owner@example.test', jsonb_build_array(jsonb_build_object(
+            'id', 'main', 'unitValue', 5, 'quantity', quantity, 'status', 'pendente'))),
+          ('buyer@example.test', jsonb_build_array(
+            jsonb_build_object('id', 'b1', 'unitValue', 5, 'quantity', 1, 'status', 'pendente'),
+            jsonb_build_object('id', 'b2', 'unitValue', 5, 'quantity', 1, 'status', 'pendente'))),
+          ('second@example.test', jsonb_build_array(jsonb_build_object(
+            'id', 'c1', 'unitValue', 5, 'quantity', 1, 'status', 'pendente'))),
+          ('bonus@example.test', jsonb_build_array(jsonb_build_object(
+            'id', 'bonus', 'unitValue', 5, 'quantity', 1, 'status', 'aprovado',
+            'approvedAt', 4, 'source', 'referral_bonus', 'balanceCredited', false)))
+        ) as item(email, purchases);
+        update public.amigos_caixa_configuracao set automatico = (mode <> 'manual'), separado_10 = (mode = 'separado');
 
-do $migration$
-declare
-  signature constant text := 'public.amigos_aprovar_posicao_ciclo_total(text,text,integer,bigint,numeric)';
-  definition text;
-  old_check constant text := '  unit_value := (purchase->>''unitValue'')::integer;';
-  new_check constant text := '  if purchase->''consolidatedQueue'' = ''true''::jsonb
-    and current_setting(''amigos.cash_automatic'', true) is distinct from ''1''
-    and current_setting(''amigos.consolidated_stage2'', true) is distinct from ''1'' then
-    raise exception ''A compra deve ser processada na Etapa 2'';
-  end if;
-  unit_value := (purchase->>''unitValue'')::integer;';
-begin
-  if pg_catalog.to_regprocedure(signature) is null then raise exception 'Função de ciclo ausente'; end if;
-  definition := pg_catalog.pg_get_functiondef(pg_catalog.to_regprocedure(signature));
-  if strpos(definition, new_check) = 0 then
-    if length(definition) - length(replace(definition, old_check, '')) <> length(old_check) then
-      raise exception 'Versão incompatível da aprovação de ciclo';
-    end if;
-    execute replace(definition, old_check, new_check);
-  end if;
-end;
-$migration$;
+        for email, id, stamp, amount in
+          select * from (values
+            ('owner@example.test', 'main', 1::bigint, quantity),
+            ('buyer@example.test', 'b1', 2::bigint, 1),
+            ('buyer@example.test', 'b2', 3::bigint, 1),
+            ('second@example.test', 'c1', 5::bigint, 1)
+          ) as steps(email, id, stamp, amount)
+        loop
+          entry := jsonb_build_object('id', pg_catalog.gen_random_uuid(), 'amount_cents', amount * 500,
+            'description', 'Teste', 'occurred_at', now(), 'created_at', now());
+          perform public.amigos_aprovar_compra_desbloquear(email, id, 'pendente', '0'::jsonb, '0'::jsonb, stamp, entry);
+          if id = 'main' then
+            select u.user_data->'state' into data from public.amigos_usuarios u where u.email = 'owner@example.test';
+            if data->'balance' <> '0'::jsonb or data->'positionPurchases'->0->'consolidatedQueue' is distinct from 'true'::jsonb then
+              raise exception 'A aprovação inicial não preservou saldo e vaga única';
+            end if;
+          end if;
+          if id in ('main', 'b2') then
+            if public.amigos_dois_compradores_posteriores('owner@example.test', 5, 1) then
+              raise exception 'A recompra foi liberada antes de dois compradores distintos';
+            end if;
+            if mode <> 'manual' then
+              result := public.amigos_caixa_automatico_passo(
+                'owner@example.test', 'purchase', 'main', 0, 1, 'amigos_configuracoes', null);
+              if result->>'status' is distinct from 'waiting' then raise exception 'Automático não aguardou'; end if;
+            else
+              begin
+                perform public.amigos_aprovar_recompra_consolidada(
+                  'owner@example.test', 'main', 1, pg_catalog.gen_random_uuid(), 100);
+                raise exception 'A recompra manual foi liberada cedo';
+              exception when raise_exception then
+                if sqlerrm <> 'Aguarde dois novos compradores na fila' then raise; end if;
+              end;
+              begin
+                perform public.amigos_aprovar_posicao_ciclo_sair_fila('owner@example.test', 'main', 0, 1, 0);
+                raise exception 'A aprovação da fila creditou saldo';
+              exception when raise_exception then
+                if sqlerrm <> 'A compra deve ser processada na Etapa 2' then raise; end if;
+              end;
+              begin
+                perform public.amigos_aprovar_recompra_ciclo_quantidade(
+                  'owner@example.test', 'purchase', 'main', 0, 1, pg_catalog.gen_random_uuid(), 100);
+                raise exception 'A recompra ignorou a trava';
+              exception when raise_exception then
+                if sqlerrm <> 'A compra deve ser processada na Etapa 2' then raise; end if;
+              end;
+            end if;
+          end if;
+        end loop;
 
-do $migration$
-declare
-  signature constant text := 'public.amigos_aprovar_recompra_ciclo_quantidade(text,text,text,integer,bigint,uuid,bigint)';
-  definition text;
-  old_check constant text := '  unit_value := (source->>''unitValue'')::integer;';
-  new_check constant text := '  if source->''consolidatedQueue'' = ''true''::jsonb
-    and current_setting(''amigos.cash_automatic'', true) is distinct from ''1''
-    and current_setting(''amigos.consolidated_stage2'', true) is distinct from ''1'' then
-    raise exception ''A compra deve ser processada na Etapa 2'';
-  end if;
-  unit_value := (source->>''unitValue'')::integer;';
-begin
-  if pg_catalog.to_regprocedure(signature) is null then raise exception 'Função de recompra ausente'; end if;
-  definition := pg_catalog.pg_get_functiondef(pg_catalog.to_regprocedure(signature));
-  if strpos(definition, new_check) = 0 then
-    if length(definition) - length(replace(definition, old_check, '')) <> length(old_check) then
-      raise exception 'Versão incompatível da recompra';
-    end if;
-    execute replace(definition, old_check, new_check);
-  end if;
-end;
-$migration$;
-
--- Mantém os algoritmos automáticos existentes, alterando somente as vagas candidatas
--- e exigindo dois compradores posteriores antes de processar uma compra nova.
-do $migration$
-declare
-  signature text;
-  definition text;
-  updated text;
-  old_slots constant text := 'generate_series(0, (p.value->>''quantity'')::integer - 1)';
-  new_slots constant text := 'generate_series(0, case when p.value->''consolidatedQueue'' = ''true''::jsonb then 0 else (p.value->>''quantity'')::integer - 1 end)';
-  old_check constant text := '    unit_value := (item->>''unitValue'')::bigint;';
-  new_check constant text := '    if item->''consolidatedQueue'' = ''true''::jsonb and not public.amigos_dois_compradores_posteriores(p_email, 5, p_time) then return jsonb_build_object(''status'', ''waiting''); end if;
-    unit_value := (item->>''unitValue'')::bigint;';
-begin
-  foreach signature in array array[
-    'public.amigos_caixa_automatico_passo_legado(text,text,text,integer,bigint,text,jsonb)',
-    'public.amigos_caixa_separado_passo(text,text,text,integer,bigint,text,jsonb,integer)'
-  ] loop
-    if pg_catalog.to_regprocedure(signature) is null then raise exception 'Função automática ausente: %', signature; end if;
-    definition := pg_catalog.pg_get_functiondef(pg_catalog.to_regprocedure(signature));
-    if strpos(definition, new_slots) = 0 then
-      if length(definition) - length(replace(definition, old_slots, '')) <> length(old_slots) then
-        raise exception 'Versão incompatível da fila automática: %', signature;
-      end if;
-      definition := replace(definition, old_slots, new_slots);
-    end if;
-    if strpos(definition, new_check) = 0 then
-      -- A primeira ocorrência pertence à compra; a segunda, à Etapa 3.
-      if length(definition) - length(replace(definition, old_check, '')) <> 2 * length(old_check)
-        or strpos(definition, old_check) >= strpos(definition, 'elsif p_type = ''reentry'' then') then
-        raise exception 'Compra automática incompatível: %', signature;
-      end if;
-      updated := overlay(definition placing new_check from strpos(definition, old_check) for length(old_check));
-      definition := updated;
-    end if;
-    execute definition;
+        if mode = 'manual' then
+          result := public.amigos_aprovar_recompra_consolidada(
+            'owner@example.test', 'main', 1, pg_catalog.gen_random_uuid(), 100);
+          if result->'duplicate' is distinct from 'false'::jsonb then raise exception 'Recompra não processada'; end if;
+          result := public.amigos_aprovar_recompra_consolidada(
+            'owner@example.test', 'main', 1, pg_catalog.gen_random_uuid(), 100);
+          if result->'duplicate' is distinct from 'true'::jsonb then raise exception 'Recompra duplicada'; end if;
+        else
+          result := public.amigos_caixa_automatico_passo(
+            'owner@example.test', 'purchase', 'main', 0, 1, 'amigos_configuracoes', null);
+          if result->>'status' is distinct from 'processed' then raise exception 'Automático não processou'; end if;
+          result := public.amigos_caixa_automatico_passo(
+            'owner@example.test', 'purchase', 'main', 0, 1, 'amigos_configuracoes', null);
+          if result->>'status' = 'processed' then raise exception 'Automático duplicou o processamento'; end if;
+        end if;
+        select u.user_data->'state' into data from public.amigos_usuarios u where u.email = 'owner@example.test';
+        if (data->>'balance')::numeric <> 5 * quantity or jsonb_array_length(data->'cycleReentries') <> 1
+          or (data->'cycleReentries'->0->>'quantity')::integer <> quantity
+          or data->'positionPurchases'->0->'cycleDepartures' <> '[0]'::jsonb then
+          raise exception 'Saldo, saída ou recompra consolidados inválidos';
+        end if;
+        raise sqlstate 'ZX001' using message = 'reverter cenário de teste';
+      exception when sqlstate 'ZX001' then
+        null;
+      end;
+    end loop;
   end loop;
 end;
-$migration$;
-
-revoke all on function public.amigos_regra_compra_consolidada() from public, anon, authenticated;
-revoke all on function public.amigos_dois_compradores_posteriores(text, integer, bigint) from public, anon, authenticated;
-revoke all on function public.amigos_marcar_fila_consolidada() from public, anon, authenticated;
-revoke all on function public.amigos_aprovar_recompra_consolidada(text, text, bigint, uuid, bigint)
-  from public, anon, authenticated;
-grant execute on function public.amigos_regra_compra_consolidada() to service_role;
-grant execute on function public.amigos_dois_compradores_posteriores(text, integer, bigint) to service_role;
-grant execute on function public.amigos_aprovar_recompra_consolidada(text, text, bigint, uuid, bigint) to service_role;
-commit;
+$test$;
+do $test$
+declare
+  bonus_id uuid := pg_catalog.gen_random_uuid();
+  payment jsonb := jsonb_build_object('id', pg_catalog.gen_random_uuid(), 'amount_cents', 1500,
+    'description', 'Teste', 'occurred_at', now(), 'created_at', now());
+  result jsonb;
+  child jsonb;
+begin
+  insert into public.amigos_usuarios (email, name, user_data) values
+    ('referrer@example.test', 'Indicador', '{"email":"referrer@example.test","state":{"balance":0,"needsNextCycle":false,"positionPurchases":[{"id":"referrer-purchase","unitValue":5,"quantity":1,"status":"aprovado","approvedAt":1}],"cycleReentries":[]}}'),
+    ('child@example.test', 'Indicado', '{"email":"child@example.test","accountGeneration":"child-generation","referredBy":"referrer@example.test","state":{"balance":0,"needsNextCycle":false,"positionPurchases":[{"id":"child-purchase","unitValue":5,"quantity":3,"status":"pendente"}],"cycleReentries":[]}}');
+  update public.amigos_configuracoes set setting_value = '{"enabled":true}'::jsonb where setting_name = 'referral_bonus';
+  result := public.amigos_aprovar_compra_com_indicacao(
+    'child@example.test', 'child-purchase', 'pendente', '0'::jsonb, '0'::jsonb, 2, payment, bonus_id);
+  select u.user_data into child from public.amigos_usuarios u where u.email = 'child@example.test';
+  if result->'referralHandled' is distinct from 'true'::jsonb
+    or result->'bonus'->>'id' is distinct from bonus_id::text
+    or child->'state'->'positionPurchases'->0->'consolidatedQueue' is distinct from 'true'::jsonb
+    or child->'state'->'balance' <> '0'::jsonb then
+    raise exception 'A aprovação com indicação não preservou a fila consolidada';
+  end if;
+end;
+$test$;
+rollback;

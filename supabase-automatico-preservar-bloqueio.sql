@@ -1,106 +1,84 @@
--- Execute no Supabase, após os scripts de caixa, fila consolidada e etapa 3.
--- A transação preserva os bloqueios existentes e mantém as verificações de saldo.
+-- Executar somente em banco de teste vazio, após supabase-automatico-preservar-bloqueio.sql.
 begin;
-
-do $migration$
+do $test$
 declare
-  signature text;
-  definition text;
-  original_guard constant text := $old$  if current_data->'state'->'manualCycleBlock'->'active' = 'true'::jsonb
-     or current_data->'state'->'needsNextCycle' = 'true'::jsonb then
-    return jsonb_build_object('status', 'attention', 'message', 'O usuário da primeira posição possui outro bloqueio.');
-  end if;$old$;
-  automatic_guard constant text := '  -- O automático preserva o bloqueio existente.';
-  manual_guard constant text := $new$  -- O automático preserva o bloqueio existente; a aprovação manual mantém a verificação.
-  if p_manual and (current_data->'state'->'manualCycleBlock'->'active' = 'true'::jsonb
-     or current_data->'state'->'needsNextCycle' = 'true'::jsonb) then
-    return jsonb_build_object('status', 'attention', 'message', 'O usuário da primeira posição possui outro bloqueio.');
-  end if;$new$;
-  original_block constant text := $old$    block := jsonb_build_object('active', true, 'id', pg_catalog.gen_random_uuid()::text,
-      'sourceType', 'reentry', 'sourceId', p_id, 'positionIndex', 0, 'approvedAt', p_time,
-      'unitValue', unit_value, 'quantity', quantity, 'amount', unit_value * quantity);
-    perform public.amigos_atualizar_bloqueio_ciclo(p_email, block);$old$;
-  preserved_block constant text := $new$    if current_data->'state'->'manualCycleBlock'->'active' is distinct from 'true'::jsonb
-       and current_data->'state'->'needsNextCycle' is distinct from 'true'::jsonb then
-      block := jsonb_build_object('active', true, 'id', pg_catalog.gen_random_uuid()::text,
-        'sourceType', 'reentry', 'sourceId', p_id, 'positionIndex', 0, 'approvedAt', p_time,
-        'unitValue', unit_value, 'quantity', quantity, 'amount', unit_value * quantity);
-      perform public.amigos_atualizar_bloqueio_ciclo(p_email, block);
-    end if;$new$;
-  old_ten constant text := '  if p_type = ''reentry'' and not p_manual then';
-  new_ten constant text := $new$  if p_type = 'reentry' and not p_manual
-     and current_data->'state'->'manualCycleBlock'->'active' is distinct from 'true'::jsonb
-     and current_data->'state'->'needsNextCycle' is distinct from 'true'::jsonb then$new$;
+  mode text;
+  result jsonb;
+  data jsonb;
+  block jsonb := '{"active":true,"id":"existing","sourceType":"purchase","sourceId":"initial","positionIndex":0,"approvedAt":1,"unitValue":5,"quantity":1,"amount":5}';
+  plan jsonb := '{"qrCodeSrc":"https://example.test/qr","copyPasteCode":"pix","checkout_url":"https://example.test/checkout"}';
 begin
-  foreach signature in array array[
-    'public.amigos_caixa_automatico_passo_legado(text,text,text,integer,bigint,text,jsonb)',
-    'public.amigos_caixa_separado_passo(text,text,text,integer,bigint,text,jsonb,integer)',
-    'public.amigos_caixa_dez_passo_v2(text,text,text,integer,bigint,text,jsonb,boolean)'
-  ] loop
-    if pg_catalog.to_regprocedure(signature) is null then raise exception 'Função automática ausente: %', signature; end if;
-    definition := pg_catalog.pg_get_functiondef(pg_catalog.to_regprocedure(signature));
-    if strpos(definition, automatic_guard) = 0 and strpos(definition, manual_guard) = 0 then
-      if length(definition) - length(replace(definition, original_guard, '')) <> length(original_guard) then
-        raise exception 'Verificação de bloqueio incompatível: %', signature;
-      end if;
-      definition := replace(definition, original_guard,
-        case when signature like '%dez_passo_v2%' then manual_guard else automatic_guard end);
+  if exists (select 1 from public.amigos_usuarios) or exists (select 1 from public.amigos_caixa) then
+    raise exception 'O teste exige usuários e caixa vazios';
+  end if;
+  insert into public.amigos_pix_config (setting_name, setting_value) values
+    ('payment_plans', jsonb_build_object('5', plan, '10', plan));
+  foreach mode in array array['legacy', 'separated', 'stage3', 'consolidated', 'consolidated-next', 'ten', 'ten-stage3'] loop
+    update public.amigos_caixa_configuracao set automatico = true, separado_10 = mode <> 'legacy',
+      automatico_10 = mode in ('ten', 'ten-stage3') where id = true;
+    data := jsonb_build_object('balance', 0, 'needsNextCycle', mode in ('separated', 'consolidated-next'),
+      'manualCycleBlock', block, 'cycleDeletions', '[]'::jsonb,
+      'positionPurchases', jsonb_build_array(jsonb_build_object(
+        'id', 'initial', 'unitValue', case when mode in ('ten', 'ten-stage3') then 10 else 5 end,
+        'quantity', 1, 'status', 'aprovado', 'approvedAt', 1, 'balanceCredited', false
+      ) || case when mode in ('stage3', 'consolidated', 'consolidated-next', 'ten-stage3') then
+        jsonb_build_object('cycleApprovals', jsonb_build_array(0), 'cycleDepartures', jsonb_build_array(0),
+          'consolidatedQueue', mode in ('consolidated', 'consolidated-next')) else '{}'::jsonb end),
+      'cycleReentries', case when mode in ('stage3', 'consolidated', 'consolidated-next', 'ten-stage3') then
+        jsonb_build_array(jsonb_build_object('id', 'reentry', 'sourceType', 'purchase', 'sourceId', 'initial',
+          'sourcePositionIndex', 0, 'unitValue', case when mode = 'ten-stage3' then 10 else 5 end,
+          'quantity', 1, 'approvedAt', 2, 'cycleApproved', false))
+        else '[]'::jsonb end);
+    if mode in ('separated', 'consolidated-next') then data := data - 'manualCycleBlock'; end if;
+    insert into public.amigos_usuarios (email, name, user_data)
+      values ('blocked@example.test', 'Bloqueado', jsonb_build_object('state', data));
+    if mode in ('ten', 'ten-stage3') then
+      insert into public.amigos_usuarios (email, name, user_data)
+      select 'other' || n || '@example.test', 'Outro', jsonb_build_object('state', jsonb_build_object(
+        'balance', 0, 'positionPurchases', jsonb_build_array(jsonb_build_object('id', 'other' || n,
+          'unitValue', 10, 'quantity', 1, 'status', 'aprovado', 'approvedAt', n + 10, 'balanceCredited', false)),
+        'cycleReentries', '[]'::jsonb)) from generate_series(1, 2) n;
     end if;
-    if signature like '%dez_passo_v2%' then
-      if strpos(definition, new_ten) = 0 then
-        if length(definition) - length(replace(definition, old_ten, '')) <> length(old_ten) then
-          raise exception 'Bloqueio da etapa 3 incompatível: %', signature;
-        end if;
-        definition := replace(definition, old_ten, new_ten);
-      end if;
-    elsif strpos(definition, preserved_block) = 0 then
-      if length(definition) - length(replace(definition, original_block, '')) <> length(original_block) then
-        raise exception 'Bloqueio da etapa 3 incompatível: %', signature;
-      end if;
-      definition := replace(definition, original_block, preserved_block);
+    insert into public.amigos_caixa (id, type, amount_cents, description, occurred_at, created_at, cycle_unit_value)
+      values (pg_catalog.gen_random_uuid(), 'entrada', 1500, 'Saldo inicial', now(), now(),
+        case when mode in ('ten', 'ten-stage3') then 10 else null end);
+    if mode = 'ten' then
+      result := public.amigos_caixa_dez_passo_v2('blocked@example.test', 'purchase', 'initial', 0, 1, null, null, true);
+      if result->>'status' is distinct from 'attention' then raise exception 'A aprovação manual deve continuar bloqueada: %', result; end if;
+      result := public.amigos_caixa_dez_passo_v2('blocked@example.test', 'purchase', 'initial', 0, 1, null, null, false);
+    elsif mode = 'ten-stage3' then
+      result := public.amigos_caixa_dez_passo_v2('blocked@example.test', 'reentry', 'reentry', 0, 2, 'amigos_pix_config', plan, false);
+      if result->>'status' is distinct from 'insufficient' then raise exception 'Saldo insuficiente não respeitado: %', result; end if;
+      insert into public.amigos_caixa (id, type, amount_cents, description, occurred_at, created_at, cycle_unit_value)
+        values (pg_catalog.gen_random_uuid(), 'entrada', 500, 'Complemento', now(), now(), 10);
+      result := public.amigos_caixa_dez_passo_v2('blocked@example.test', 'reentry', 'reentry', 0, 2, 'amigos_pix_config', plan, false);
+    elsif mode in ('consolidated', 'consolidated-next') then
+      result := public.amigos_etapa3_consolidada_automatica(
+        'blocked@example.test', 'reentry', 2, 'stage3:new', 'amigos_pix_config', plan);
+    elsif mode = 'stage3' then
+      result := public.amigos_caixa_separado_passo(
+        'blocked@example.test', 'reentry', 'reentry', 0, 2, 'amigos_pix_config', plan, 5);
+    elsif mode = 'legacy' then
+      result := public.amigos_caixa_automatico_passo(
+        'blocked@example.test', 'purchase', 'initial', 0, 1, null, null);
+    else
+      result := public.amigos_caixa_separado_passo(
+        'blocked@example.test', 'purchase', 'initial', 0, 1, null, null, 5);
     end if;
-    execute definition;
+    if result->>'status' is distinct from 'processed' then raise exception '%: posição não processada: %', mode, result; end if;
+    if result->'state'->'manualCycleBlock' is distinct from data->'manualCycleBlock'
+      or result->'state'->'needsNextCycle' is distinct from data->'needsNextCycle' then
+      raise exception '%: bloqueio alterado: %', mode, result;
+    end if;
+    if (select coalesce(sum(amount_cents), 0) from public.amigos_caixa where type = 'saida')
+      <> (case when mode = 'ten-stage3' then 2000
+          when mode in ('stage3', 'consolidated', 'consolidated-next', 'ten') then 1000 else 500 end) then
+      raise exception '%: saída de caixa incorreta', mode;
+    end if;
+    delete from public.amigos_usuarios;
+    delete from public.amigos_caixa_dez_lancamentos;
+    delete from public.amigos_caixa;
   end loop;
 end;
-$migration$;
-
-do $migration$
-declare
-  signature constant text := 'public.amigos_etapa3_consolidada_automatica(text,text,bigint,text,text,jsonb)';
-  definition text;
-  original_guard constant text := $old$  if data->'state'->'manualCycleBlock'->'active' = 'true'::jsonb
-     or data->'state'->'needsNextCycle' = 'true'::jsonb then
-    return jsonb_build_object('status', 'attention', 'message', 'O usuário possui outro bloqueio');
-  end if;$old$;
-  automatic_guard constant text := '  -- O automático preserva o bloqueio existente.';
-  original_block constant text := $old$  perform public.amigos_atualizar_bloqueio_ciclo(p_email, jsonb_build_object(
-    'active', true, 'id', p_block_id, 'sourceType', 'reentry', 'sourceId', p_entry_id,
-    'positionIndex', 0, 'approvedAt', p_approved_at, 'unitValue', 5,
-    'quantity', quantity, 'amount', 5 * quantity));$old$;
-  preserved_block constant text := $new$  if data->'state'->'manualCycleBlock'->'active' is distinct from 'true'::jsonb
-     and data->'state'->'needsNextCycle' is distinct from 'true'::jsonb then
-    perform public.amigos_atualizar_bloqueio_ciclo(p_email, jsonb_build_object(
-      'active', true, 'id', p_block_id, 'sourceType', 'reentry', 'sourceId', p_entry_id,
-      'positionIndex', 0, 'approvedAt', p_approved_at, 'unitValue', 5,
-      'quantity', quantity, 'amount', 5 * quantity));
-  end if;$new$;
-begin
-  if pg_catalog.to_regprocedure(signature) is null then raise exception 'Função automática ausente: %', signature; end if;
-  definition := pg_catalog.pg_get_functiondef(pg_catalog.to_regprocedure(signature));
-  if strpos(definition, automatic_guard) = 0 then
-    if length(definition) - length(replace(definition, original_guard, '')) <> length(original_guard) then
-      raise exception 'Verificação de bloqueio incompatível: %', signature;
-    end if;
-    definition := replace(definition, original_guard, automatic_guard);
-  end if;
-  if strpos(definition, preserved_block) = 0 then
-    if length(definition) - length(replace(definition, original_block, '')) <> length(original_block) then
-      raise exception 'Bloqueio da etapa 3 incompatível: %', signature;
-    end if;
-    definition := replace(definition, original_block, preserved_block);
-  end if;
-  execute definition;
-end;
-$migration$;
-
-commit;
+$test$;
+rollback;
