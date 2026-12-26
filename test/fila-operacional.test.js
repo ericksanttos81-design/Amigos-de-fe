@@ -8,7 +8,7 @@ const { scryptSync } = require('node:crypto');
 const { createServer, createInitialState } = require('../server');
 const { syncQueueMovements } = require('../queue-movement');
 
-test('aprovação move somente o topo ao fim da outra fila e preserva dados financeiros', async (t) => {
+test('aprovação move somente o topo e registra uma saída idempotente sem alterar saldos', async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-fila-operacional-'));
   const usersFilePath = path.join(directory, 'users.json');
   const password = 'senha-de-teste';
@@ -29,14 +29,14 @@ test('aprovação move somente o topo ao fim da outra fila e preserva dados fina
         quantity: i === 0 ? 2 : 1, status: 'aprovado', approvedAt: i + 1,
         balanceCredited: false }];
       if (i === 2) state.cycleReentries = [{ id: `r${amount}`, sourceType: 'purchase',
-        sourceId: 'old', sourcePositionIndex: 0, unitValue: amount, quantity: 1,
+        sourceId: `p${amount}-${i}`, sourcePositionIndex: 0, unitValue: amount, quantity: 1,
         approvedAt: 4, cycleApproved: false }];
       users[email] = { email, name: email, accountGeneration: `generation-${amount}-${i}`,
         passwordHash, state };
     }
   }
   await fs.writeFile(usersFilePath, JSON.stringify({ users, cashHistoryInUsers: true,
-    cashPurchaseEntries: [{ id: 'existing', type: 'entrada', amount_cents: 500 }] }));
+    cashPurchaseEntries: [{ id: 'existing', type: 'entrada', amount_cents: 100000 }] }));
   let server;
   async function start() {
     server = createServer({ usersFilePath, supabaseEnabled: false });
@@ -106,10 +106,97 @@ test('aprovação move somente o topo ao fim da outra fila e preserva dados fina
   }
   const after = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
   assert.deepEqual(after.users, before.users);
-  assert.deepEqual(after.cashPurchaseEntries, before.cashPurchaseEntries);
+  assert.deepEqual(after.cashPurchaseEntries.slice(0, before.cashPurchaseEntries.length), before.cashPurchaseEntries);
+  const exits = after.cashPurchaseEntries.slice(before.cashPurchaseEntries.length);
+  assert.deepEqual(exits.map((entry) => entry.amount_cents), [500, 1000, 1000, 2000]);
+  assert.equal(new Set(exits.map((entry) => entry.approval_ref)).size, 4);
+  assert.ok(exits.every((entry) => entry.type === 'saida' && entry.approval_ref.startsWith('operational:')));
   await close();
   client = await start();
   assert.deepEqual(await overview(), queue);
+});
+
+test('saídas consideram vagas individuais e agrupadas e não ultrapassam o caixa', async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-caixa-fila-'));
+  const password = 'senha-de-teste';
+  const salt = Buffer.alloc(16, 2);
+  const passwordHash = `${salt.toString('hex')}:${scryptSync(password, salt, 64).toString('hex')}`;
+  const adminEmail = 'ericksanttos81@gmail.com';
+  let server;
+  t.after(async () => {
+    if (server) await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  for (const [value, grouped, quantity] of [5, 10].flatMap((value) =>
+    [false, true].flatMap((grouped) => [1, 2, 3].map((quantity) => [value, grouped, quantity])))) {
+      const usersFilePath = path.join(directory, `${value}-${grouped}-${quantity}.json`);
+      const email = 'owner@example.test';
+      const state = createInitialState();
+      state.balance = 12;
+      state.positionPurchases = [{ id: 'purchase', status: 'aprovado', approvedAt: 1,
+        unitValue: value, quantity, balanceCredited: false,
+        ...(grouped ? value === 5 ? { consolidatedQueue: true } : { singleCycleSlot: true } : {}) }];
+      await fs.writeFile(usersFilePath, JSON.stringify({
+        cashHistoryInUsers: true, cashPurchaseEntries: [{ id: 'funding', type: 'entrada', amount_cents: 10000 }],
+        users: {
+          [adminEmail]: { email: adminEmail, role: 'admin', adminAccessProvisioned: true, passwordHash, state: createInitialState() },
+          [email]: { email, name: 'Pessoa', state }
+        }
+      }));
+      server = createServer({ usersFilePath, supabaseEnabled: false });
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const url = `http://127.0.0.1:${server.address().port}`;
+      const login = await fetch(`${url}/api/login`, { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: adminEmail, password }) });
+      assert.equal(login.status, 200);
+      const cookie = login.headers.get('set-cookie').split(';', 1)[0];
+      const overview = async () => (await (await fetch(`${url}/api/admin/overview`,
+        { headers: { Cookie: cookie } })).json()).operationalQueue;
+      const move = async (entry) => fetch(`${url}/api/admin/operational-queue/move`, {
+        method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: entry.id, stage: entry.stage, revision: entry.revision })
+      });
+      let queue = await overview();
+      assert.equal((await move(queue[0])).status, 200);
+      queue = await overview();
+      assert.equal((await move(queue.find((entry) => entry.stage === 'retro'))).status, 200);
+      const saved = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
+      const perApproval = value * 100 * (grouped ? quantity : 1);
+      assert.deepEqual(saved.cashPurchaseEntries.slice(1).map((entry) => entry.amount_cents), [perApproval, perApproval * 2]);
+      assert.equal(saved.users[email].state.balance, 12);
+      await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+      server = null;
+  }
+  const usersFilePath = path.join(directory, 'insufficient.json');
+  const state = createInitialState();
+  state.positionPurchases = [{ id: 'purchase', status: 'aprovado', approvedAt: 1,
+    unitValue: 5, quantity: 1, balanceCredited: false }];
+  await fs.writeFile(usersFilePath, JSON.stringify({
+    cashHistoryInUsers: true, cashPurchaseEntries: [{ id: 'funding', type: 'entrada', amount_cents: 500 }],
+    users: {
+      [adminEmail]: { email: adminEmail, role: 'admin', adminAccessProvisioned: true, passwordHash, state: createInitialState() },
+      'owner@example.test': { email: 'owner@example.test', name: 'Pessoa', state }
+    }
+  }));
+  server = createServer({ usersFilePath, supabaseEnabled: false });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const login = await fetch(`${url}/api/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: adminEmail, password }) });
+  assert.equal(login.status, 200);
+  const cookie = login.headers.get('set-cookie').split(';', 1)[0];
+  const overview = async () => (await (await fetch(`${url}/api/admin/overview`,
+    { headers: { Cookie: cookie } })).json()).operationalQueue;
+  const move = async (entry) => fetch(`${url}/api/admin/operational-queue/move`, {
+    method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: entry.id, stage: entry.stage, revision: entry.revision })
+  });
+  assert.equal((await move((await overview())[0])).status, 200);
+  const retro = (await overview())[0];
+  assert.equal((await move(retro)).status, 409);
+  assert.equal((await overview())[0].stage, 'retro');
+  const saved = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
+  assert.equal(saved.cashPurchaseEntries.length, 2);
 });
 
 test('sincronização mantém ordem, descarta origem excluída e distingue nova conta', () => {

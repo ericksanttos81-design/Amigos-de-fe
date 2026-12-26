@@ -545,6 +545,37 @@ function getPurchaseQueueQuantity(purchase) {
   return quantity;
 }
 
+function getOperationalCashQuantity(state, entry) {
+  const purchases = Array.isArray(state.positionPurchases) ? state.positionPurchases : [];
+  const reentries = getCycleReentries(state);
+  let type = entry.entryType;
+  let id = entry.purchaseId;
+  let index = entry.purchasePositionIndex;
+  const seen = new Set();
+  while (type === 'reentry') {
+    if (seen.has(id)) {
+      throw new HttpError(409, 'Origem circular da posição operacional; revise o histórico.', 'OPERATIONAL_CASH_REVIEW_REQUIRED');
+    }
+    seen.add(id);
+    const source = reentries.find((item) => item.id === id);
+    if (!source || source.unitValue !== entry.unitValue) {
+      throw new HttpError(409, 'Origem da posição operacional exige revisão.', 'OPERATIONAL_CASH_REVIEW_REQUIRED');
+    }
+    type = source.sourceType;
+    id = source.sourceId;
+    index = source.sourcePositionIndex;
+  }
+  const matches = purchases.filter((purchase) => purchase.id === id);
+  const purchase = matches[0];
+  if (type !== 'purchase' || matches.length !== 1 || purchase.status !== 'aprovado' ||
+      purchase.unitValue !== entry.unitValue || !Number.isSafeInteger(index) ||
+      index < 0 || index >= purchaseQueueSlots(purchase)) {
+    throw new HttpError(409, 'Origem da posição operacional exige revisão.', 'OPERATIONAL_CASH_REVIEW_REQUIRED');
+  }
+  return purchase.consolidatedQueue === true || purchase.singleCycleSlot === true
+    ? getPurchaseQueueQuantity(purchase) : 1;
+}
+
 function isLegacyInitialQueuePurchase(state, purchase, repurchased = null) {
   if (purchase.queueOrigin !== undefined || purchase.cycleUnlockBlockId ||
       purchase.source === 'referral_bonus' || purchase.everApproved === true ||
@@ -1699,7 +1730,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
   }
 
   async function moveOperationalQueue(id, revision, stage) {
-    return request('rpc/amigos_fila_operacional_mover', 'POST', '', {
+    return request('rpc/amigos_fila_operacional_mover_com_caixa', 'POST', '', {
       p_id: id, p_revision: revision, p_stage: stage
     });
   }
@@ -4607,13 +4638,51 @@ function createServer(options = {}) {
                   throw new HttpError(409, detail, 'OPERATIONAL_QUEUE_CONFLICT');
                 }
               }
-              throw new HttpError(503, 'Não foi possível movimentar a fila. Atualize antes de tentar novamente.', 'OPERATIONAL_QUEUE_UNAVAILABLE');
+              throw new HttpError(503, 'Não foi possível registrar a aprovação. Revise a migração de caixa da fila operacional e atualize antes de tentar novamente.', 'OPERATIONAL_QUEUE_UNAVAILABLE');
             }
           }
           const current = syncQueueMovements(users, buildQueues(users));
           const moved = moveQueuePosition(current.state, current.entries, body.id, body.revision, body.stage);
           if (moved.error) throw new HttpError(409, moved.error, 'OPERATIONAL_QUEUE_CONFLICT');
-          if (current.changed || !moved.duplicate) await saveLocalOperationalQueue(users, current.state);
+          if (moved.duplicate) {
+            if (current.changed) await saveLocalOperationalQueue(users, current.state);
+            return moved;
+          }
+          const entry = current.entries.find((item) => item.id === body.id);
+          const owner = entry && users.users[entry.email];
+          if (!owner || !owner.state) throw new Error('Proprietário da posição operacional não encontrado.');
+          const ref = `operational:${body.id}:${body.revision}`;
+          const previousCash = users.cashPurchaseEntries;
+          if (previousCash !== undefined && !Array.isArray(previousCash)) {
+            throw new Error('Lançamentos automáticos inválidos.');
+          }
+          const previousManualCash = users.cashHistoryInUsers ? [] : await loadCashEntries(cashFilePath);
+          if ([...previousManualCash, ...(previousCash || [])].some((item) => item.approval_ref === ref)) {
+            throw new HttpError(409, 'Lançamento da aprovação já existe; revise a fila.', 'OPERATIONAL_CASH_CONFLICT');
+          }
+          const quantity = getOperationalCashQuantity(owner.state, entry);
+          const amount = entry.unitValue * quantity * (body.stage === 'retro' ? 2 : 1) * 100;
+          if (!Number.isSafeInteger(amount) || amount < 1) throw new Error('Valor de saída do caixa inválido.');
+          const cash = await localCashBalances(users);
+          const ten = getLocalTenCash(users);
+          const available = entry.unitValue === 10 && ten.tenSeparated
+            ? (cash.total - cash.reserved < cash.tenReserve ? cash.total - cash.reserved : cash.tenReserve)
+            : cash.available;
+          if (available < BigInt(amount)) {
+            throw new HttpError(409, 'Caixa disponível insuficiente para esta aprovação.', 'OPERATIONAL_CASH_INSUFFICIENT');
+          }
+          const cashEntry = tagLocalTenCash(users, createCycleCashEntry(owner, entry.email,
+            body.stage === 'initial' ? 'Fila operacional — Etapa 1' : 'Fila operacional — Retroalimentação', amount),
+          entry.unitValue);
+          cashEntry.approval_ref = ref;
+          users.cashPurchaseEntries = [...(previousCash || []), cashEntry];
+          try {
+            await saveLocalOperationalQueue(users, current.state);
+          } catch (error) {
+            if (previousCash === undefined) delete users.cashPurchaseEntries;
+            else users.cashPurchaseEntries = previousCash;
+            throw error;
+          }
           return moved;
         });
         if (!result.duplicate) notifyAutomaticChange();
