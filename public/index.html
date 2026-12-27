@@ -787,6 +787,17 @@ body:has(#quick-actions:not([hidden])):not(:has(#withdrawal-screen:not([hidden])
   .quick-action[data-menu-action="Total de posições"]{color:var(--gold)!important;}
 }
 .support-whatsapp{bottom:calc(92px + env(safe-area-inset-bottom))!important;}
+    #tutorial-dialog { width: min(92vw, 460px); border: 0; border-radius: 14px; padding: 0; color: var(--ink); background: #fff; }
+    #tutorial-dialog::backdrop { background: rgba(10, 20, 40, .6); }
+    .tutorial-body { padding: 20px; }
+    .tutorial-progress { margin: 0 0 8px; color: var(--muted); font-size: .85rem; }
+    .tutorial-body h2 { margin: 0 0 10px; font-size: 1.2rem; }
+    .tutorial-body ol { margin: 0 0 14px; padding-left: 20px; line-height: 1.5; }
+    .tutorial-body p { line-height: 1.5; }
+    .tutorial-nav { display: flex; gap: 8px; justify-content: space-between; margin-top: 16px; }
+    .tutorial-nav button { flex: 1; min-height: 44px; border-radius: 10px; border: 1px solid #cbd9ef; background: #fff; color: var(--ink); font-weight: 700; }
+    .tutorial-nav button.primary { background: var(--blue); color: #fff; border-color: var(--blue); }
+    .tutorial-nav button:disabled { opacity: .4; }
 </style>
   <link rel="preload" as="image" href="/assets/amigos-de-fe.png">
 </head>
@@ -823,6 +834,7 @@ body:has(#quick-actions:not([hidden])):not(:has(#withdrawal-screen:not([hidden])
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Filas">Filas</button>
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Saques" data-lock-label="Verificando saques" disabled>Saques — verificando</button>
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Recompromisso">Recompromisso</button>
+        <button class="menu-option" type="button" role="menuitem" data-menu-action="Tutorial">Tutorial</button>
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Histórico">Histórico</button>
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Link de indicação">Link de indicação</button>
         <button id="download-app-menu-option" class="menu-option" type="button" role="menuitem">abaixar aplicativo</button>
@@ -1203,6 +1215,9 @@ body:has(#quick-actions:not([hidden])):not(:has(#withdrawal-screen:not([hidden])
         </div>
         <p id="admin-purchases-empty" class="admin-empty" hidden>Nenhuma compra pendente de aprovação.</p>
         <h3 class="admin-subtitle">Já processadas (aprovadas ou recusadas)</h3>
+        <div class="adm-compra-acoes" style="margin-bottom:10px;">
+          <button type="button" id="admin-processed-clear-all" class="adm-btn-rejeitar" title="Excluir todos os registros processados do histórico" hidden>🗑️ Excluir todos (<span id="admin-processed-clear-count">0</span>)</button>
+        </div>
         <div class="admin-table-wrap">
           <table class="admin-table">
             <thead><tr><th>Usuário</th><th>Data</th><th>Valor por posição</th><th>Quantidade</th><th>Total</th><th>Status</th><th>Ação</th></tr></thead>
@@ -3360,6 +3375,7 @@ body:has(#withdrawal-screen:not([hidden])) .withdrawal-navigation button{color:#
       renderAdminUsersList();
       renderAdminTable(document.querySelector('#admin-purchases-body'), document.querySelector('#admin-purchases-empty'), purchases);
       renderAdminTable(document.querySelector('#admin-processed-body'), document.querySelector('#admin-processed-empty'), processedPurchases);
+      updateProcessedClearAll();
       renderAdminTable(document.querySelector('#admin-positions-body'), document.querySelector('#admin-positions-empty'), users.map((user) => [
         user.email,
         user.positionSummary ? user.positionSummary.total : 0,
@@ -3761,6 +3777,53 @@ body:has(#withdrawal-screen:not([hidden])) .withdrawal-navigation button{color:#
       }
     });
 
+    function updateProcessedClearAll() {
+      const button = document.querySelector('#admin-processed-clear-all');
+      const count = document.querySelectorAll('#admin-processed-body button[data-delete-purchase-id]:not([disabled])').length;
+      document.querySelector('#admin-processed-clear-count').textContent = String(count);
+      button.hidden = count === 0;
+      button.disabled = false;
+    }
+
+    document.querySelector('#admin-processed-clear-all').addEventListener('click', async () => {
+      const targets = [...document.querySelectorAll('#admin-processed-body button[data-delete-purchase-id]:not([disabled])')];
+      if (!targets.length || !confirm(`Você quer excluir ${targets.length} registro(s) do histórico de processados? O saldo e o caixa não serão alterados.`)) return;
+      const clearButton = document.querySelector('#admin-processed-clear-all');
+      clearButton.disabled = true;
+      let done = 0;
+      let failed = null;
+      for (const button of targets) {
+        button.disabled = true;
+        try {
+          await request('/api/admin/purchases/history', {
+            method: 'DELETE',
+            body: JSON.stringify({
+              email: decodeURIComponent(button.dataset.deletePurchaseEmail),
+              id: decodeURIComponent(button.dataset.deletePurchaseId)
+            })
+          });
+          button.closest('tr').remove();
+          done += 1;
+        } catch (error) {
+          button.disabled = false;
+          failed = error;
+          break;
+        }
+        adminMessage.dataset.status = 'success';
+        adminMessage.textContent = `Excluindo... ${done}/${targets.length}`;
+      }
+      const tbody = document.querySelector('#admin-processed-body');
+      if (!tbody.children.length) {
+        tbody.closest('.admin-table-wrap').hidden = true;
+        document.querySelector('#admin-processed-empty').hidden = false;
+      }
+      updateProcessedClearAll();
+      adminMessage.dataset.status = failed ? 'error' : 'success';
+      adminMessage.textContent = failed
+        ? `Parou após ${done} exclusão(ões): ${failed.message}. Atualize o painel e tente de novo.`
+        : `${done} registro(s) excluído(s) do histórico.`;
+    });
+
     document.querySelector('#admin-processed-body').addEventListener('click', async (event) => {
       const button = event.target.closest('button[data-delete-purchase-id]');
       if (!button || button.disabled || !confirm('Excluir este registro do histórico?')) return;
@@ -3784,6 +3847,7 @@ body:has(#withdrawal-screen:not([hidden])) .withdrawal-navigation button{color:#
           tbody.closest('.admin-table-wrap').hidden = true;
           document.querySelector('#admin-processed-empty').hidden = false;
         }
+        updateProcessedClearAll();
         adminMessage.dataset.status = 'success';
         adminMessage.textContent = 'Registro excluído do histórico.';
       } catch (error) {
@@ -6276,6 +6340,10 @@ body:has(#withdrawal-screen:not([hidden])) .withdrawal-navigation button{color:#
     window.setInterval(() => { if (!withdrawalScreen.hidden && withdrawalEmail) syncWithdrawalMenu(); }, 5000);
 
     function dispatchMenuAction(action) {
+      if (action === 'Tutorial') {
+        window.dispatchEvent(new CustomEvent('amigos-open-tutorial'));
+        return;
+      }
       if ((recommitmentState.blocked || recommitmentChecking) && !currentAccountIsAdmin) {
         if (!recommitmentDialog.open) recommitmentDialog.showModal();
         return;
@@ -6782,5 +6850,78 @@ body:has(#withdrawal-screen:not([hidden])) .withdrawal-navigation button{color:#
 
 
 
+<dialog id="tutorial-dialog" aria-labelledby="tutorial-title">
+  <div class="tutorial-body">
+    <p id="tutorial-progress" class="tutorial-progress"></p>
+    <h2 id="tutorial-title"></h2>
+    <div id="tutorial-content"></div>
+    <div class="tutorial-nav">
+      <button id="tutorial-prev" type="button">Voltar</button>
+      <button id="tutorial-next" type="button" class="primary">Próximo</button>
+    </div>
+    <button id="tutorial-close" type="button" style="margin-top:10px;width:100%;min-height:40px;background:none;border:0;color:var(--muted);">Fechar</button>
+  </div>
+</dialog>
+<script>
+(() => {
+  const steps = [
+    { title: 'Bem-vindo ao Amigos de Fé', html: '<p>Aqui você compra posições, acompanha as filas, paga o recompromisso quando for preciso e solicita saques. Este tutorial mostra cada passo. Para reabrir, use Menu › Tutorial.</p>' },
+    { title: '1. Cadastre sua chave Pix', html: '<ol><li>Abra a tela de saque pelo Menu › Saques.</li><li>Toque em "Cadastrar chave Pix".</li><li>Escolha o tipo e informe a chave.</li></ol><p>A chave é obrigatória e é para onde o saque será enviado. Cadastre antes de pedir qualquer saque.</p>' },
+    { title: '2. Comprar posição', html: '<ol><li>Toque em "Comprar posições".</li><li>Escolha uma posição de R$ 5,00 ou de R$ 10,00 e a quantidade.</li><li>Pague pelo QR Code Pix ou pelo Pix Copia e Cola.</li></ol><p>Você pode fazer até 15 posições por dia. A posição só entra na fila depois que a administração aprovar o pagamento. Até lá, fica pendente.</p>' },
+    { title: '3. Filas', html: '<ol><li>Toque em "Filas" no menu.</li><li>Escolha a fila de R$ 5 ou de R$ 10.</li><li>Use "Minhas Filas" para ver sua posição.</li></ol><p>Cada fila anda na ordem de aprovação do pagamento. A fila inicial é seguida pela retroalimentação.</p>' },
+    { title: '4. Recompromisso', html: '<ol><li>Toque em "Recompromisso" na tela inicial.</li><li>Veja o valor e o prazo na contagem regressiva.</li><li>Pague pelo QR Code ou pelo Pix Copia e Cola.</li></ol><p>O pagamento segue o dia definido pela administração. A contagem vai até o próximo domingo, às 00:00 (horário de Brasília).</p>' },
+    { title: '5. Bloqueio e fatura', html: '<ol><li>Se aparecer uma fatura de bloqueio ou de retroalimentação, toque nela.</li><li>Pague o Pix exibido.</li><li>Toque em "Enviar ao ADM" e aguarde a aprovação.</li></ol><p>Enquanto a fatura não for aprovada, o bloqueio continua. Confira o valor antes de pagar.</p>' },
+    { title: '6. Saques', html: '<ol><li>Abra o Menu › Saques.</li><li>Digite um valor entre R$ 30,00 e R$ 100,00.</li><li>Confira a taxa de 6% e toque em "CONFIRMAR SAQUE".</li></ol><p>O prazo é de 24 a 48 horas. O saque fica bloqueado enquanto sua posição for a primeira da retroalimentação, e o app mostra o motivo. Também pode ser recusado fora do horário permitido.</p>' },
+    { title: '7. Histórico e suporte', html: '<ol><li>Toque em "Histórico" para ver o status de compras e saques.</li><li>Use o suporte no WhatsApp para dúvidas.</li></ol><p>Pronto. Para reabrir este tutorial, use Menu › Tutorial.</p>' }
+  ];
+  const dialog = document.querySelector('#tutorial-dialog');
+  const content = document.querySelector('#tutorial-content');
+  const title = document.querySelector('#tutorial-title');
+  const progress = document.querySelector('#tutorial-progress');
+  const prev = document.querySelector('#tutorial-prev');
+  const next = document.querySelector('#tutorial-next');
+  let index = 0;
+
+  function render() {
+    const step = steps[index];
+    progress.textContent = `Passo ${index + 1} de ${steps.length}`;
+    title.textContent = step.title;
+    content.innerHTML = step.html;
+    prev.disabled = index === 0;
+    next.textContent = index === steps.length - 1 ? 'Concluir' : 'Próximo';
+  }
+  function open() {
+    index = 0;
+    render();
+    if (!dialog.open) dialog.showModal();
+  }
+  function close() {
+    dialog.close();
+    try { localStorage.setItem('amigos-tutorial-visto', '1'); } catch (_) {}
+  }
+  prev.addEventListener('click', () => { if (index > 0) { index -= 1; render(); } });
+  next.addEventListener('click', () => {
+    if (index === steps.length - 1) close();
+    else { index += 1; render(); }
+  });
+  document.querySelector('#tutorial-close').addEventListener('click', close);
+  dialog.addEventListener('cancel', (event) => { event.preventDefault(); close(); });
+  window.addEventListener('amigos-open-tutorial', open);
+
+  // primeiro acesso: abre quando a tela de login some (login feito)
+  const authScreen = document.querySelector('#auth-screen');
+  let seen = false;
+  try { seen = localStorage.getItem('amigos-tutorial-visto') === '1'; } catch (_) {}
+  if (authScreen && !seen) {
+    const observer = new MutationObserver(() => {
+      if (authScreen.hidden && !dialog.open) {
+        observer.disconnect();
+        setTimeout(open, 400);
+      }
+    });
+    observer.observe(authScreen, { attributes: true, attributeFilter: ['hidden'] });
+  }
+})();
+</script>
 </body>
 </html>
