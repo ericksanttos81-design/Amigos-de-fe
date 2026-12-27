@@ -328,7 +328,6 @@
     .buy-option[data-position-value="10"] { border-color: #b89337; background: #f4ce72; color: var(--navy); }
     .buy-option[data-position-value="10"]:hover:not(:disabled) { background: #ffe29a; }
     .buy-option.is-locked { opacity: 0.55; }
-    .buy-option--package { grid-column: 1 / -1; background: #e8f7ee; color: #15703b; border: 2px solid #15703b; }
     .buy-lock-message { color: #a12c2c; font-weight: 700; margin: 12px 0 0; }
     .queue-dialog { width: min(440px, calc(100% - 32px)); max-width: 440px; }
     .queue-dialog-header.is-selected { align-items: center; gap: 4px; }
@@ -846,7 +845,7 @@ body:has(#quick-actions:not([hidden])):not(:has(#withdrawal-screen:not([hidden])
       </article>
       <div class="status-grid">
         <article class="status-card">
-          <p class="status-label">Posições hoje</p>
+          <p class="status-label">Comprado hoje</p>
           <p class="status-value"><span id="status-daily">0</span><small>/<span id="status-daily-limit">15</span></small></p>
         </article>
         <article class="status-card">
@@ -879,6 +878,26 @@ body:has(#quick-actions:not([hidden])):not(:has(#withdrawal-screen:not([hidden])
     <button id="wa-float-button" class="wa-float" type="button" aria-label="Abrir grupos de WhatsApp" aria-haspopup="dialog" aria-controls="wa-groups-dialog">
       <svg viewBox="0 0 24 24" aria-hidden="true" width="26" height="26" fill="currentColor"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2Zm0 18a8 8 0 0 1-4.1-1.1l-.3-.2-3 .8.8-2.9-.2-.3A8 8 0 1 1 12 20Zm4.4-6c-.2-.1-1.4-.7-1.6-.8s-.4-.1-.6.1l-.7.8c-.1.2-.3.2-.5.1-1.3-.6-2.2-1.4-2.9-2.7-.2-.3.2-.4.5-1 .1-.2 0-.4 0-.5l-.7-1.6c-.2-.4-.3-.4-.6-.4h-.5c-.2 0-.5.1-.7.3-.3.3-.9.9-.9 2.1s.9 2.3 1 2.4c.1.2 1.8 2.8 4.4 3.9 1.6.7 2.2.7 3 .6.5-.1 1.4-.6 1.6-1.1.2-.6.2-1 .1-1.1-.1-.1-.3-.2-.5-.3Z"/></svg>
     </button>
+    <dialog id="shop-dialog" class="shop-dialog" aria-labelledby="shop-title">
+      <div class="shop-head"><h2 id="shop-title">Nossos Produtos</h2><button id="shop-close" class="secondary wa-dialog-close" type="button">Fechar</button></div>
+      <div class="shop-grid">
+        <article class="product-card">
+          <span class="product-star" aria-hidden="true">★</span>
+          <p class="product-price">R$ 5,00</p><p class="product-unit">1 posição</p>
+          <button class="product-buy" type="button" data-shop-qty="1">Comprar</button>
+        </article>
+        <article class="product-card">
+          <span class="product-star" aria-hidden="true">★</span>
+          <p class="product-price">R$ 10,00</p><p class="product-unit">2 posições</p>
+          <button class="product-buy" type="button" data-shop-qty="2">Comprar</button>
+        </article>
+        <article class="product-card">
+          <span class="product-star" aria-hidden="true">★</span>
+          <p class="product-price">R$ 15,00</p><p class="product-unit">3 posições</p>
+          <button class="product-buy" type="button" data-shop-qty="3">Comprar</button>
+        </article>
+      </div>
+    </dialog>
     <dialog id="wa-groups-dialog" class="wa-dialog" aria-labelledby="wa-groups-title">
       <h2 id="wa-groups-title">Grupos Amigos de Fé</h2>
       <p class="wa-dialog-text">Escolha o grupo que deseja abrir:</p>
@@ -1571,7 +1590,6 @@ body:has(#quick-actions:not([hidden])):not(:has(#withdrawal-screen:not([hidden])
       <div class="buy-options">
         <button class="buy-option" type="button" data-position-value="5">Posições de R$ 5</button>
         <button class="buy-option" type="button" data-position-value="10">Posições de R$ 10</button>
-        <button class="buy-option buy-option--package" type="button" data-package-value="15">3 posições de R$ 5 (R$ 15)</button>
       </div>
       <button id="position-payment-logout" class="buy-dialog-close" type="button" hidden>Sair da conta</button>
       <section id="position-quantity-screen" class="position-quantity-screen" aria-labelledby="position-quantity-title" hidden>
@@ -1877,6 +1895,13 @@ body:has(#quick-actions:not([hidden])) .wa-float{
   box-shadow:0 8px 22px rgb(11 31 77 / 30%);cursor:pointer;touch-action:none;user-select:none;
 }
 body:has(#quick-actions:not([hidden])) .wa-float:hover{background:#1ebe5a;}
+.shop-dialog{width:min(560px,calc(100% - 24px));max-width:560px;padding:20px;border:0;border-radius:20px;background:#fff;color:#0b1f4d;box-shadow:0 24px 60px rgb(0 0 0 / 40%);}
+.shop-dialog::backdrop{background:rgb(3 8 20 / 62%);backdrop-filter:blur(3px);}
+.shop-head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:14px;}
+.shop-head h2{margin:0;color:#0b1f4d;font-size:1.3rem;}
+.shop-grid{display:grid;grid-template-columns:1fr;gap:12px;}
+.shop-dialog .product-card{background:#fff;color:#0b1f4d;}
+@media (min-width:560px){.shop-grid{grid-template-columns:repeat(3,minmax(0,1fr));}}
 .wa-dialog{width:min(420px,calc(100% - 32px));max-width:420px;padding:22px;border:0;border-radius:20px;background:#fff;color:#0b1f4d;box-shadow:0 24px 60px rgb(0 0 0 / 40%);}
 .wa-dialog::backdrop{background:rgb(3 8 20 / 62%);backdrop-filter:blur(3px);}
 .wa-dialog h2{margin:0 0 6px;font-size:1.3rem;color:#0b1f4d;}
@@ -2260,8 +2285,8 @@ body:has(#withdrawal-screen:not([hidden])) .withdrawal-navigation button{color:#
       if (!hub) return;
       hub.hidden = !document.querySelector('#auth-screen').hidden || currentAccountIsAdmin;
       document.querySelector('#status-balance').textContent = String(currentBalance).replace('.', ',');
-      document.querySelector('#status-daily').textContent = String(dailyPositionCount);
-      document.querySelector('#status-daily-limit').textContent = String(dailyPositionLimit);
+      document.querySelector('#status-daily').textContent = `R$ ${dailyPositionCount}`;
+      document.querySelector('#status-daily-limit').textContent = `R$ ${dailyPositionLimit}`;
       renderRecommitmentCountdown();
     }
     const recommitmentDialog = document.querySelector('#recommitment-dialog');
@@ -5468,25 +5493,29 @@ body:has(#withdrawal-screen:not([hidden])) .withdrawal-navigation button{color:#
       positionQuantityInput.max = allowThree ? '3' : '2';
       const validQuantity = /^[1-2]$/.test(quantityValue) || (allowThree && quantityValue === '3');
       const quantity = validQuantity ? Number(quantityValue) : 0;
-      const remainingPositions = Math.max(0, dailyPositionLimit - dailyPositionCount);
-      positionDailyCount.textContent = `${dailyPositionCount} de ${dailyPositionLimit} posições compradas hoje`;
+      const unitPrice = Number(selectedPositionValue) || 0;
+      const cost = quantity * unitPrice;
+      const remainingReais = Math.max(0, dailyPositionLimit - dailyPositionCount);
+      positionDailyCount.textContent = `Já comprado hoje: R$ ${dailyPositionCount} de R$ ${dailyPositionLimit}`;
       positionQuantityChoices.forEach((button) => {
+        const n = Number(button.dataset.quantityChoice);
         if (button.dataset.quantityChoice === '3') button.hidden = !allowThree;
+        button.textContent = unitPrice ? `${n} = R$ ${n * unitPrice}` : String(n);
         button.setAttribute('aria-pressed', String(button.dataset.quantityChoice === quantityValue));
       });
 
-      if (remainingPositions === 0 && !depositLockActive) {
-        positionQuantityError.textContent = 'O limite de posição diária acabou. Tente novamente amanhã.';
+      if (remainingReais === 0 && !depositLockActive) {
+        positionQuantityError.textContent = `O limite diário de R$ ${dailyPositionLimit} acabou. Tente novamente amanhã.`;
       } else if (quantityValue && !validQuantity) {
         positionQuantityError.textContent = allowThree
           ? 'Informe um número inteiro de 1 a 3.' : 'Informe 1 ou 2 posições.';
-      } else if (validQuantity && quantity > remainingPositions && !depositLockActive) {
-        positionQuantityError.textContent = `Você só pode comprar mais ${remainingPositions} posição(ões) hoje. O limite diário é de 15 posições.`;
+      } else if (validQuantity && cost > remainingReais && !depositLockActive) {
+        positionQuantityError.textContent = `Você ainda pode comprar R$ ${remainingReais} hoje. Esta compra custa R$ ${cost}.`;
       } else {
         positionQuantityError.textContent = '';
       }
 
-      positionPurchaseButton.disabled = !validQuantity || (quantity > remainingPositions && !depositLockActive) ||
+      positionPurchaseButton.disabled = !validQuantity || (cost > remainingReais && !depositLockActive) ||
         positionPurchaseCooldownUntil > Date.now();
     }
 
@@ -5965,22 +5994,28 @@ body:has(#withdrawal-screen:not([hidden])) .withdrawal-navigation button{color:#
         document.querySelector('.quick-action[data-menu-action="Comprar posições"]').click();
       });
     });
+    const shopDialog = document.querySelector('#shop-dialog');
     document.querySelector('#products-more-button').addEventListener('click', () => {
-      document.querySelector('.quick-action[data-menu-action="Comprar posições"]').click();
+      if (!shopDialog.open) shopDialog.showModal();
     });
-    document.querySelector('[data-package-value="15"]').addEventListener('click', () => {
-      const five = buyDialog.querySelector('[data-position-value="5"]');
-      if (five.classList.contains('is-locked')) return;
-      five.click();
-      const started = Date.now();
-      const pick = () => {
-        if (!positionQuantityScreen.hidden && selectedPositionValue === 5) {
-          positionQuantityChoices.find((button) => button.dataset.quantityChoice === '3').click();
-          return;
-        }
-        if (Date.now() - started < 3000) setTimeout(pick, 50);
-      };
-      pick();
+    document.querySelector('#shop-close').addEventListener('click', () => shopDialog.close());
+    shopDialog.addEventListener('click', (event) => { if (event.target === shopDialog) shopDialog.close(); });
+    document.querySelectorAll('[data-shop-qty]').forEach((button) => {
+      button.addEventListener('click', () => {
+        const quantity = button.dataset.shopQty;
+        shopDialog.close();
+        if (!buyDialog.open) buyDialog.showModal();
+        buyDialog.querySelector('[data-position-value="5"]').click();
+        const started = Date.now();
+        const pick = () => {
+          if (!positionQuantityScreen.hidden && selectedPositionValue === 5) {
+            positionQuantityChoices.find((choice) => choice.dataset.quantityChoice === quantity).click();
+            return;
+          }
+          if (Date.now() - started < 3000) setTimeout(pick, 50);
+        };
+        pick();
+      });
     });
 
     const waFloatButton = document.querySelector('#wa-float-button');
