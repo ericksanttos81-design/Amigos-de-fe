@@ -4,11 +4,11 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
-const { scryptSync } = require('node:crypto');
+const { scryptSync, randomUUID } = require('node:crypto');
 const { createServer, createInitialState } = require('../server');
 const { syncQueueMovements } = require('../queue-movement');
 
-test('aprovação move somente o topo e registra uma saída idempotente sem alterar saldos', async (t) => {
+test('aprovação move somente o topo e credita a etapa inicial de R$ 5 uma vez', async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-fila-operacional-'));
   const usersFilePath = path.join(directory, 'users.json');
   const password = 'senha-de-teste';
@@ -132,7 +132,9 @@ test('aprovação move somente o topo e registra uma saída idempotente sem alte
     }
   }
   const after = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
-  assert.deepEqual(after.users, before.users);
+  const expectedUsers = structuredClone(before.users);
+  expectedUsers['u5-0@example.test'].state.balance += 5;
+  assert.deepEqual(after.users, expectedUsers);
   assert.deepEqual(after.cashPurchaseEntries.slice(0, before.cashPurchaseEntries.length), before.cashPurchaseEntries);
   const exits = after.cashPurchaseEntries.slice(before.cashPurchaseEntries.length);
   assert.deepEqual(exits.map((entry) => entry.amount_cents), [500, 1000, 1000, 2000]);
@@ -194,10 +196,21 @@ test('saídas consideram vagas individuais e agrupadas e não ultrapassam o caix
       assert.equal(returned.blocked, false);
       assert.equal(returned.unitValue, value);
       assert.equal(returned.purchasedPositions, original.purchasedPositions);
-      const saved = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
       const perApproval = value * 100 * (grouped ? quantity : 1);
-      assert.deepEqual(saved.cashPurchaseEntries.slice(1).map((entry) => entry.amount_cents), [perApproval, perApproval * 2]);
-      assert.equal(saved.users[email].state.balance, 12);
+      const expectedExits = [perApproval, perApproval * 2];
+      let nextCycleCredit = 0;
+      if (value === 5 && grouped) {
+        assert.equal((await move(returned)).status, 200);
+        const duplicate = await move(returned);
+        assert.equal(duplicate.status, 200);
+        assert.equal((await duplicate.json()).duplicate, true);
+        expectedExits.push(perApproval);
+        nextCycleCredit = perApproval / 100;
+      }
+      const saved = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
+      assert.deepEqual(saved.cashPurchaseEntries.slice(1).map((entry) => entry.amount_cents), expectedExits);
+      assert.equal(saved.users[email].state.balance,
+        12 + (value === 5 ? (grouped ? quantity : 1) * 5 : 0) + nextCycleCredit);
       await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
       server = null;
   }
@@ -231,6 +244,135 @@ test('saídas consideram vagas individuais e agrupadas e não ultrapassam o caix
   assert.equal((await overview())[0].stage, 'retro');
   const saved = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
   assert.equal(saved.cashPurchaseEntries.length, 2);
+});
+
+test('retry de resposta perdida sincroniza crédito do Supabase sem creditar duas vezes', async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-fila-credit-retry-'));
+  const password = 'senha-de-teste';
+  const salt = Buffer.alloc(16, 8);
+  const passwordHash = `${salt.toString('hex')}:${scryptSync(password, salt, 64).toString('hex')}`;
+  const adminEmail = 'ericksanttos81@gmail.com';
+  const ownerEmail = 'owner@example.test';
+  const generation = randomUUID();
+  const state = createInitialState();
+  state.balance = 12;
+  state.positionPurchases = [{ id: 'group', status: 'aprovado', approvedAt: 1,
+    unitValue: 5, quantity: 2, consolidatedQueue: true, balanceCredited: false }];
+  const admin = { email: adminEmail, name: 'ADM', role: 'admin', adminAccessProvisioned: true,
+    passwordHash, state: createInitialState(), accountGeneration: randomUUID() };
+  const owner = { email: ownerEmail, name: 'Pessoa', passwordHash, accountGeneration: generation, state };
+  const rows = new Map([admin, owner].map((user) => [user.email,
+    { email: user.email, name: user.name, user_data: structuredClone(user) }]));
+  const positionId = randomUUID();
+  let commits = 0;
+  let calls = 0;
+  const ok = (data) => new Response(JSON.stringify(data));
+  const fetchImpl = async (input, options) => {
+    const resource = new URL(input).pathname.split('/').pop();
+    if (resource === 'amigos_usuarios') {
+      if (options.method === 'GET') return ok([...rows.values()]);
+      for (const row of JSON.parse(options.body)) rows.set(row.email, structuredClone(row));
+      return new Response(null, { status: 204 });
+    }
+    if (['amigos_pix_config', 'amigos_configuracoes'].includes(resource)) return ok([]);
+    if (resource === 'amigos_fila_operacional_mover_com_credito') {
+      const body = JSON.parse(options.body);
+      assert.deepEqual(body, { p_id: positionId, p_revision: 0, p_stage: 'initial' });
+      calls++;
+      if (commits === 0) {
+        commits++;
+        const saved = rows.get(ownerEmail);
+        saved.user_data.state.balance += 10;
+        saved.user_data.state.operationalCreditVersion = randomUUID();
+        throw new Error('Resposta perdida após o commit');
+      }
+      return ok({ duplicate: true, unitValue: 5, ownerEmail, accountGeneration: generation,
+        state: rows.get(ownerEmail).user_data.state });
+    }
+    throw new Error(`Chamada Supabase inesperada: ${options.method} ${resource}`);
+  };
+  const server = createServer({ usersFilePath: path.join(directory, 'users.json'),
+    supabaseUrl: 'https://supabase.example.test', supabaseSecretKey: 'test-secret', fetchImpl });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const login = async (email) => {
+    const response = await fetch(`${base}/api/login`, { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password }) });
+    assert.equal(response.status, 200);
+    return response.headers.get('set-cookie').split(';', 1)[0];
+  };
+  const adminCookie = await login(adminEmail);
+  const ownerCookie = await login(ownerEmail);
+  const move = () => fetch(`${base}/api/admin/operational-queue/move`, {
+    method: 'POST', headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: positionId, revision: 0, stage: 'initial' })
+  });
+  assert.equal((await move()).status, 503);
+  assert.equal((await fetch(`${base}/api/state`, { headers: { Cookie: ownerCookie } })).status, 503);
+  const other = await fetch(`${base}/api/admin/operational-queue/move`, {
+    method: 'POST', headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: randomUUID(), revision: 0, stage: 'initial' })
+  });
+  assert.equal(other.status, 503);
+  assert.equal(calls, 1);
+  const retry = await move();
+  assert.equal(retry.status, 200);
+  assert.equal((await retry.json()).duplicate, true);
+  const refreshed = await fetch(`${base}/api/state`, { headers: { Cookie: ownerCookie } });
+  assert.equal(refreshed.status, 200);
+  assert.equal((await refreshed.json()).balance, 22);
+  assert.equal(rows.get(ownerEmail).user_data.state.balance, 22);
+  assert.equal(commits, 1);
+  assert.equal(calls, 2);
+});
+
+test('posição histórica com crédito anterior exige revisão sem movimentar ou pagar novamente', async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-fila-credit-legacy-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  const password = 'senha-de-teste';
+  const salt = Buffer.alloc(16, 9);
+  const passwordHash = `${salt.toString('hex')}:${scryptSync(password, salt, 64).toString('hex')}`;
+  const adminEmail = 'ericksanttos81@gmail.com';
+  const ownerEmail = 'owner@example.test';
+  const state = createInitialState();
+  state.balance = 12;
+  state.positionPurchases = [{ id: 'legacy', status: 'aprovado', approvedAt: 1,
+    unitValue: 5, quantity: 1, balanceCredited: true }];
+  await fs.writeFile(usersFilePath, JSON.stringify({
+    cashHistoryInUsers: true, cashPurchaseEntries: [{ id: 'old', type: 'entrada', amount_cents: 5000 }],
+    users: {
+      [adminEmail]: { email: adminEmail, role: 'admin', adminAccessProvisioned: true, passwordHash, state: createInitialState() },
+      [ownerEmail]: { email: ownerEmail, name: 'Pessoa', state }
+    }
+  }));
+  const server = createServer({ usersFilePath, supabaseEnabled: false });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const login = await fetch(`${base}/api/login`, { method: 'POST',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: adminEmail, password }) });
+  const cookie = login.headers.get('set-cookie').split(';', 1)[0];
+  const overview = async () => (await (await fetch(`${base}/api/admin/overview`,
+    { headers: { Cookie: cookie } })).json()).operationalQueue;
+  const item = (await overview())[0];
+  const before = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
+  const response = await fetch(`${base}/api/admin/operational-queue/move`, {
+    method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: item.id, revision: item.revision, stage: item.stage })
+  });
+  assert.equal(response.status, 409);
+  assert.equal((await response.json()).code, 'OPERATIONAL_CREDIT_REVIEW_REQUIRED');
+  assert.equal((await overview())[0].stage, 'initial');
+  const after = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
+  assert.equal(after.users[ownerEmail].state.balance, 12);
+  assert.deepEqual(after.cashPurchaseEntries, before.cashPurchaseEntries);
 });
 
 test('sincronização mantém ordem, descarta origem excluída e distingue nova conta', () => {
@@ -316,5 +458,17 @@ test('as duas telas habilitam somente o topo e atualizam depois da aprovação',
     assert.equal(requests[0][0], '/api/admin/operational-queue/move');
     assert.deepEqual(requests[0][1], { id: 'one', revision: 0, stage: 'initial' });
     assert.equal(refreshes, 1);
+    let failed = false;
+    context.request = async (route, options) => {
+      requests.push([route, JSON.parse(options.body)]);
+      if (!failed) {
+        failed = true;
+        throw Object.assign(new Error('Resposta perdida'), { code: 'OPERATIONAL_QUEUE_UNAVAILABLE' });
+      }
+    };
+    await initialButtons[0].click();
+    assert.equal(requests.length, 3);
+    assert.deepEqual(requests[1], requests[2]);
+    assert.equal(refreshes, 2);
   }
 });

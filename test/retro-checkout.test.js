@@ -71,6 +71,10 @@ test('checkout usa a configuração atual, registra envio e preserva aprovação
     const move = (item) => call('/api/admin/operational-queue/move', admin,
       { id: item.id, revision: item.revision, stage: item.stage });
     assert.equal((await move((await overview()).find((entry) => entry.sourceId === 'purchase'))).status, 200);
+    const legacyAttempt = await call('/api/admin/cycle-positions/approve', admin,
+      { email: ownerEmail, purchaseId: 'purchase', positionIndex: 0, approvedAt: 1 });
+    assert.equal(legacyAttempt.status, 409);
+    assert.equal((await legacyAttempt.json()).code, 'CYCLE_POSITION_IN_RETRO');
     assert.equal((await move((await overview()).find((entry) => entry.sourceId === 'other-purchase'))).status, 200);
     let position = (await overview()).find((entry) => entry.sourceId === 'purchase');
     const second = (await overview()).find((entry) => entry.sourceId === 'other-purchase');
@@ -108,7 +112,7 @@ test('checkout usa a configuração atual, registra envio e preserva aprovação
     const after = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
     assert.equal(after.retroCheckoutSubmissions.length, 1);
     assert.deepEqual(after.cashPurchaseEntries, before.cashPurchaseEntries);
-    assert.equal(after.users[ownerEmail].state.balance, 12);
+    assert.equal(after.users[ownerEmail].state.balance, 12 + quantity * 5);
     position = (await overview()).find((entry) => entry.sourceId === 'purchase');
     assert.equal(position.retroCheckoutSubmitted, true);
     assert.equal((await move(position)).status, 200);

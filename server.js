@@ -1275,6 +1275,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
         responseBody.includes('amigos_usuarios_pkey');
       error.isStaleAccount = /Conta excluída ou dados desatualizados|Não é permitido substituir outra geração de conta|Conta sem identificação de geração|Referências de indicação desatualizadas|O link de indicação não está mais disponível/i
         .test(responseBody);
+      error.isStaleOperationalCredit = /Credito da fila desatualizado/i.test(responseBody);
       error.isStaleReferral = /O link de indicação não está mais disponível/i.test(responseBody);
       throw error;
     }
@@ -1731,7 +1732,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
   }
 
   async function moveOperationalQueue(id, revision, stage) {
-    return request('rpc/amigos_fila_operacional_mover_com_caixa', 'POST', '', {
+    return request('rpc/amigos_fila_operacional_mover_com_credito', 'POST', '', {
       p_id: id, p_revision: revision, p_stage: stage
     });
   }
@@ -1967,6 +1968,9 @@ function createServer(options = {}) {
     try {
       return await supabaseStore.save(users, usersFilePath);
     } catch (error) {
+      if (error.isStaleOperationalCredit) {
+        throw new HttpError(503, 'O saldo da fila foi atualizado por outro servidor. Reinicie este servidor para sincronizar antes de continuar.', 'OPERATIONAL_CREDIT_CACHE_STALE');
+      }
       if (error.isStaleAccount) {
         try {
           const current = await supabaseStore.load(usersFilePath, { migrateLocal: false });
@@ -1981,6 +1985,7 @@ function createServer(options = {}) {
   };
   let pendingStoreWrite = Promise.resolve();
   let uncertainSupabaseMutation = false;
+  let uncertainQueueMove = null;
   let uncertainRecommitmentConfig = false;
   function supabaseResetHint(error) {
     if (!error || !error.status) return '';
@@ -2000,9 +2005,9 @@ function createServer(options = {}) {
       return false;
     }
   }
-  function withStoreWrite(operation) {
+  function withStoreWrite(operation, recoveryKey = null) {
     const result = pendingStoreWrite.then(() => {
-      if (uncertainSupabaseMutation) {
+      if (uncertainSupabaseMutation && (!recoveryKey || recoveryKey !== uncertainQueueMove)) {
         throw new HttpError(503, 'Resultado de operação financeira incerto. Reinicie o servidor para sincronizar o Supabase.', 'FINANCIAL_STATE_UNCERTAIN');
       }
       return operation();
@@ -2303,6 +2308,12 @@ function createServer(options = {}) {
       if (previous) {
         if (previous.manualRetro === true) return { balance: state.balance, duplicate: true };
         throw new HttpError(409, 'Esta posição possui recompra anterior e exige revisão.', 'CYCLE_REVIEW_REQUIRED');
+      }
+      const operational = await getOperationalQueue(users);
+      if (operational.some((entry) => entry.email === ownerEmail && entry.unitValue === 5 &&
+          entry.stage === 'retro' && entry.sourceType === 'purchase' && entry.sourceId === itemId &&
+          entry.positionIndex === positionIndex && entry.approvedAt === body.approvedAt)) {
+        throw new HttpError(409, 'Esta posição já está na retroalimentação.', 'CYCLE_POSITION_IN_RETRO');
       }
       if (!Number.isSafeInteger(item.quantity) || item.quantity < 1 || item.quantity > 3 ||
           (item.quantity > 1 && item.consolidatedQueue !== true) || positionIndex !== 0 ||
@@ -4710,13 +4721,46 @@ function createServer(options = {}) {
             !['initial', 'retro'].includes(body.stage)) {
           throw new HttpError(400, 'Identificação da fila inválida.', 'INVALID_OPERATIONAL_QUEUE_POSITION');
         }
+        const recoveryKey = JSON.stringify([body.id, body.revision, body.stage]);
+        let creditedEmail = '';
         const result = await withStoreWrite(async () => {
           if (supabaseStore) {
             try {
               const saved = await supabaseStore.moveOperationalQueue(body.id, body.revision, body.stage);
-              if (!saved || typeof saved.duplicate !== 'boolean') throw new Error('Resposta inválida da movimentação.');
-              return saved;
+              if (!saved || typeof saved.duplicate !== 'boolean' || ![5, 10].includes(saved.unitValue) ||
+                  (body.stage === 'initial' && saved.unitValue === 5 && saved.state === undefined)) {
+                if (body.stage === 'initial') {
+                  uncertainSupabaseMutation = true;
+                  uncertainQueueMove = recoveryKey;
+                }
+                throw new Error('Resposta inválida da movimentação.');
+              }
+              if (saved.state !== undefined) {
+                uncertainSupabaseMutation = true;
+                uncertainQueueMove = recoveryKey;
+                const owner = users.users[saved.ownerEmail];
+                if (body.stage !== 'initial' || !owner || !saved.state ||
+                    typeof saved.state !== 'object' || Array.isArray(saved.state) ||
+                    (typeof owner.accountGeneration === 'string' ? owner.accountGeneration.trim() : '') !== saved.accountGeneration ||
+                    typeof saved.state.operationalCreditVersion !== 'string' ||
+                    !saved.state.operationalCreditVersion) {
+                  throw new Error('Estado retornado pela aprovação é inválido.');
+                }
+                balanceInCents(saved.state.balance);
+                owner.state = saved.state;
+                creditedEmail = saved.ownerEmail;
+                await saveUsers(users, usersFilePath);
+              }
+              if (uncertainQueueMove === recoveryKey) {
+                uncertainSupabaseMutation = false;
+                uncertainQueueMove = null;
+              }
+              return { duplicate: saved.duplicate };
             } catch (error) {
+              if (body.stage === 'initial' && (!error.status || error.status >= 500)) {
+                uncertainSupabaseMutation = true;
+                uncertainQueueMove = recoveryKey;
+              }
               console.error('Falha ao movimentar a fila operacional:', error);
               if (error.status === 400) {
                 let detail;
@@ -4725,7 +4769,7 @@ function createServer(options = {}) {
                   throw new HttpError(409, detail, 'OPERATIONAL_QUEUE_CONFLICT');
                 }
               }
-              throw new HttpError(503, 'Não foi possível registrar a aprovação. Revise a migração de caixa da fila operacional e atualize antes de tentar novamente.', 'OPERATIONAL_QUEUE_UNAVAILABLE');
+              throw new HttpError(503, 'Não foi possível confirmar a aprovação. Confira a migração de crédito e tente novamente a mesma posição.', 'OPERATIONAL_QUEUE_UNAVAILABLE');
             }
           }
           const current = syncQueueMovements(users, buildQueues(users));
@@ -4750,6 +4794,16 @@ function createServer(options = {}) {
           const quantity = getOperationalCashQuantity(owner.state, entry);
           const amount = entry.unitValue * quantity * (body.stage === 'retro' ? 2 : 1) * 100;
           if (!Number.isSafeInteger(amount) || amount < 1) throw new Error('Valor de saída do caixa inválido.');
+          const credit = body.stage === 'initial' && entry.unitValue === 5;
+          if (credit && entry.revision === 0 && entry.entryType === 'purchase' && entry.cycleApproved) {
+            throw new HttpError(409, 'Esta posição já possui crédito anterior e exige revisão.', 'OPERATIONAL_CREDIT_REVIEW_REQUIRED');
+          }
+          if (credit && (quantity < 1 || quantity > 3)) {
+            throw new HttpError(409, 'Quantidade inicial exige revisão.', 'OPERATIONAL_CREDIT_REVIEW_REQUIRED');
+          }
+          const previousBalance = owner.state.balance;
+          const nextBalanceCents = credit ? balanceInCents(previousBalance) + amount : null;
+          if (credit && !Number.isSafeInteger(nextBalanceCents)) throw new Error('Saldo inválido.');
           const cash = await localCashBalances(users);
           const ten = getLocalTenCash(users);
           const available = entry.unitValue === 10 && ten.tenSeparated
@@ -4763,16 +4817,19 @@ function createServer(options = {}) {
           entry.unitValue);
           cashEntry.approval_ref = ref;
           users.cashPurchaseEntries = [...(previousCash || []), cashEntry];
+          if (credit) owner.state.balance = nextBalanceCents / 100;
           try {
             await saveLocalOperationalQueue(users, current.state);
           } catch (error) {
+            if (credit) owner.state.balance = previousBalance;
             if (previousCash === undefined) delete users.cashPurchaseEntries;
             else users.cashPurchaseEntries = previousCash;
             throw error;
           }
+          if (credit) creditedEmail = entry.email;
           return moved;
-        });
-        if (!result.duplicate) notifyAutomaticChange();
+        }, recoveryKey);
+        if (!result.duplicate || creditedEmail) notifyAutomaticChange(creditedEmail);
         sendJson(response, 200, result);
         return;
       }

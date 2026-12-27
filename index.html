@@ -3664,17 +3664,30 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       document.querySelectorAll('#admin-cycles-content button').forEach((button) => { button.disabled = true; });
       adminCyclesMessage.textContent = 'Movimentando posição...';
       try {
-        await request(defer ? '/api/admin/operational-queue/defer' : '/api/admin/operational-queue/move', {
+        const route = defer ? '/api/admin/operational-queue/defer' : '/api/admin/operational-queue/move';
+        const options = {
           method: 'POST', body: JSON.stringify(defer
             ? { id: entry.id, revision: entry.revision }
             : { id: entry.id, revision: entry.revision, stage: entry.stage })
-        });
+        };
+        try {
+          await request(route, options);
+        } catch (error) {
+          if (defer || entry.stage !== 'initial' || entry.unitValue !== 5 ||
+              (error.code && error.code !== 'OPERATIONAL_QUEUE_UNAVAILABLE')) throw error;
+          adminCyclesMessage.textContent = 'Confirmando a mesma aprovação...';
+          await request(route, options);
+        }
         adminCyclesApprovalNotice = defer
           ? 'Posição adiada para o final da retroalimentação.'
-          : 'Posição movida para o final da outra fila.';
+          : entry.stage === 'initial' && entry.unitValue === 5
+            ? 'Saldo creditado e posição enviada ao final da retroalimentação.'
+            : 'Posição movida para o final da outra fila.';
       } catch (error) {
         console.error('Falha ao movimentar a fila operacional:', error);
-        adminCyclesApprovalNotice = `Não foi possível confirmar a movimentação: ${error.message}. Confira a fila antes de tentar novamente.`;
+        adminCyclesApprovalNotice = !defer && entry.stage === 'initial' && entry.unitValue === 5
+          ? `Não foi possível confirmar a movimentação: ${error.message}. Se persistir, reinicie o servidor e confira a fila.`
+          : `Não foi possível confirmar a movimentação: ${error.message}. Confira a fila antes de tentar novamente.`;
       } finally {
         adminCyclesSaving = false;
         if (!adminCyclesLoading) await loadAdminCycles();
