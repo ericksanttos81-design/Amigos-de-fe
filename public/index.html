@@ -3471,7 +3471,7 @@
         try {
           await request(route, options);
         } catch (error) {
-          if (defer || entry.stage !== 'initial' || entry.unitValue !== 5 ||
+          if (defer || entry.unitValue !== 5 ||
               (error.code && error.code !== 'OPERATIONAL_QUEUE_UNAVAILABLE')) throw error;
           adminCyclesMessage.textContent = 'Confirmando a mesma aprovação...';
           await request(route, options);
@@ -3480,10 +3480,12 @@
           ? 'Posição adiada para o final da retroalimentação.'
           : entry.stage === 'initial' && entry.unitValue === 5
             ? 'Saldo creditado e posição enviada ao final da retroalimentação.'
+            : entry.stage === 'retro' && entry.unitValue === 5
+              ? 'Saldo creditado e posição enviada ao final da fila inicial.'
             : 'Posição movida para o final da outra fila.';
       } catch (error) {
         console.error('Falha ao movimentar a fila operacional:', error);
-        adminCyclesApprovalNotice = !defer && entry.stage === 'initial' && entry.unitValue === 5
+        adminCyclesApprovalNotice = !defer && entry.unitValue === 5
           ? `Não foi possível confirmar a movimentação: ${error.message}. Se persistir, reinicie o servidor e confira a fila.`
           : `Não foi possível confirmar a movimentação: ${error.message}. Confira a fila antes de tentar novamente.`;
       } finally {

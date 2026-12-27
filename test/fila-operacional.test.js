@@ -110,7 +110,17 @@ test('aprovação move somente o topo e credita a etapa inicial de R$ 5 uma vez'
     queue = await overview();
     retroQueue = queue.filter((entry) => entry.unitValue === amount && entry.stage === 'retro');
     assert.deepEqual(retroQueue.map((entry) => entry.blocked), [true, false]);
-    assert.equal((await move(retroQueue[0])).status, 200);
+    const retroResults = await Promise.all([move(retroQueue[0]), move(retroQueue[0])]);
+    assert.deepEqual(retroResults.map((result) => result.status), [200, 200]);
+    assert.deepEqual(retroResults.map((result) => result.data.duplicate).sort(), [false, true]);
+    if (amount === 5) {
+      const oldApproval = await fetch(`${client.url}/api/admin/cycle-stage3/approve`, {
+        method: 'POST', headers: { Cookie: client.cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'u5-2@example.test', entryId: 'r5', approvedAt: 4 })
+      });
+      assert.equal(oldApproval.status, 409);
+      assert.equal((await oldApproval.json()).code, 'CYCLE_RETRO_ALREADY_APPROVED');
+    }
     queue = await overview();
     assert.deepEqual(queue.filter((entry) => entry.unitValue === amount && entry.stage === 'initial')
       .map((entry) => entry.id), [...initial.slice(1).map((entry) => entry.id), retro[0].id]);
@@ -134,6 +144,7 @@ test('aprovação move somente o topo e credita a etapa inicial de R$ 5 uma vez'
   const after = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
   const expectedUsers = structuredClone(before.users);
   expectedUsers['u5-0@example.test'].state.balance += 5;
+  expectedUsers['u5-2@example.test'].state.balance += 10;
   assert.deepEqual(after.users, expectedUsers);
   assert.deepEqual(after.cashPurchaseEntries.slice(0, before.cashPurchaseEntries.length), before.cashPurchaseEntries);
   const exits = after.cashPurchaseEntries.slice(before.cashPurchaseEntries.length);
@@ -210,7 +221,7 @@ test('saídas consideram vagas individuais e agrupadas e não ultrapassam o caix
       const saved = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
       assert.deepEqual(saved.cashPurchaseEntries.slice(1).map((entry) => entry.amount_cents), expectedExits);
       assert.equal(saved.users[email].state.balance,
-        12 + (value === 5 ? (grouped ? quantity : 1) * 5 : 0) + nextCycleCredit);
+        12 + (value === 5 ? (grouped ? quantity : 1) * 15 : 0) + nextCycleCredit);
       await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
       server = null;
   }
@@ -246,7 +257,7 @@ test('saídas consideram vagas individuais e agrupadas e não ultrapassam o caix
   assert.equal(saved.cashPurchaseEntries.length, 2);
 });
 
-test('retry de resposta perdida sincroniza crédito do Supabase sem creditar duas vezes', async (t) => {
+for (const stage of ['initial', 'retro']) test(`retry de resposta perdida sincroniza crédito ${stage} do Supabase sem creditar duas vezes`, async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-fila-credit-retry-'));
   const password = 'senha-de-teste';
   const salt = Buffer.alloc(16, 8);
@@ -275,14 +286,14 @@ test('retry de resposta perdida sincroniza crédito do Supabase sem creditar dua
       return new Response(null, { status: 204 });
     }
     if (['amigos_pix_config', 'amigos_configuracoes'].includes(resource)) return ok([]);
-    if (resource === 'amigos_fila_operacional_mover_com_credito') {
+    if (resource === 'amigos_fila_operacional_mover_com_credito_v2') {
       const body = JSON.parse(options.body);
-      assert.deepEqual(body, { p_id: positionId, p_revision: 0, p_stage: 'initial' });
+      assert.deepEqual(body, { p_id: positionId, p_revision: 0, p_stage: stage });
       calls++;
       if (commits === 0) {
         commits++;
         const saved = rows.get(ownerEmail);
-        saved.user_data.state.balance += 10;
+        saved.user_data.state.balance += stage === 'initial' ? 10 : 20;
         saved.user_data.state.operationalCreditVersion = randomUUID();
         throw new Error('Resposta perdida após o commit');
       }
@@ -309,7 +320,7 @@ test('retry de resposta perdida sincroniza crédito do Supabase sem creditar dua
   const ownerCookie = await login(ownerEmail);
   const move = () => fetch(`${base}/api/admin/operational-queue/move`, {
     method: 'POST', headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id: positionId, revision: 0, stage: 'initial' })
+    body: JSON.stringify({ id: positionId, revision: 0, stage })
   });
   assert.equal((await move()).status, 503);
   assert.equal((await fetch(`${base}/api/state`, { headers: { Cookie: ownerCookie } })).status, 503);
@@ -324,8 +335,8 @@ test('retry de resposta perdida sincroniza crédito do Supabase sem creditar dua
   assert.equal((await retry.json()).duplicate, true);
   const refreshed = await fetch(`${base}/api/state`, { headers: { Cookie: ownerCookie } });
   assert.equal(refreshed.status, 200);
-  assert.equal((await refreshed.json()).balance, 22);
-  assert.equal(rows.get(ownerEmail).user_data.state.balance, 22);
+  assert.equal((await refreshed.json()).balance, stage === 'initial' ? 22 : 32);
+  assert.equal(rows.get(ownerEmail).user_data.state.balance, stage === 'initial' ? 22 : 32);
   assert.equal(commits, 1);
   assert.equal(calls, 2);
 });

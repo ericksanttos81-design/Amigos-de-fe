@@ -1732,7 +1732,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
   }
 
   async function moveOperationalQueue(id, revision, stage) {
-    return request('rpc/amigos_fila_operacional_mover_com_credito', 'POST', '', {
+    return request('rpc/amigos_fila_operacional_mover_com_credito_v2', 'POST', '', {
       p_id: id, p_revision: revision, p_stage: stage
     });
   }
@@ -2279,6 +2279,16 @@ function createServer(options = {}) {
       : null;
     requireExistingCyclePosition(state, retro ? 'reentry' : 'purchase', itemId, positionIndex, body.approvedAt);
     if (retro) {
+      if (!supabaseStore) {
+        const current = syncQueueMovements(users, buildQueues(users));
+        const operational = current.entries.find((entry) => entry.email === ownerEmail &&
+          entry.entryType === 'reentry' && entry.purchaseId === itemId && entry.approvedAt === body.approvedAt);
+        const stored = operational && current.state.entries.find((entry) => entry.id === operational.id);
+        if (operational && operational.stage === 'initial' && stored &&
+            stored.retroCreditRevision === operational.revision - 1) {
+          throw new HttpError(409, 'Esta posição já foi aprovada na retroalimentação.', 'CYCLE_RETRO_ALREADY_APPROVED');
+        }
+      }
       if (retroQuantity === null) throw new HttpError(409, 'Recompra histórica pendente de revisão.', 'CYCLE_REVIEW_REQUIRED');
       const queue = buildQueues(users)[5].filter((entry) => entry.entryType === 'reentry' &&
         (entry.manualRetro || entry.legacyRetroEligible));
@@ -4728,18 +4738,16 @@ function createServer(options = {}) {
             try {
               const saved = await supabaseStore.moveOperationalQueue(body.id, body.revision, body.stage);
               if (!saved || typeof saved.duplicate !== 'boolean' || ![5, 10].includes(saved.unitValue) ||
-                  (body.stage === 'initial' && saved.unitValue === 5 && saved.state === undefined)) {
-                if (body.stage === 'initial') {
-                  uncertainSupabaseMutation = true;
-                  uncertainQueueMove = recoveryKey;
-                }
+                  (saved.unitValue === 5 && saved.state === undefined)) {
+                uncertainSupabaseMutation = true;
+                uncertainQueueMove = recoveryKey;
                 throw new Error('Resposta inválida da movimentação.');
               }
               if (saved.state !== undefined) {
                 uncertainSupabaseMutation = true;
                 uncertainQueueMove = recoveryKey;
                 const owner = users.users[saved.ownerEmail];
-                if (body.stage !== 'initial' || !owner || !saved.state ||
+                if (saved.unitValue !== 5 || !owner || !saved.state ||
                     typeof saved.state !== 'object' || Array.isArray(saved.state) ||
                     (typeof owner.accountGeneration === 'string' ? owner.accountGeneration.trim() : '') !== saved.accountGeneration ||
                     typeof saved.state.operationalCreditVersion !== 'string' ||
@@ -4757,7 +4765,7 @@ function createServer(options = {}) {
               }
               return { duplicate: saved.duplicate };
             } catch (error) {
-              if (body.stage === 'initial' && (!error.status || error.status >= 500)) {
+              if (!error.status || error.status >= 500) {
                 uncertainSupabaseMutation = true;
                 uncertainQueueMove = recoveryKey;
               }
@@ -4794,8 +4802,8 @@ function createServer(options = {}) {
           const quantity = getOperationalCashQuantity(owner.state, entry);
           const amount = entry.unitValue * quantity * (body.stage === 'retro' ? 2 : 1) * 100;
           if (!Number.isSafeInteger(amount) || amount < 1) throw new Error('Valor de saída do caixa inválido.');
-          const credit = body.stage === 'initial' && entry.unitValue === 5;
-          if (credit && entry.revision === 0 && entry.entryType === 'purchase' && entry.cycleApproved) {
+          const credit = entry.unitValue === 5;
+          if (credit && body.stage === 'initial' && entry.revision === 0 && entry.entryType === 'purchase' && entry.cycleApproved) {
             throw new HttpError(409, 'Esta posição já possui crédito anterior e exige revisão.', 'OPERATIONAL_CREDIT_REVIEW_REQUIRED');
           }
           if (credit && (quantity < 1 || quantity > 3)) {
@@ -4818,6 +4826,9 @@ function createServer(options = {}) {
           cashEntry.approval_ref = ref;
           users.cashPurchaseEntries = [...(previousCash || []), cashEntry];
           if (credit) owner.state.balance = nextBalanceCents / 100;
+          if (credit && body.stage === 'retro') {
+            current.state.entries.find((item) => item.id === entry.id).retroCreditRevision = body.revision;
+          }
           try {
             await saveLocalOperationalQueue(users, current.state);
           } catch (error) {
