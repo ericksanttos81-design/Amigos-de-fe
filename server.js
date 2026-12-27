@@ -407,21 +407,27 @@ function getPositionDay(date) {
   return `${values.year}-${values.month}-${values.day}`;
 }
 
-const DAILY_PURCHASE_LIMIT_REAIS = 15;
+const DAILY_POSITION_LIMIT = 15;
+const DAILY_REAIS_LIMIT = 75;
 
-// Teto diário em reais: conta só compras APROVADAS no dia da aprovação (fuso de São Paulo).
-// Pedidos pendentes ou recusados não entram no total.
-function getDailyPositionCount(state, date = new Date()) {
+// Uso do dia: posições e reais das compras feitas hoje (pendentes e aprovadas).
+// Recusadas não contam. Vale o histórico de compras, então quem já comprou hoje não recebe o limite de novo.
+function getDailyPurchaseUsage(state, date = new Date()) {
   const today = getPositionDay(date);
+  let positions = 0;
   let reais = 0;
   for (const purchase of Array.isArray(state.positionPurchases) ? state.positionPurchases : []) {
-    if (!purchase || purchase.status !== 'aprovado' || purchase.source === 'referral_bonus') continue;
+    if (!purchase || purchase.source === 'referral_bonus') continue;
+    if (!['pendente', 'aprovado'].includes(purchase.status) || purchase.date !== today) continue;
     if (![5, 10].includes(purchase.unitValue) || !Number.isInteger(purchase.quantity) || purchase.quantity < 1) continue;
-    if (!Number.isSafeInteger(purchase.approvedAt) || purchase.approvedAt < 1) continue;
-    if (getPositionDay(new Date(purchase.approvedAt)) !== today) continue;
+    positions += purchase.quantity;
     reais += purchase.unitValue * purchase.quantity;
   }
-  return reais;
+  return { positions, reais };
+}
+
+function getDailyPositionCount(state, date = new Date()) {
+  return getDailyPurchaseUsage(state, date).positions;
 }
 
 function getPositionPurchaseSummary(state) {
@@ -1009,13 +1015,14 @@ function startPosition(state, date = new Date(), amount = 1, unitValue = 5, conf
   if (![5, 10].includes(unitValue)) {
     throw new HttpError(400, 'Escolha um plano de R$ 5 ou R$ 10 por posição.', 'INVALID_POSITION_VALUE');
   }
-  const dailyPositionCount = getDailyPositionCount(state, date);
-  const remainingReais = DAILY_PURCHASE_LIMIT_REAIS - dailyPositionCount;
+  const usage = getDailyPurchaseUsage(state, date);
+  const remainingPositions = DAILY_POSITION_LIMIT - usage.positions;
+  const remainingReais = DAILY_REAIS_LIMIT - usage.reais;
   const cost = unitValue * amount;
-  if (!state.needsNextCycle && !manualLock && cost > remainingReais) {
-    const message = remainingReais <= 0
-      ? `O limite diário de R$ ${DAILY_PURCHASE_LIMIT_REAIS} acabou. Tente novamente amanhã.`
-      : `O limite diário é de R$ ${DAILY_PURCHASE_LIMIT_REAIS}. Restam R$ ${remainingReais} para hoje; esta compra custa R$ ${cost}.`;
+  if (!state.needsNextCycle && !manualLock && (amount > remainingPositions || cost > remainingReais)) {
+    const message = remainingPositions <= 0 || remainingReais <= 0
+      ? 'O limite diário acabou (15 posições ou R$ 75). Tente novamente amanhã.'
+      : `Limite diário de 15 posições e R$ 75. Restam ${remainingPositions} posição(ões) e R$ ${remainingReais} hoje.`;
     throw new HttpError(429, message, 'DAILY_POSITION_LIMIT');
   }
   if (state.needsNextCycle || manualLock) {
@@ -1666,6 +1673,21 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     );
   }
 
+  async function loadWithdrawalLock() {
+    const rows = await request('amigos_configuracoes', 'GET', '?setting_name=eq.withdrawal_lock&select=setting_value');
+    if (!Array.isArray(rows) || rows.length !== 1 || !rows[0].setting_value ||
+        typeof rows[0].setting_value.blocked !== 'boolean') {
+      throw new Error('Configuração de saques ausente ou inválida. Execute supabase-bloqueio-geral-saques.sql.');
+    }
+    return rows[0].setting_value.blocked;
+  }
+
+  async function saveWithdrawalLock(blocked) {
+    await request('amigos_configuracoes', 'POST', '?on_conflict=setting_name', [{
+      setting_name: 'withdrawal_lock', setting_value: { blocked }, updated_at: new Date().toISOString()
+    }], 'resolution=merge-duplicates,return=minimal');
+  }
+
   async function loadCash() {
     const [rows, totals, settings] = await Promise.all([
       request('amigos_caixa', 'GET',
@@ -1866,7 +1888,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
   }
 
   async function registerWithdrawal(email, previousBalance, pixKey, withdrawal) {
-    return request('rpc/amigos_solicitar_saque_com_bloqueio_retro', 'POST', '', {
+    return request('rpc/amigos_solicitar_saque_com_bloqueio_geral', 'POST', '', {
       p_email: email,
       p_previous_balance: previousBalance,
       p_pix_key: pixKey,
@@ -1901,7 +1923,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
-  return { load, save, createUser, deletePurchaseHistory, cleanupPurchaseHistory, claimPurchaseHistoryCleanup, loadPaymentPlans, savePaymentPlans, loadPositionLocks, savePositionLocks, loadAppDownloadUrl, saveAppDownloadUrl, loadSupportWhatsapp, saveSupportWhatsapp, loadNewYearCampaignConfig, saveNewYearCampaignConfig, saveRecommitmentConfig, saveRecommitmentRequest, decideRecommitment, loadCash, saveCash, setCashAutomatic, setTenCashAutomatic, resetTestData, approvePurchase, getReferralBonus, setReferralBonus, approveReferredPurchase, processCashStep, checkConsolidatedQueueFeature, checkConsolidatedQueueMigration, checkManualCycleRestartMigration, confirmInitialQueuePurchase, listOperationalQueue, moveOperationalQueue, deferOperationalQueue, loadCurrentCheckoutPlans, retroCheckout, listRetroCheckoutSubmissions, approveManualRetro, approveManualCycleRestart, processConsolidatedStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteUser };
+  return { load, save, createUser, deletePurchaseHistory, cleanupPurchaseHistory, claimPurchaseHistoryCleanup, loadPaymentPlans, savePaymentPlans, loadPositionLocks, savePositionLocks, loadWithdrawalLock, saveWithdrawalLock, loadAppDownloadUrl, saveAppDownloadUrl, loadSupportWhatsapp, saveSupportWhatsapp, loadNewYearCampaignConfig, saveNewYearCampaignConfig, saveRecommitmentConfig, saveRecommitmentRequest, decideRecommitment, loadCash, saveCash, setCashAutomatic, setTenCashAutomatic, resetTestData, approvePurchase, getReferralBonus, setReferralBonus, approveReferredPurchase, processCashStep, checkConsolidatedQueueFeature, checkConsolidatedQueueMigration, checkManualCycleRestartMigration, confirmInitialQueuePurchase, listOperationalQueue, moveOperationalQueue, deferOperationalQueue, loadCurrentCheckoutPlans, retroCheckout, listRetroCheckoutSubmissions, approveManualRetro, approveManualCycleRestart, processConsolidatedStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteUser };
 }
 
 function createRecoveryEmailSender(env = process.env) {
@@ -2151,6 +2173,17 @@ function createServer(options = {}) {
   async function isWithdrawalBlocked(users, email) {
     return (await getOperationalQueue(users)).some((entry) =>
       entry.stage === 'retro' && entry.blocked && entry.email === email);
+  }
+  async function getGlobalWithdrawalLock(users) {
+    try {
+      if (supabaseStore) return await supabaseStore.loadWithdrawalLock();
+      if (users.withdrawalLock === undefined) return false;
+      if (typeof users.withdrawalLock !== 'boolean') throw new Error('Configuração local de saques inválida.');
+      return users.withdrawalLock;
+    } catch (error) {
+      console.error('Falha ao consultar o bloqueio geral de saques:', error);
+      throw new HttpError(503, 'Não foi possível verificar o bloqueio de saques. Tente novamente.', 'WITHDRAWAL_LOCK_STORAGE_FAILED');
+    }
   }
   async function getRetroCheckoutSubmissions(users, queue) {
     const submissions = supabaseStore ? await supabaseStore.listRetroCheckoutSubmissions()
@@ -5609,6 +5642,43 @@ function createServer(options = {}) {
         return;
       }
 
+      if (['GET', 'POST'].includes(request.method) && url.pathname === '/api/admin/withdrawal-lock') {
+        if (!email || !users.users[email]) {
+          throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
+        }
+        if (!isAuthorizedAdministrator(users.users[email], email)) {
+          throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
+        }
+        if (request.method === 'GET') {
+          sendJson(response, 200, { blocked: await withStoreWrite(() => getGlobalWithdrawalLock(users)) });
+          return;
+        }
+        const body = await readBody(request);
+        if (!body || typeof body.blocked !== 'boolean') {
+          throw new HttpError(400, 'Informe se os saques devem ser bloqueados.', 'INVALID_WITHDRAWAL_LOCK');
+        }
+        await withStoreWrite(async () => {
+          const previous = users.withdrawalLock;
+          try {
+            if (supabaseStore) await supabaseStore.saveWithdrawalLock(body.blocked);
+            else {
+              users.withdrawalLock = body.blocked;
+              await saveUsers(users, usersFilePath);
+            }
+          } catch (error) {
+            if (previous === undefined) delete users.withdrawalLock;
+            else users.withdrawalLock = previous;
+            console.error('Falha ao salvar o bloqueio geral de saques:', error);
+            throw new HttpError(503, 'Não foi possível salvar o bloqueio de saques.', 'WITHDRAWAL_LOCK_STORAGE_FAILED');
+          }
+        });
+        for (const client of accountEventClients) {
+          if (readSession(client.request, authenticatedSessions)) client.response.write('data: bloqueio-atualizado\n\n');
+        }
+        sendJson(response, 200, { blocked: body.blocked });
+        return;
+      }
+
       if (request.method === 'POST' && url.pathname === '/api/admin/withdrawals/decision') {
         if (!email || !users.users[email]) {
           throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
@@ -5995,15 +6065,22 @@ function createServer(options = {}) {
       }
 
       if (request.method === 'GET' && url.pathname === '/api/withdrawal-lock') {
-        const blocked = await withStoreWrite(() => isWithdrawalBlocked(users, email));
-        sendJson(response, 200, { blocked });
+        const state = await withStoreWrite(async () => ({
+          globalBlocked: await getGlobalWithdrawalLock(users),
+          blocked: await isWithdrawalBlocked(users, email)
+        }));
+        sendJson(response, 200, state);
         return;
       }
 
       if (request.method === 'POST' && url.pathname === '/api/withdrawals') {
-        requireSimulationMode();
-        const { requestId, amountCents } = validateWithdrawal(await readBody(request));
+        const body = await readBody(request);
         const result = await withStoreWrite(async () => {
+          if (await getGlobalWithdrawalLock(users)) {
+            throw new HttpError(423, 'Saque recusado por não estar no horário correto.', 'WITHDRAWAL_SCHEDULE_BLOCKED');
+          }
+          requireSimulationMode();
+          const { requestId, amountCents } = validateWithdrawal(body);
           if (await isWithdrawalBlocked(users, email)) {
             throw new HttpError(423, 'Saques bloqueados enquanto sua posição for a primeira da retroalimentação.', 'WITHDRAWAL_RETRO_BLOCKED');
           }
@@ -6048,6 +6125,9 @@ function createServer(options = {}) {
             } catch (error) {
               console.error('Falha ao registrar saque simulado no Supabase:', error);
               throw new HttpError(503, 'Não foi possível registrar o saque simulado. Verifique o armazenamento e tente novamente.', 'WITHDRAWAL_STORAGE_FAILED');
+            }
+            if (saved && saved.error === 'WITHDRAWAL_SCHEDULE_BLOCKED') {
+              throw new HttpError(423, 'Saque recusado por não estar no horário correto.', saved.error);
             }
             if (saved && saved.error === 'WITHDRAWAL_RETRO_BLOCKED') {
               throw new HttpError(423, 'Saques bloqueados enquanto sua posição for a primeira da retroalimentação.', saved.error);
@@ -6167,7 +6247,9 @@ function createServer(options = {}) {
           return {
             ...currentState,
             dailyPositionCount,
-            dailyPositionLimit: 15,
+            dailyPositionLimit: DAILY_POSITION_LIMIT,
+            dailyReaisCount: getDailyPurchaseUsage(currentState, now).reais,
+            dailyReaisLimit: DAILY_REAIS_LIMIT,
             purchaseSummary: getPositionPurchaseSummary(currentState),
             depositLock: getDepositLock(currentState),
             recommitment: getRecommitmentStatus(user),
@@ -6243,7 +6325,9 @@ function createServer(options = {}) {
                 checkout_url: previousPurchase.checkout_url || getCheckoutUrl(users.paymentPlans, positionValue, amount),
                 ...(paymentPlan ? { paymentPlan } : {}),
                 dailyPositionCount: getDailyPositionCount(currentState, now),
-                dailyPositionLimit: 15,
+            dailyReaisCount: getDailyPurchaseUsage(currentState, now).reais,
+            dailyReaisLimit: DAILY_REAIS_LIMIT,
+                dailyPositionLimit: DAILY_POSITION_LIMIT,
                 purchaseSummary: getPositionPurchaseSummary(currentState)
               } };
             }
@@ -6255,7 +6339,9 @@ function createServer(options = {}) {
               ...currentState,
               checkout_url: getCheckoutUrl(users.paymentPlans, positionValue, amount),
               dailyPositionCount: getDailyPositionCount(currentState, now),
-              dailyPositionLimit: 15,
+            dailyReaisCount: getDailyPurchaseUsage(currentState, now).reais,
+            dailyReaisLimit: DAILY_REAIS_LIMIT,
+              dailyPositionLimit: DAILY_POSITION_LIMIT,
               purchaseSummary: getPositionPurchaseSummary(currentState)
             } };
           }
@@ -6302,7 +6388,9 @@ function createServer(options = {}) {
             checkout_url: checkoutUrl,
             ...(paymentPlan ? { paymentPlan } : {}),
             dailyPositionCount: getDailyPositionCount(currentState, now),
-            dailyPositionLimit: 15,
+            dailyReaisCount: getDailyPurchaseUsage(currentState, now).reais,
+            dailyReaisLimit: DAILY_REAIS_LIMIT,
+            dailyPositionLimit: DAILY_POSITION_LIMIT,
             purchaseSummary: getPositionPurchaseSummary(currentState)
           } };
         });
