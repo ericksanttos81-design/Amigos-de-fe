@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const vm = require('node:vm');
 const { randomBytes, scryptSync } = require('node:crypto');
 const { createServer, createInitialState } = require('../server');
 
@@ -108,6 +109,149 @@ test('registra saque simulado com validação, idempotência e persistência', a
   assert.equal(persisted.users[userEmail].withdrawals.length, 3);
 });
 
+test('bloqueia saques somente dos donos da primeira posição de cada retroalimentação', async (context) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-withdrawal-retro-'));
+  const usersFilePath = path.join(directory, 'users.json');
+  const password = 'senha-de-teste';
+  const salt = Buffer.alloc(16, 4);
+  const passwordHash = `${salt.toString('hex')}:${scryptSync(password, salt, 64).toString('hex')}`;
+  const adminEmail = 'ericksanttos81@gmail.com';
+  const names = ['a', 'b', 'c'];
+  const users = { [adminEmail]: { email: adminEmail, role: 'admin', adminAccessProvisioned: true,
+    passwordHash, state: createInitialState() } };
+  for (const name of names) {
+    const email = `${name}@example.test`;
+    const state = createInitialState();
+    state.balance = 100;
+    state.cycleReentries = [];
+    users[email] = { email, name, passwordHash, state, pixKey: { type: 'email', value: email } };
+  }
+  const addPosition = (name, value, time) => {
+    const state = users[`${name}@example.test`].state;
+    const sourceId = `source-${name}-${value}-${time}`;
+    state.positionPurchases.push({ id: sourceId, unitValue: value, quantity: 1,
+      status: 'aprovado', approvedAt: time, balanceCredited: false, cycleApprovals: [0], cycleDepartures: [0] });
+    state.cycleReentries.push({
+      id: `${name}-${value}-${time}`, sourceType: 'purchase', sourceId,
+      sourcePositionIndex: 0, unitValue: value, quantity: 1, approvedAt: time, cycleApproved: false
+    });
+  };
+  addPosition('a', 5, 1);
+  addPosition('b', 5, 2);
+  addPosition('a', 5, 3);
+  addPosition('c', 10, 4);
+  addPosition('a', 10, 5);
+  await fs.writeFile(usersFilePath, JSON.stringify({ users, cashHistoryInUsers: true,
+    cashPurchaseEntries: [{ id: 'existing', type: 'entrada', amount_cents: 100000 }] }));
+  const server = createServer({ usersFilePath, supabaseEnabled: false, simulationEnabled: true });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(async () => {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const login = async (email) => {
+    const response = await fetch(`${baseUrl}/api/login`, { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password }) });
+    assert.equal(response.status, 200);
+    return response.headers.get('set-cookie').split(';', 1)[0];
+  };
+  const admin = await login(adminEmail);
+  const cookies = Object.fromEntries(await Promise.all(names.map(async (name) =>
+    [name, await login(`${name}@example.test`)])));
+  const status = async (name) => {
+    const response = await fetch(`${baseUrl}/api/withdrawal-lock`, { headers: { Cookie: cookies[name] } });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    return (await response.json()).blocked;
+  };
+  const submit = (name, id) => fetch(`${baseUrl}/api/withdrawals`, {
+    method: 'POST', headers: { Cookie: cookies[name], 'Content-Type': 'application/json' },
+    body: JSON.stringify({ amount: '30', requestId: id })
+  });
+  const queue = async () => (await (await fetch(`${baseUrl}/api/admin/overview`,
+    { headers: { Cookie: admin } })).json()).operationalQueue;
+  const move = async (entry, action = 'move') => fetch(`${baseUrl}/api/admin/operational-queue/${action}`, {
+    method: 'POST', headers: { Cookie: admin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: entry.id, stage: entry.stage, revision: entry.revision })
+  });
+
+  assert.deepEqual(await Promise.all(names.map(status)), [true, false, true]);
+  const before = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
+  const blocked = await submit('a', 'blocked');
+  assert.equal(blocked.status, 423);
+  assert.equal((await blocked.json()).code, 'WITHDRAWAL_RETRO_BLOCKED');
+  assert.equal((await submit('c', 'blocked-10')).status, 423);
+  const after = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
+  assert.deepEqual(after.users, before.users);
+  assert.deepEqual(after.cashPurchaseEntries, before.cashPurchaseEntries);
+
+  let head = (await queue()).find((entry) => entry.stage === 'retro' && entry.unitValue === 5 && entry.blocked);
+  let moved = await move(head);
+  assert.equal(moved.status, 200, await moved.text());
+  assert.deepEqual(await Promise.all(names.map(status)), [false, true, true]);
+  head = (await queue()).find((entry) => entry.stage === 'retro' && entry.unitValue === 5 && entry.blocked);
+  assert.equal((await move(head, 'defer')).status, 200);
+  assert.deepEqual(await Promise.all(names.map(status)), [true, false, true]);
+  head = (await queue()).find((entry) => entry.stage === 'retro' && entry.unitValue === 5 && entry.blocked);
+  moved = await move(head);
+  assert.equal(moved.status, 200, await moved.text());
+  assert.equal(await status('a'), false);
+  assert.equal((await submit('a', 'allowed')).status, 201);
+  assert.equal((await submit('a', 'allowed')).status, 200);
+});
+
+test('menu consulta novamente e impede abertura quando bloqueado ou indisponível', async () => {
+  for (const filename of ['index.html', path.join('public', 'index.html')]) {
+    const html = await fs.readFile(path.join(__dirname, '..', filename), 'utf8');
+    const code = html.slice(html.indexOf('    async function syncWithdrawalMenu()'),
+      html.indexOf("    menuButton.addEventListener('click'", html.indexOf('    async function syncWithdrawalMenu()')));
+    assert.ok(code.includes("request('/api/withdrawal-lock'"), filename);
+    const button = { dataset: {}, setAttribute(name, value) { this[name] = value; } };
+    const pending = [];
+    const context = {
+      withdrawalMenuButton: button, withdrawalEmail: 'a@example.test', withdrawalLockSequence: 0,
+      request: () => new Promise((resolve, reject) => pending.push({ resolve, reject })),
+      console: { error() {} }
+    };
+    const sync = vm.runInNewContext(`${code}\nsyncWithdrawalMenu`, context);
+    const first = sync();
+    assert.equal(button.disabled, true);
+    pending.shift().resolve({ blocked: true });
+    assert.equal(await first, true);
+    assert.equal(button.disabled, true);
+    assert.match(button['aria-label'], /primeira da retroalimentação/);
+    const stale = sync();
+    const latest = sync();
+    const older = pending.shift();
+    pending.shift().resolve({ blocked: false });
+    assert.equal(await latest, false);
+    older.resolve({ blocked: true });
+    assert.equal(await stale, null);
+    assert.equal(button.disabled, false);
+    const failed = sync();
+    pending.shift().reject(new Error('rede indisponível'));
+    assert.equal(await failed, null);
+    assert.equal(button.disabled, true);
+    assert.match(button.title, /rede indisponível/);
+
+    const openCode = html.slice(html.indexOf('    async function openWithdrawalScreen()'),
+      html.indexOf("    withdrawalAmount.addEventListener('input'", html.indexOf('    async function openWithdrawalScreen()')));
+    const screen = { hidden: true };
+    let menuOpened = false;
+    const openContext = {
+      withdrawalEmail: 'a@example.test', withdrawalScreen: screen,
+      withdrawalLockSequence: 0,
+      setMenuOpen(value) { menuOpened = value; }
+    };
+    openContext.syncWithdrawalMenu = async () => { openContext.withdrawalLockSequence++; return true; };
+    const open = vm.runInNewContext(`${openCode}\nopenWithdrawalScreen`, openContext);
+    await open();
+    assert.equal(screen.hidden, true);
+    assert.equal(menuOpened, true);
+  }
+});
+
 test('recupera confirmação perdida do saque salvo no Supabase sem repetir o débito', async (context) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-withdrawal-supabase-'));
   const usersFilePath = path.join(directory, 'users.json');
@@ -121,9 +265,15 @@ test('recupera confirmação perdida do saque salvo no Supabase sem repetir o d�
   const row = { email, name: 'Pessoa', cpf: null, pix_key: pixKey,
     user_data: { email, name: 'Pessoa', role: 'user', passwordHash, pixKey, state } };
   let loseResponse = true;
+  let queueUnavailable = false;
+  let databaseBlocked = false;
   const fetchImpl = async (input, options) => {
     const table = new URL(input).pathname.split('/').pop();
-    if (table === 'amigos_solicitar_saque_simulado') {
+    if (table === 'amigos_fila_operacional_listar') {
+      return queueUnavailable ? new Response('unavailable', { status: 503 }) : new Response('[]');
+    }
+    if (table === 'amigos_solicitar_saque_com_bloqueio_retro') {
+      if (databaseBlocked) return new Response(JSON.stringify({ error: 'WITHDRAWAL_RETRO_BLOCKED' }));
       const body = JSON.parse(options.body);
       const records = row.user_data.withdrawals || [];
       const existing = records.find((item) => item.id === body.p_withdrawal.id);
@@ -156,14 +306,24 @@ test('recupera confirmação perdida do saque salvo no Supabase sem repetir o d�
   });
   assert.equal(login.status, 200);
   const cookie = login.headers.get('set-cookie').split(';', 1)[0];
-  const submit = () => fetch(`${baseUrl}/api/withdrawals`, {
+  const submit = (requestId = 'lost-response') => fetch(`${baseUrl}/api/withdrawals`, {
     method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ amount: '30,00', requestId: 'lost-response' })
+    body: JSON.stringify({ amount: '30,00', requestId })
   });
   assert.equal((await submit()).status, 503);
   const retried = await submit();
   assert.equal(retried.status, 200);
   assert.equal((await retried.json()).balance, 20);
+  assert.equal(row.user_data.withdrawals.length, 1);
+  assert.equal(row.user_data.state.balance, 20);
+  databaseBlocked = true;
+  const concurrentlyBlocked = await submit('new-request');
+  assert.equal(concurrentlyBlocked.status, 423);
+  assert.equal((await concurrentlyBlocked.json()).code, 'WITHDRAWAL_RETRO_BLOCKED');
+  assert.equal(row.user_data.withdrawals.length, 1);
+  queueUnavailable = true;
+  assert.ok((await fetch(`${baseUrl}/api/withdrawal-lock`, { headers: { Cookie: cookie } })).status >= 500);
+  assert.ok((await submit()).status >= 500);
   assert.equal(row.user_data.withdrawals.length, 1);
   assert.equal(row.user_data.state.balance, 20);
   const persisted = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));

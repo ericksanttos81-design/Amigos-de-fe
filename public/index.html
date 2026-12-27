@@ -250,6 +250,7 @@
     .menu-option:nth-of-type(7):hover:not(:disabled) { border-color: #6b8fc9; background: #e0ebff; }
     .menu-option:nth-of-type(8):hover:not(:disabled) { border-color: #6b8fc9; background: #e0ebff; }
     .menu-option:focus-visible { outline: 2px solid #2864df; outline-offset: 1px; }
+    .menu-option[data-menu-action="Saques"]:disabled { cursor: not-allowed; color: #765126; }
     .quick-actions {
       position: fixed;
       z-index: 10;
@@ -795,7 +796,7 @@
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Comprar posições">Comprar posições</button>
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Total de posições">Total de posições</button>
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Filas">Filas</button>
-        <button class="menu-option" type="button" role="menuitem" data-menu-action="Saques">Saques</button>
+        <button class="menu-option" type="button" role="menuitem" data-menu-action="Saques" data-lock-label="Verificando saques" disabled>Saques — verificando</button>
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Recompromisso">Recompromisso</button>
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Histórico">Histórico</button>
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Link de indicação">Link de indicação</button>
@@ -1681,6 +1682,8 @@
     const menuContainer = document.querySelector('#menu-container');
     const menuButton = document.querySelector('#menu-button');
     const menuDropdown = document.querySelector('#menu-dropdown');
+    const withdrawalMenuButton = menuDropdown.querySelector('[data-menu-action="Saques"]');
+    let withdrawalLockSequence = 0;
     const quickActions = document.querySelector('#quick-actions');
     const withdrawalScreen = document.querySelector('#withdrawal-screen');
     const withdrawalForm = document.querySelector('#withdrawal-form');
@@ -2152,6 +2155,8 @@
       supportLoadVersion++;
       if (queueDialog.open) queueDialog.close();
       withdrawalScreen.hidden = true;
+      withdrawalLockSequence++;
+      withdrawalMenuButton.disabled = true;
       withdrawalEmail = user.email || '';
       authScreen.hidden = true;
       recoveryScreen.hidden = true;
@@ -5017,6 +5022,13 @@
     }
     async function openWithdrawalScreen() {
       const accountEmail = withdrawalEmail;
+      const sequence = withdrawalLockSequence + 1;
+      const blocked = await syncWithdrawalMenu();
+      if (withdrawalEmail !== accountEmail || sequence !== withdrawalLockSequence) return;
+      if (blocked !== false) {
+        setMenuOpen(true);
+        return;
+      }
       withdrawalScreen.hidden = false;
       document.querySelector('#withdrawal-back').focus();
       withdrawalMessage.dataset.status = '';
@@ -5063,6 +5075,7 @@
       const accountEmail = withdrawalEmail;
       const storageKey = withdrawalStorageKey();
       let pendingStored = false;
+      let blockedByRetro = false;
       try {
         const saved = sessionStorage.getItem(storageKey);
         const pending = saved ? JSON.parse(saved) : { requestId: createPositionConfirmationId(), amount: withdrawalAmount.value.trim() };
@@ -5088,7 +5101,10 @@
         withdrawalMessage.textContent = 'Solicitação de saque enviada. Aguardando a confirmação do sistema bancário.';
       } catch (error) {
         if (withdrawalEmail !== accountEmail) return;
-        if (['INVALID_WITHDRAWAL_AMOUNT', 'INVALID_WITHDRAWAL_ID', 'WITHDRAWAL_PIX_REQUIRED', 'WITHDRAWAL_INSUFFICIENT_BALANCE', 'WITHDRAWAL_ID_REUSED'].includes(error.code)) {
+        if (error.code === 'WITHDRAWAL_RETRO_BLOCKED') {
+          blockedByRetro = true;
+          withdrawalMessage.textContent = error.message;
+        } else if (['INVALID_WITHDRAWAL_AMOUNT', 'INVALID_WITHDRAWAL_ID', 'WITHDRAWAL_PIX_REQUIRED', 'WITHDRAWAL_INSUFFICIENT_BALANCE', 'WITHDRAWAL_ID_REUSED'].includes(error.code)) {
           sessionStorage.removeItem(storageKey);
           withdrawalAmount.disabled = false;
           withdrawalMessage.textContent = error.message;
@@ -5099,7 +5115,7 @@
           withdrawalMessage.textContent = `${error.message} Confirme novamente para verificar a mesma solicitação.`;
         }
       } finally {
-        if (withdrawalEmail === accountEmail) withdrawalSubmit.disabled = false;
+        if (withdrawalEmail === accountEmail) withdrawalSubmit.disabled = blockedByRetro;
       }
     });
 
@@ -5383,8 +5399,39 @@
     backToLoginButton.addEventListener('click', returnToLogin);
     recoveryRequestForm.addEventListener('submit', requestPasswordRecovery);
     recoveryResetForm.addEventListener('submit', resetPassword);
+    async function syncWithdrawalMenu() {
+      const accountEmail = withdrawalEmail;
+      const sequence = ++withdrawalLockSequence;
+      const render = (label, explanation, disabled) => {
+        withdrawalMenuButton.disabled = disabled;
+        withdrawalMenuButton.textContent = label;
+        withdrawalMenuButton.dataset.lockLabel = label;
+        withdrawalMenuButton.title = explanation;
+        withdrawalMenuButton.setAttribute('aria-label', explanation);
+      };
+      render('Verificando saques', 'Verificando disponibilidade de saques.', true);
+      try {
+        const state = await request('/api/withdrawal-lock', { cache: 'no-store' });
+        if (sequence !== withdrawalLockSequence || accountEmail !== withdrawalEmail) return null;
+        if (typeof state.blocked !== 'boolean') throw new Error('Resposta inválida do servidor.');
+        if (state.blocked) {
+          render('Saques bloqueados', 'Saques bloqueados: sua posição é a primeira da retroalimentação.', true);
+        } else {
+          render('Saques', 'Saques', false);
+        }
+        return state.blocked;
+      } catch (error) {
+        if (sequence === withdrawalLockSequence && accountEmail === withdrawalEmail) {
+          console.error('Não foi possível verificar os saques:', error);
+          render('Saques indisponíveis', `Não foi possível verificar os saques: ${error.message}`, true);
+        }
+        return null;
+      }
+    }
     menuButton.addEventListener('click', () => {
-      setMenuOpen(menuDropdown.hidden);
+      const opening = menuDropdown.hidden;
+      setMenuOpen(opening);
+      if (opening) syncWithdrawalMenu();
     });
     function openDepositFlow() {
       setMenuOpen(false);
@@ -5924,6 +5971,7 @@
         quickActions.hidden = true;
         withdrawalScreen.hidden = true;
         withdrawalEmail = '';
+        withdrawalLockSequence++;
         recommitmentAppliedSequence = ++recommitmentSequence;
         if (accountEvents) {
           accountEvents.close();

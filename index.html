@@ -717,6 +717,7 @@
 .menu-option[data-menu-action="Total de posições"] { top:30.4%; }
 .menu-option[data-menu-action="Filas"] { top:39.0%; }
 .menu-option[data-menu-action="Saques"] { top:47.5%; }
+.menu-option[data-menu-action="Saques"]:disabled::after { content:attr(data-lock-label); position:absolute; inset:0; display:flex; align-items:center; justify-content:center; border-radius:999px; background:#162440ed; color:#fff; font-size:clamp(.65rem,2.7vw,.95rem); font-weight:700; }
 .menu-option[data-menu-action="Recompromisso"] { top:55.5%; }
 .menu-option[data-menu-action="Histórico"] { top:63.5%; }
 .menu-option[data-menu-action="Link de indicação"] { top:71.7%; }
@@ -906,7 +907,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Comprar posições">Comprar posições</button>
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Total de posições">Total de posições</button>
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Filas">Filas</button>
-        <button class="menu-option" type="button" role="menuitem" data-menu-action="Saques">Saques</button>
+        <button class="menu-option" type="button" role="menuitem" data-menu-action="Saques" data-lock-label="Verificando saques" disabled>Saques — verificando</button>
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Recompromisso">Recompromisso</button>
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Histórico">Histórico</button>
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Link de indicação">Link de indicação</button>
@@ -1837,6 +1838,8 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
     const menuContainer = document.querySelector('#menu-container');
     const menuButton = document.querySelector('#menu-button');
     const menuDropdown = document.querySelector('#menu-dropdown');
+    const withdrawalMenuButton = menuDropdown.querySelector('[data-menu-action="Saques"]');
+    let withdrawalLockSequence = 0;
     const quickActions = document.querySelector('#quick-actions');
     const withdrawalScreen = document.querySelector('#withdrawal-screen');
     const withdrawalForm = document.querySelector('#withdrawal-form');
@@ -2324,6 +2327,8 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       supportLoadVersion++;
       if (queueDialog.open) queueDialog.close();
       withdrawalScreen.hidden = true;
+      withdrawalLockSequence++;
+      withdrawalMenuButton.disabled = true;
       withdrawalEmail = user.email || '';
       authScreen.hidden = true;
       recoveryScreen.hidden = true;
@@ -5226,6 +5231,13 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
     }
     async function openWithdrawalScreen() {
       const accountEmail = withdrawalEmail;
+      const sequence = withdrawalLockSequence + 1;
+      const blocked = await syncWithdrawalMenu();
+      if (withdrawalEmail !== accountEmail || sequence !== withdrawalLockSequence) return;
+      if (blocked !== false) {
+        setMenuOpen(true);
+        return;
+      }
       withdrawalScreen.hidden = false;
       document.querySelector('#withdrawal-back').focus();
       withdrawalMessage.dataset.status = '';
@@ -5272,6 +5284,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       const accountEmail = withdrawalEmail;
       const storageKey = withdrawalStorageKey();
       let pendingStored = false;
+      let blockedByRetro = false;
       try {
         const saved = sessionStorage.getItem(storageKey);
         const pending = saved ? JSON.parse(saved) : { requestId: createPositionConfirmationId(), amount: withdrawalAmount.value.trim() };
@@ -5297,7 +5310,10 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         withdrawalMessage.textContent = 'Solicitação de saque enviada. Aguardando a confirmação do sistema bancário.';
       } catch (error) {
         if (withdrawalEmail !== accountEmail) return;
-        if (['INVALID_WITHDRAWAL_AMOUNT', 'INVALID_WITHDRAWAL_ID', 'WITHDRAWAL_PIX_REQUIRED', 'WITHDRAWAL_INSUFFICIENT_BALANCE', 'WITHDRAWAL_ID_REUSED'].includes(error.code)) {
+        if (error.code === 'WITHDRAWAL_RETRO_BLOCKED') {
+          blockedByRetro = true;
+          withdrawalMessage.textContent = error.message;
+        } else if (['INVALID_WITHDRAWAL_AMOUNT', 'INVALID_WITHDRAWAL_ID', 'WITHDRAWAL_PIX_REQUIRED', 'WITHDRAWAL_INSUFFICIENT_BALANCE', 'WITHDRAWAL_ID_REUSED'].includes(error.code)) {
           sessionStorage.removeItem(storageKey);
           withdrawalAmount.disabled = false;
           withdrawalMessage.textContent = error.message;
@@ -5308,7 +5324,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
           withdrawalMessage.textContent = `${error.message} Confirme novamente para verificar a mesma solicitação.`;
         }
       } finally {
-        if (withdrawalEmail === accountEmail) withdrawalSubmit.disabled = false;
+        if (withdrawalEmail === accountEmail) withdrawalSubmit.disabled = blockedByRetro;
       }
     });
 
@@ -5578,8 +5594,39 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
     backToLoginButton.addEventListener('click', returnToLogin);
     recoveryRequestForm.addEventListener('submit', requestPasswordRecovery);
     recoveryResetForm.addEventListener('submit', resetPassword);
+    async function syncWithdrawalMenu() {
+      const accountEmail = withdrawalEmail;
+      const sequence = ++withdrawalLockSequence;
+      const render = (label, explanation, disabled) => {
+        withdrawalMenuButton.disabled = disabled;
+        withdrawalMenuButton.textContent = label;
+        withdrawalMenuButton.dataset.lockLabel = label;
+        withdrawalMenuButton.title = explanation;
+        withdrawalMenuButton.setAttribute('aria-label', explanation);
+      };
+      render('Verificando saques', 'Verificando disponibilidade de saques.', true);
+      try {
+        const state = await request('/api/withdrawal-lock', { cache: 'no-store' });
+        if (sequence !== withdrawalLockSequence || accountEmail !== withdrawalEmail) return null;
+        if (typeof state.blocked !== 'boolean') throw new Error('Resposta inválida do servidor.');
+        if (state.blocked) {
+          render('Saques bloqueados', 'Saques bloqueados: sua posição é a primeira da retroalimentação.', true);
+        } else {
+          render('Saques', 'Saques', false);
+        }
+        return state.blocked;
+      } catch (error) {
+        if (sequence === withdrawalLockSequence && accountEmail === withdrawalEmail) {
+          console.error('Não foi possível verificar os saques:', error);
+          render('Saques indisponíveis', `Não foi possível verificar os saques: ${error.message}`, true);
+        }
+        return null;
+      }
+    }
     menuButton.addEventListener('click', () => {
-      setMenuOpen(menuDropdown.hidden);
+      const opening = menuDropdown.hidden;
+      setMenuOpen(opening);
+      if (opening) syncWithdrawalMenu();
     });
     function openDepositFlow() {
       setMenuOpen(false);
@@ -6119,6 +6166,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         quickActions.hidden = true;
         withdrawalScreen.hidden = true;
         withdrawalEmail = '';
+        withdrawalLockSequence++;
         recommitmentAppliedSequence = ++recommitmentSequence;
         if (accountEvents) {
           accountEvents.close();

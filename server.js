@@ -1809,7 +1809,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
   }
 
   async function registerWithdrawal(email, previousBalance, pixKey, withdrawal) {
-    return request('rpc/amigos_solicitar_saque_simulado', 'POST', '', {
+    return request('rpc/amigos_solicitar_saque_com_bloqueio_retro', 'POST', '', {
       p_email: email,
       p_previous_balance: previousBalance,
       p_pix_key: pixKey,
@@ -2070,6 +2070,10 @@ function createServer(options = {}) {
       retroHeads.add(entry.unitValue);
       return { ...entry, blocked };
     });
+  }
+  async function isWithdrawalBlocked(users, email) {
+    return (await getOperationalQueue(users)).some((entry) =>
+      entry.stage === 'retro' && entry.blocked && entry.email === email);
   }
   async function getRetroCheckoutSubmissions(users, queue) {
     const submissions = supabaseStore ? await supabaseStore.listRetroCheckoutSubmissions()
@@ -5728,10 +5732,19 @@ function createServer(options = {}) {
         return;
       }
 
+      if (request.method === 'GET' && url.pathname === '/api/withdrawal-lock') {
+        const blocked = await withStoreWrite(() => isWithdrawalBlocked(users, email));
+        sendJson(response, 200, { blocked });
+        return;
+      }
+
       if (request.method === 'POST' && url.pathname === '/api/withdrawals') {
         requireSimulationMode();
         const { requestId, amountCents } = validateWithdrawal(await readBody(request));
         const result = await withStoreWrite(async () => {
+          if (await isWithdrawalBlocked(users, email)) {
+            throw new HttpError(423, 'Saques bloqueados enquanto sua posição for a primeira da retroalimentação.', 'WITHDRAWAL_RETRO_BLOCKED');
+          }
           const currentState = user.state;
           if (!currentState || typeof currentState !== 'object') throw new Error('Estado da conta inválido.');
           if (user.withdrawals !== undefined && !Array.isArray(user.withdrawals)) {
@@ -5773,6 +5786,9 @@ function createServer(options = {}) {
             } catch (error) {
               console.error('Falha ao registrar saque simulado no Supabase:', error);
               throw new HttpError(503, 'Não foi possível registrar o saque simulado. Verifique o armazenamento e tente novamente.', 'WITHDRAWAL_STORAGE_FAILED');
+            }
+            if (saved && saved.error === 'WITHDRAWAL_RETRO_BLOCKED') {
+              throw new HttpError(423, 'Saques bloqueados enquanto sua posição for a primeira da retroalimentação.', saved.error);
             }
             if (saved && saved.error === 'WITHDRAWAL_INSUFFICIENT_BALANCE') {
               throw new HttpError(400, 'Saldo disponível insuficiente para este saque simulado.', saved.error);
