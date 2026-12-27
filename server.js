@@ -407,10 +407,21 @@ function getPositionDay(date) {
   return `${values.year}-${values.month}-${values.day}`;
 }
 
+const DAILY_PURCHASE_LIMIT_REAIS = 15;
+
+// Teto diário em reais: conta só compras APROVADAS no dia da aprovação (fuso de São Paulo).
+// Pedidos pendentes ou recusados não entram no total.
 function getDailyPositionCount(state, date = new Date()) {
-  if (!Array.isArray(state.dailyPositionPurchases)) state.dailyPositionPurchases = [];
   const today = getPositionDay(date);
-  return state.dailyPositionPurchases.find((purchase) => purchase.date === today)?.count || 0;
+  let reais = 0;
+  for (const purchase of Array.isArray(state.positionPurchases) ? state.positionPurchases : []) {
+    if (!purchase || purchase.status !== 'aprovado' || purchase.source === 'referral_bonus') continue;
+    if (![5, 10].includes(purchase.unitValue) || !Number.isInteger(purchase.quantity) || purchase.quantity < 1) continue;
+    if (!Number.isSafeInteger(purchase.approvedAt) || purchase.approvedAt < 1) continue;
+    if (getPositionDay(new Date(purchase.approvedAt)) !== today) continue;
+    reais += purchase.unitValue * purchase.quantity;
+  }
+  return reais;
 }
 
 function getPositionPurchaseSummary(state) {
@@ -999,11 +1010,12 @@ function startPosition(state, date = new Date(), amount = 1, unitValue = 5, conf
     throw new HttpError(400, 'Escolha um plano de R$ 5 ou R$ 10 por posição.', 'INVALID_POSITION_VALUE');
   }
   const dailyPositionCount = getDailyPositionCount(state, date);
-  const remainingPositions = 15 - dailyPositionCount;
-  if (!state.needsNextCycle && !manualLock && amount > remainingPositions) {
-    const message = remainingPositions === 0
-      ? 'O limite de posição diária acabou. Tente novamente amanhã.'
-      : `O limite diário é de 15 posições. Restam apenas ${remainingPositions} posição(ões) hoje.`;
+  const remainingReais = DAILY_PURCHASE_LIMIT_REAIS - dailyPositionCount;
+  const cost = unitValue * amount;
+  if (!state.needsNextCycle && !manualLock && cost > remainingReais) {
+    const message = remainingReais <= 0
+      ? `O limite diário de R$ ${DAILY_PURCHASE_LIMIT_REAIS} acabou. Tente novamente amanhã.`
+      : `O limite diário é de R$ ${DAILY_PURCHASE_LIMIT_REAIS}. Restam R$ ${remainingReais} para hoje; esta compra custa R$ ${cost}.`;
     throw new HttpError(429, message, 'DAILY_POSITION_LIMIT');
   }
   if (state.needsNextCycle || manualLock) {
@@ -1018,13 +1030,7 @@ function startPosition(state, date = new Date(), amount = 1, unitValue = 5, conf
     }
   }
   const today = getPositionDay(date);
-  let purchase = state.dailyPositionPurchases.find((item) => item.date === today);
-  if (!purchase) {
-    purchase = { date: today, count: 0 };
-    state.dailyPositionPurchases.push(purchase);
-  }
   const positions = cycleUnlockBlockId ? 1 : amount;
-  purchase.count += positions;
   if (!Array.isArray(state.positionPurchases)) state.positionPurchases = [];
   const positionPurchase = {
     id: confirmationId || `${today}-${randomBytes(6).toString('hex')}`,
