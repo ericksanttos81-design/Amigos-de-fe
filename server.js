@@ -5610,7 +5610,6 @@ function createServer(options = {}) {
         if (!isAuthorizedAdministrator(users.users[email], email)) {
           throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
         }
-        requireSimulationMode();
         const body = await readBody(request);
         const ownerEmail = body && normalizeEmailAddress(body.email);
         if (!ownerEmail || typeof body.id !== 'string' || !body.id || !['approve', 'reject'].includes(body.decision)) {

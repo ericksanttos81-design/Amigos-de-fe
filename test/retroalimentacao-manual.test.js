@@ -157,8 +157,8 @@ test('Pix por QR permite solicitação inicial e fatura da retroalimentação', 
     assert.equal((await response.json()).code, 'SIMULATION_DISABLED');
   }
   const adminWithdrawal = await post(admin, '/api/admin/withdrawals/decision', {});
-  assert.equal(adminWithdrawal.status, 403);
-  assert.equal((await adminWithdrawal.json()).code, 'SIMULATION_DISABLED');
+  assert.equal(adminWithdrawal.status, 400);
+  assert.equal((await adminWithdrawal.json()).code, 'INVALID_WITHDRAWAL_DECISION');
   const stateAfter = await (await fetch(`${url}/api/state`, { headers: { Cookie: buyer } })).json();
   assert.equal(stateAfter.balance, stateBefore.balance);
   assert.deepEqual(stateAfter.positions, stateBefore.positions);

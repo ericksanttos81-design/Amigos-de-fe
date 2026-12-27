@@ -330,7 +330,7 @@ test('recupera confirmação perdida do saque salvo no Supabase sem repetir o d�
   assert.equal(persisted.users[email].state.balance, 20);
 });
 
-test('ADM aprova saque descontando o Caixa e rejeita devolvendo o saldo', async (context) => {
+test('ADM aprova e rejeita saques pendentes com a simulação desativada', async (context) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-withdrawal-decision-'));
   const usersFilePath = path.join(directory, 'users.json');
   const password = 'senha-segura-1';
@@ -346,10 +346,16 @@ test('ADM aprova saque descontando o Caixa e rejeita devolvendo o saldo', async 
   await fs.writeFile(usersFilePath, JSON.stringify({
     users: {
       [adminEmail]: makeUser(adminEmail, 0, { role: 'admin', adminEmailVerified: true }),
-      [userEmail]: makeUser(userEmail, 200, { pixKey: { type: 'email', value: userEmail } })
+      [userEmail]: makeUser(userEmail, 120, {
+        pixKey: { type: 'email', value: userEmail },
+        withdrawals: [
+          { id: 'w-1', amountCents: 3000, status: 'pendente', simulated: true },
+          { id: 'w-2', amountCents: 5000, status: 'pendente', simulated: true }
+        ]
+      })
     }
   }));
-  const server = createServer({ usersFilePath, supabaseEnabled: false, simulationEnabled: true });
+  const server = createServer({ usersFilePath, supabaseEnabled: false, simulationEnabled: false });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   context.after(async () => {
     await new Promise((resolve) => server.close(resolve));
@@ -364,8 +370,6 @@ test('ADM aprova saque descontando o Caixa e rejeita devolvendo o saldo', async 
   const post = (path_, cookie, body) => fetch(`${url}${path_}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: JSON.stringify(body)
   });
-  assert.equal((await post('/api/withdrawals', userCookie, { amount: '30', requestId: 'w-1' })).status, 201);
-  assert.equal((await post('/api/withdrawals', userCookie, { amount: '50', requestId: 'w-2' })).status, 201);
   const decide = (cookie, id, decision) => post('/api/admin/withdrawals/decision', cookie, { email: userEmail, id, decision });
 
   assert.equal((await decide(userCookie, 'w-1', 'approve')).status, 403);
