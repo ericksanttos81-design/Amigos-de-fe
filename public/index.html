@@ -3205,9 +3205,12 @@
       const id = decodeURIComponent(button.dataset.deletePurchaseId);
       const email = decodeURIComponent(button.dataset.deletePurchaseEmail);
       button.disabled = true;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 15000);
       try {
         await request('/api/admin/purchases/history', {
           method: 'DELETE',
+          signal: controller.signal,
           body: JSON.stringify({ email, id })
         });
         const tbody = document.querySelector('#admin-processed-body');
@@ -3224,7 +3227,11 @@
       } catch (error) {
         button.disabled = false;
         adminMessage.dataset.status = 'error';
-        adminMessage.textContent = error.message;
+        adminMessage.textContent = error.name === 'AbortError'
+          ? 'Não foi possível confirmar a exclusão. Atualize o painel antes de tentar novamente.'
+          : error.message;
+      } finally {
+        clearTimeout(timeout);
       }
     });
 

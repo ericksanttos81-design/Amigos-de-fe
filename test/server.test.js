@@ -94,6 +94,9 @@ for (const storage of ['local', 'supabase']) {
       if (url.pathname.endsWith('/rpc/amigos_caixa_resumo')) {
         return new Response(JSON.stringify({ totalEntriesCents: '0', totalExitsCents: '0' }), { status: 200 });
       }
+      if (url.pathname.endsWith('/rpc/amigos_fila_operacional_listar')) {
+        return new Response('[]', { status: 200 });
+      }
       if (url.pathname.endsWith('/amigos_caixa_configuracao')) {
         return new Response(JSON.stringify([{ automatico: false }]), { status: 200 });
       }

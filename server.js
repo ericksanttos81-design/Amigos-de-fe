@@ -20,6 +20,7 @@ const POSITION_PURCHASE_COOLDOWN_MS = 120000;
 const PAYMENT_PLAN_TABLES = ['amigos_pix_config', 'amigos_configuracoes'];
 const MAX_QR_CODE_SOURCE_LENGTH = 32768;
 const MAX_PIX_COPY_PASTE_LENGTH = 2048;
+const PURCHASE_HISTORY_CLEANUP_BATCH_SIZE = 50;
 const scryptAsync = promisify(scrypt);
 const RESET_CODE_TTL_MS = 10 * 60 * 1000;
 const RESET_REQUEST_COOLDOWN_MS = 60 * 1000;
@@ -910,6 +911,8 @@ function withoutDeletedUser(users, targetEmail) {
 
 function getAdminUserOverview(email, user) {
   const state = user.state || createInitialState();
+  const deletedPurchaseHistoryIds = new Set(Array.isArray(user.deletedPurchaseHistoryIds)
+    ? user.deletedPurchaseHistoryIds : []);
   const positionPurchases = Array.isArray(state.positionPurchases)
     ? state.positionPurchases
       .filter((purchase) =>
@@ -926,8 +929,7 @@ function getAdminUserOverview(email, user) {
         totalValue: purchase.unitValue * (purchase.cycleUnlockBlockId ? purchase.paymentQuantity : purchase.quantity),
         status: purchase.status || 'pendente',
         cycleUnlockInvoice: Boolean(purchase.cycleUnlockBlockId),
-        adminHistoryDeleted: Array.isArray(user.deletedPurchaseHistoryIds) &&
-          user.deletedPurchaseHistoryIds.includes(purchase.id)
+        adminHistoryDeleted: deletedPurchaseHistoryIds.has(purchase.id)
       }))
     : [];
   const referralCode = user.referralCode || null;
@@ -954,6 +956,37 @@ function getAdminUserOverview(email, user) {
       : (referralCode ? `/?ref=${encodeURIComponent(referralCode)}` : null),
     referrals: Array.isArray(user.referrals) ? user.referrals : []
   };
+}
+
+function purchaseHistoryCleanupCandidates(user, cutoff, limit) {
+  const purchases = user.state && Array.isArray(user.state.positionPurchases)
+    ? user.state.positionPurchases : [];
+  if (user.deletedPurchaseHistoryIds !== undefined && !Array.isArray(user.deletedPurchaseHistoryIds)) {
+    throw new Error('Histórico administrativo inválido.');
+  }
+  const hidden = new Set(user.deletedPurchaseHistoryIds || []);
+  const counts = new Map();
+  for (const purchase of purchases) {
+    if (purchase && typeof purchase.id === 'string') {
+      counts.set(purchase.id, (counts.get(purchase.id) || 0) + 1);
+    }
+  }
+  const candidates = [];
+  for (const purchase of purchases) {
+    if (!purchase || typeof purchase.id !== 'string' || !purchase.id.trim() || purchase.id.length > 128 ||
+        counts.get(purchase.id) !== 1 || hidden.has(purchase.id) ||
+        !['aprovado', 'rejeitado'].includes(purchase.status) || purchase.source === 'referral_bonus' ||
+        ![5, 10].includes(purchase.unitValue) || !Number.isInteger(purchase.quantity) || purchase.quantity <= 0 ||
+        typeof purchase.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(purchase.date)) continue;
+    const date = Date.parse(`${purchase.date}T23:59:59.999Z`);
+    if (!Number.isFinite(date) || new Date(date).toISOString().slice(0, 10) !== purchase.date) continue;
+    const approvedAt = Number.isSafeInteger(purchase.approvedAt) && purchase.approvedAt > 0
+      ? purchase.approvedAt : 0;
+    if (Math.max(date, approvedAt) >= cutoff) continue;
+    candidates.push(purchase);
+    if (candidates.length === limit) break;
+  }
+  return candidates;
 }
 
 function startPosition(state, date = new Date(), amount = 1, unitValue = 5, confirmationId = '', cycleUnlockBlockId = '') {
@@ -1245,7 +1278,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
   };
   let paymentPlanStorageTable = PAYMENT_PLAN_TABLES[0];
 
-  async function request(table, method, query, body, prefer, includeRange = false) {
+  async function request(table, method, query, body, prefer, includeRange = false, signal) {
     const response = await fetchImpl(`${restEndpoint}/${table}${query}`, {
       method,
       headers: {
@@ -1253,7 +1286,8 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
         ...(body ? { 'Content-Type': 'application/json' } : {}),
         ...(prefer ? { Prefer: prefer } : {})
       },
-      ...(body ? { body: JSON.stringify(body) } : {})
+      ...(body ? { body: JSON.stringify(body) } : {}),
+      ...(signal ? { signal } : {})
     });
     if (!response.ok) {
       const responseBody = await response.text();
@@ -1337,8 +1371,9 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
   }
 
   async function deletePurchaseHistory(email, accountGeneration, purchaseId) {
+    const signal = AbortSignal.timeout(10000);
     const rows = await request('amigos_usuarios', 'GET',
-      `?email=eq.${encodeURIComponent(email)}&select=user_data`);
+      `?email=eq.${encodeURIComponent(email)}&select=user_data`, undefined, undefined, false, signal);
     if (!Array.isArray(rows) || rows.length !== 1 || !rows[0].user_data ||
         typeof rows[0].user_data !== 'object' || Array.isArray(rows[0].user_data)) {
       throw new Error('Conta não encontrada no armazenamento.');
@@ -1363,11 +1398,26 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     };
     const saved = await request('amigos_usuarios', 'PATCH',
       `?email=eq.${encodeURIComponent(email)}&user_data=eq.${encodeURIComponent(JSON.stringify(current))}&select=email`,
-      { user_data: updated }, 'return=representation');
+      { user_data: updated }, 'return=representation', false, signal);
     if (!Array.isArray(saved) || saved.length !== 1) {
       throw new HttpError(409, 'O registro foi alterado. Recarregue o painel.', 'PURCHASE_HISTORY_CHANGED');
     }
     return updated.deletedPurchaseHistoryIds;
+  }
+
+  async function cleanupPurchaseHistory(email, accountGeneration, purchases, cutoff) {
+    return request('rpc/amigos_limpar_historico_compras', 'POST', '', {
+      p_email: email,
+      p_generation: typeof accountGeneration === 'string' ? accountGeneration.trim() : '',
+      p_candidates: purchases,
+      p_cutoff: cutoff
+    }, undefined, false, AbortSignal.timeout(10000));
+  }
+
+  async function claimPurchaseHistoryCleanup(slot, cutoff, groups) {
+    return request('rpc/amigos_reservar_lote_historico_compras', 'POST', '', {
+      p_slot: slot, p_cutoff: cutoff, p_groups: groups
+    }, undefined, false, AbortSignal.timeout(10000));
   }
 
   async function load(filePath, { migrateLocal = true } = {}) {
@@ -1845,7 +1895,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
-  return { load, save, createUser, deletePurchaseHistory, loadPaymentPlans, savePaymentPlans, loadPositionLocks, savePositionLocks, loadAppDownloadUrl, saveAppDownloadUrl, loadSupportWhatsapp, saveSupportWhatsapp, loadNewYearCampaignConfig, saveNewYearCampaignConfig, saveRecommitmentConfig, saveRecommitmentRequest, decideRecommitment, loadCash, saveCash, setCashAutomatic, setTenCashAutomatic, resetTestData, approvePurchase, getReferralBonus, setReferralBonus, approveReferredPurchase, processCashStep, checkConsolidatedQueueFeature, checkConsolidatedQueueMigration, checkManualCycleRestartMigration, confirmInitialQueuePurchase, listOperationalQueue, moveOperationalQueue, deferOperationalQueue, loadCurrentCheckoutPlans, retroCheckout, listRetroCheckoutSubmissions, approveManualRetro, approveManualCycleRestart, processConsolidatedStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteUser };
+  return { load, save, createUser, deletePurchaseHistory, cleanupPurchaseHistory, claimPurchaseHistoryCleanup, loadPaymentPlans, savePaymentPlans, loadPositionLocks, savePositionLocks, loadAppDownloadUrl, saveAppDownloadUrl, loadSupportWhatsapp, saveSupportWhatsapp, loadNewYearCampaignConfig, saveNewYearCampaignConfig, saveRecommitmentConfig, saveRecommitmentRequest, decideRecommitment, loadCash, saveCash, setCashAutomatic, setTenCashAutomatic, resetTestData, approvePurchase, getReferralBonus, setReferralBonus, approveReferredPurchase, processCashStep, checkConsolidatedQueueFeature, checkConsolidatedQueueMigration, checkManualCycleRestartMigration, confirmInitialQueuePurchase, listOperationalQueue, moveOperationalQueue, deferOperationalQueue, loadCurrentCheckoutPlans, retroCheckout, listRetroCheckoutSubmissions, approveManualRetro, approveManualCycleRestart, processConsolidatedStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteUser };
 }
 
 function createRecoveryEmailSender(env = process.env) {
@@ -1938,6 +1988,22 @@ function readBody(request) {
 
 function createServer(options = {}) {
   const usersFilePath = options.usersFilePath || USERS_FILE;
+  const cleanupInterval = Number(options.purchaseHistoryCleanupIntervalMinutes ??
+    process.env.PURCHASE_HISTORY_CLEANUP_INTERVAL_MINUTES ?? 60);
+  const cleanupRetention = Number(options.purchaseHistoryRetentionDays ??
+    process.env.PURCHASE_HISTORY_RETENTION_DAYS ?? 30);
+  const cleanupKey = options.purchaseHistoryCleanupKey ?? process.env.PURCHASE_HISTORY_CLEANUP_KEY ?? '';
+  if (![30, 60].includes(cleanupInterval)) {
+    throw new Error('PURCHASE_HISTORY_CLEANUP_INTERVAL_MINUTES deve ser 30 ou 60.');
+  }
+  if (!Number.isSafeInteger(cleanupRetention) || cleanupRetention < 1 || cleanupRetention > 3650) {
+    throw new Error('PURCHASE_HISTORY_RETENTION_DAYS deve estar entre 1 e 3650.');
+  }
+  if (typeof cleanupKey !== 'string' || (cleanupKey && cleanupKey.length < 32)) {
+    throw new Error('PURCHASE_HISTORY_CLEANUP_KEY deve ter pelo menos 32 caracteres.');
+  }
+  const cleanupNow = typeof options.purchaseHistoryCleanupNow === 'function'
+    ? options.purchaseHistoryCleanupNow : Date.now;
   const simulationSetting = Object.prototype.hasOwnProperty.call(options, 'simulationEnabled')
     ? options.simulationEnabled : process.env.AMIGOS_SIMULATION_MODE;
   if (simulationSetting !== undefined && simulationSetting !== true && simulationSetting !== false &&
@@ -2217,6 +2283,104 @@ function createServer(options = {}) {
       console.error('Falha ao inicializar o armazenamento de contas:', error);
       return { error };
     });
+
+  let purchaseHistoryCleanupTask = null;
+  function runPurchaseHistoryCleanup() {
+    if (purchaseHistoryCleanupTask) return purchaseHistoryCleanupTask;
+    purchaseHistoryCleanupTask = (async () => {
+      const loaded = await usersPromise;
+      if (loaded.error) throw new Error('Armazenamento de contas indisponível.');
+      const users = loaded.users;
+      const now = cleanupNow();
+      if (!Number.isSafeInteger(now) || now < 0) throw new Error('Horário de limpeza inválido.');
+      const cutoff = now - cleanupRetention * 24 * 60 * 60 * 1000;
+      const slot = `${cleanupInterval}:${Math.floor(now / (cleanupInterval * 60 * 1000))}`;
+      let hidden = 0;
+      let busy = 0;
+      if (!supabaseStore) {
+        hidden = await withStoreWrite(async () => {
+          if (users.purchaseHistoryCleanupSlot === slot) return 0;
+          if (users.purchaseHistoryCleanupSlot !== undefined && typeof users.purchaseHistoryCleanupSlot !== 'string') {
+            throw new Error('Controle da limpeza do histórico inválido.');
+          }
+          const previousSlot = users.purchaseHistoryCleanupSlot;
+          const previous = [];
+          let count = 0;
+          try {
+            for (const owner of Object.values(users.users)) {
+              if (count >= PURCHASE_HISTORY_CLEANUP_BATCH_SIZE) break;
+              const candidates = purchaseHistoryCleanupCandidates(owner, cutoff, PURCHASE_HISTORY_CLEANUP_BATCH_SIZE - count);
+              if (!candidates.length) continue;
+              previous.push([owner, owner.deletedPurchaseHistoryIds]);
+              owner.deletedPurchaseHistoryIds = [...(owner.deletedPurchaseHistoryIds || []),
+                ...candidates.map((purchase) => purchase.id)];
+              count += candidates.length;
+            }
+            users.purchaseHistoryCleanupSlot = slot;
+            await saveUsers(users, usersFilePath);
+          } catch (error) {
+            for (const [owner, deletedIds] of previous) {
+              if (deletedIds === undefined) delete owner.deletedPurchaseHistoryIds;
+              else owner.deletedPurchaseHistoryIds = deletedIds;
+            }
+            if (previousSlot === undefined) delete users.purchaseHistoryCleanupSlot;
+            else users.purchaseHistoryCleanupSlot = previousSlot;
+            throw error;
+          }
+          return count;
+        });
+      } else {
+        const plan = await withStoreWrite(async () => {
+          const groups = [];
+          let count = 0;
+          for (const [email, owner] of Object.entries(users.users)) {
+            if (count >= PURCHASE_HISTORY_CLEANUP_BATCH_SIZE) break;
+            const candidates = purchaseHistoryCleanupCandidates(owner, cutoff, PURCHASE_HISTORY_CLEANUP_BATCH_SIZE - count);
+            if (!candidates.length) continue;
+            groups.push({ email, generation: typeof owner.accountGeneration === 'string'
+              ? owner.accountGeneration.trim() : '', candidates });
+            count += candidates.length;
+          }
+          return supabaseStore.claimPurchaseHistoryCleanup(slot, cutoff, groups);
+        });
+        if (!plan || !Number.isSafeInteger(plan.cutoff) || !Array.isArray(plan.groups) ||
+            plan.groups.some((group) => !group || typeof group.email !== 'string' ||
+              typeof group.generation !== 'string' || !Array.isArray(group.candidates) ||
+              !group.candidates.length) ||
+            plan.groups.reduce((count, group) => count + group.candidates.length, 0) > PURCHASE_HISTORY_CLEANUP_BATCH_SIZE) {
+          throw new Error('Lote da limpeza do histórico inválido.');
+        }
+        for (const group of plan.groups) {
+          const result = await withStoreWrite(async () => {
+            const owner = users.users[group.email];
+            const generation = owner && typeof owner.accountGeneration === 'string' ? owner.accountGeneration.trim() : '';
+            if (!owner || generation !== group.generation) return { hidden: 0, busy: 1 };
+            const saved = await supabaseStore.cleanupPurchaseHistory(group.email, group.generation, group.candidates, plan.cutoff);
+            if (!saved || typeof saved.busy !== 'boolean') throw new Error('Resposta inválida da limpeza do histórico.');
+            if (saved.busy) return { hidden: 0, busy: 1 };
+            const candidateIds = new Set(group.candidates.map((purchase) => purchase.id));
+            if (!Array.isArray(saved.deletedIds) || !saved.deletedIds.every((id) => typeof id === 'string') ||
+                !Array.isArray(saved.hiddenIds) || !saved.hiddenIds.every((id) =>
+                  typeof id === 'string' && candidateIds.has(id) && saved.deletedIds.includes(id))) {
+              throw new Error('Resposta inválida da limpeza do histórico.');
+            }
+            owner.deletedPurchaseHistoryIds = saved.deletedIds;
+            try {
+              await saveUsers(users, usersFilePath);
+            } catch (error) {
+              console.error('Histórico salvo no Supabase, mas a cópia local falhou:', error);
+            }
+            return { hidden: saved.hiddenIds.length, busy: 0 };
+          });
+          hidden += result.hidden;
+          busy += result.busy;
+        }
+      }
+      console.info(`Limpeza do histórico de compras: ${hidden} registro(s) ocultado(s), ${busy} conta(s) ocupada(s).`);
+      return { hidden, busy };
+    })().finally(() => { purchaseHistoryCleanupTask = null; });
+    return purchaseHistoryCleanupTask;
+  }
 
   let automaticStatus = 'Fila de R$ 5 em modo manual.';
   let automaticTenStatus = 'Caixa de R$ 10 ainda não separado.';
@@ -3424,6 +3588,31 @@ function createServer(options = {}) {
       }
 
       const email = readSession(request, authenticatedSessions);
+      if (request.method === 'POST' && url.pathname === '/api/admin/purchases/history/cleanup') {
+        const authorization = typeof request.headers.authorization === 'string'
+          ? request.headers.authorization : '';
+        const provided = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
+        const expectedBuffer = Buffer.from(cleanupKey);
+        const providedBuffer = Buffer.from(provided);
+        const hasKey = cleanupKey && providedBuffer.length === expectedBuffer.length &&
+          timingSafeEqual(providedBuffer, expectedBuffer);
+        if (!hasKey && (!email || !users.users[email] || !isAuthorizedAdministrator(users.users[email], email))) {
+          throw new HttpError(403, 'Acesso restrito à limpeza administrativa.', 'ADMIN_ACCESS_REQUIRED');
+        }
+        try {
+          const result = await runPurchaseHistoryCleanup();
+          if (result.busy) {
+            sendJson(response, 503, { ...result, error: 'Há contas em uso; tente novamente.',
+              code: 'PURCHASE_HISTORY_CLEANUP_BUSY' });
+          } else {
+            sendJson(response, 200, result);
+          }
+        } catch (error) {
+          console.error('Falha na limpeza do histórico de compras:', error);
+          throw new HttpError(503, 'Não foi possível concluir a limpeza do histórico.', 'PURCHASE_HISTORY_CLEANUP_FAILED');
+        }
+        return;
+      }
       if (request.method === 'GET' && url.pathname === '/api/session') {
         const user = email && users.users[email];
         sendJson(response, 200, user
@@ -6179,6 +6368,16 @@ function createServer(options = {}) {
     }
   });
 
+  let purchaseHistoryCleanupTimer;
+  server.on('listening', () => {
+    purchaseHistoryCleanupTimer = setInterval(() => {
+      runPurchaseHistoryCleanup().catch((error) => {
+        console.error('Falha na limpeza automática do histórico de compras:', error);
+      });
+    }, cleanupInterval * 60 * 1000);
+    purchaseHistoryCleanupTimer.unref();
+  });
+  server.on('close', () => clearInterval(purchaseHistoryCleanupTimer));
   return server;
 }
 
