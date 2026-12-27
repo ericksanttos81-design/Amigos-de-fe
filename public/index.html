@@ -845,7 +845,7 @@ body:has(#quick-actions:not([hidden])):not(:has(#withdrawal-screen:not([hidden])
       </article>
       <div class="status-grid">
         <article class="status-card">
-          <p class="status-label">Comprado hoje</p>
+          <p class="status-label">Posições hoje</p>
           <p class="status-value"><span id="status-daily">0</span><small>/<span id="status-daily-limit">15</span></small></p>
         </article>
         <article class="status-card">
@@ -2253,6 +2253,8 @@ body:has(#withdrawal-screen:not([hidden])) .withdrawal-navigation button{color:#
     let positionPurchaseCooldownStartedAt = 0;
     let positionPurchaseCooldownUntil = 0;
     let dailyPositionCount = 0;
+    let dailyReaisCount = 0;
+    const dailyReaisLimit = 75;
     let depositLockActive = false;
     let manualCycleLockActive = false;
     let stage3CheckoutLockActive = false;
@@ -2291,8 +2293,8 @@ body:has(#withdrawal-screen:not([hidden])) .withdrawal-navigation button{color:#
       if (!hub) return;
       hub.hidden = !document.querySelector('#auth-screen').hidden || currentAccountIsAdmin;
       document.querySelector('#status-balance').textContent = String(currentBalance).replace('.', ',');
-      document.querySelector('#status-daily').textContent = `R$ ${dailyPositionCount}`;
-      document.querySelector('#status-daily-limit').textContent = `R$ ${dailyPositionLimit}`;
+      document.querySelector('#status-daily').textContent = String(dailyPositionCount);
+      document.querySelector('#status-daily-limit').textContent = String(dailyPositionLimit);
       renderRecommitmentCountdown();
     }
     const recommitmentDialog = document.querySelector('#recommitment-dialog');
@@ -4899,6 +4901,7 @@ body:has(#withdrawal-screen:not([hidden])) .withdrawal-navigation button{color:#
       applyRecommitmentState(state.recommitment);
       currentBalance = String(state.balance);
       dailyPositionCount = Number(state.dailyPositionCount) || 0;
+      dailyReaisCount = Number(state.dailyReaisCount) || 0;
       depositLockActive = Boolean(state.depositLock && state.depositLock.active);
       manualCycleLockActive = depositLockActive && state.depositLock.kind === 'manual';
       manualCycleBlockId = manualCycleLockActive && state.manualCycleBlock ? state.manualCycleBlock.id : '';
@@ -5456,6 +5459,7 @@ body:has(#withdrawal-screen:not([hidden])) .withdrawal-navigation button{color:#
         positionPurchaseCooldownUntil = serverCooldownUntil;
         currentBalance = String(result.balance);
         dailyPositionCount = Number(result.dailyPositionCount) || 0;
+      dailyReaisCount = Number(result.dailyReaisCount) || 0;
         updateBalanceDisplay();
         if (currentCheckoutUrl) {
           if (typeof result.checkout_url !== 'string' || !/^https?:\/\//i.test(result.checkout_url) ||
@@ -5535,8 +5539,9 @@ body:has(#withdrawal-screen:not([hidden])) .withdrawal-navigation button{color:#
       const quantity = validQuantity ? Number(quantityValue) : 0;
       const unitPrice = Number(selectedPositionValue) || 0;
       const cost = quantity * unitPrice;
-      const remainingReais = Math.max(0, dailyPositionLimit - dailyPositionCount);
-      positionDailyCount.textContent = `Já comprado hoje: R$ ${dailyPositionCount} de R$ ${dailyPositionLimit}`;
+      const remainingPositions = Math.max(0, dailyPositionLimit - dailyPositionCount);
+      const remainingReais = Math.max(0, dailyReaisLimit - dailyReaisCount);
+      positionDailyCount.textContent = `Já comprado hoje: ${dailyPositionCount} de ${dailyPositionLimit} posições (R$ ${dailyReaisCount} de R$ ${dailyReaisLimit})`;
       positionQuantityChoices.forEach((button) => {
         const n = Number(button.dataset.quantityChoice);
         if (button.dataset.quantityChoice === '3') button.hidden = !allowThree;
@@ -5544,18 +5549,20 @@ body:has(#withdrawal-screen:not([hidden])) .withdrawal-navigation button{color:#
         button.setAttribute('aria-pressed', String(button.dataset.quantityChoice === quantityValue));
       });
 
-      if (remainingReais === 0 && !depositLockActive) {
-        positionQuantityError.textContent = `O limite diário de R$ ${dailyPositionLimit} acabou. Tente novamente amanhã.`;
+      const overPositions = validQuantity && quantity > remainingPositions;
+      const overReais = validQuantity && cost > remainingReais;
+      if ((remainingPositions === 0 || remainingReais === 0) && !depositLockActive) {
+        positionQuantityError.textContent = 'O limite diário acabou (15 posições ou R$ 75). Tente novamente amanhã.';
       } else if (quantityValue && !validQuantity) {
         positionQuantityError.textContent = allowThree
           ? 'Informe um número inteiro de 1 a 3.' : 'Informe 1 ou 2 posições.';
-      } else if (validQuantity && cost > remainingReais && !depositLockActive) {
-        positionQuantityError.textContent = `Você ainda pode comprar R$ ${remainingReais} hoje. Esta compra custa R$ ${cost}.`;
+      } else if ((overPositions || overReais) && !depositLockActive) {
+        positionQuantityError.textContent = `Você pode comprar no máximo ${remainingPositions} posição(ões) e R$ ${remainingReais} hoje.`;
       } else {
         positionQuantityError.textContent = '';
       }
 
-      positionPurchaseButton.disabled = !validQuantity || (cost > remainingReais && !depositLockActive) ||
+      positionPurchaseButton.disabled = !validQuantity || ((overPositions || overReais) && !depositLockActive) ||
         positionPurchaseCooldownUntil > Date.now();
     }
 
