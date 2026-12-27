@@ -720,6 +720,7 @@
 .menu-option[data-menu-action="Saques"]:disabled::after { content:attr(data-lock-label); position:absolute; inset:0; display:flex; align-items:center; justify-content:center; border-radius:999px; background:#162440ed; color:#fff; font-size:clamp(.65rem,2.7vw,.95rem); font-weight:700; }
 .menu-option[data-menu-action="Recompromisso"] { top:55.5%; }
 .menu-option[data-menu-action="Histórico"] { top:63.5%; }
+.menu-option[data-menu-action="Tutorial"] { top:88.5%; }
 .menu-option[data-menu-action="Link de indicação"] { top:71.7%; }
 .menu-option#download-app-menu-option { top:80.0%; }
 .menu-panel-close { position:absolute; top:1.5%; right:2%; width:13%; height:7%; padding:0; border:0; border-radius:50%; background:transparent; color:transparent; font-size:0; }
@@ -857,7 +858,18 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
     .recommitment-art-countdown span { display: flex; flex-direction: column; align-items: center; line-height: 1; }
     .recommitment-art-countdown b { font-size: min(4.4vw, 34px); font-size: 4.8cqw; font-variant-numeric: tabular-nums; text-shadow: 0 2px 0 #0a1f44; }
     .recommitment-art-countdown small { margin-top: 3%; color: #fff; font-size: min(1.6vw, 12px); font-size: 1.7cqw; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
-  </style>
+      #tutorial-dialog { width: min(92vw, 460px); border: 0; border-radius: 14px; padding: 0; color: #111; background: #fff; }
+    #tutorial-dialog::backdrop { background: rgba(10, 20, 40, .6); }
+    .tutorial-body { padding: 20px; }
+    .tutorial-progress { margin: 0 0 8px; color: #667085; font-size: .85rem; }
+    .tutorial-body h2 { margin: 0 0 10px; font-size: 1.2rem; }
+    .tutorial-body ol { margin: 0 0 14px; padding-left: 20px; line-height: 1.5; }
+    .tutorial-body p { line-height: 1.5; }
+    .tutorial-nav { display: flex; gap: 8px; justify-content: space-between; margin-top: 16px; }
+    .tutorial-nav button { flex: 1; min-height: 44px; border-radius: 10px; border: 1px solid #cbd9ef; background: #fff; color: #111; font-weight: 700; }
+    .tutorial-nav button.primary { background: #1d4ed8; color: #fff; border-color: #1d4ed8; }
+    .tutorial-nav button:disabled { opacity: .4; }
+</style>
   <link rel="preload" as="image" href="/assets/amigos-de-fe.png">
   <link rel="preload" as="image" href="/assets/menu-button-2027.png">
   <link rel="preload" as="image" href="/assets/menu-panel-2027.png">
@@ -910,6 +922,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Saques" data-lock-label="Verificando saques" disabled>Saques — verificando</button>
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Recompromisso">Recompromisso</button>
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Histórico">Histórico</button>
+        <button class="menu-option" type="button" role="menuitem" data-menu-action="Tutorial" style="top:88.5%">Tutorial</button>
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Link de indicação">Link de indicação</button>
         <button id="download-app-menu-option" class="menu-option" type="button" role="menuitem">abaixar aplicativo</button>
       </div>
@@ -1147,6 +1160,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       <div class="admin-tabs" role="tablist" aria-label="Áreas administrativas">
         <button class="admin-tab" type="button" role="tab" data-admin-tab="users" aria-selected="true" aria-controls="admin-section-users">Usuários</button>
         <button class="admin-tab" type="button" role="tab" data-admin-tab="purchases" aria-selected="false" aria-controls="admin-section-purchases">Comprar posições</button>
+        <button class="admin-tab" type="button" role="tab" data-admin-tab="processed" aria-selected="false" aria-controls="admin-section-processed">Processadas</button>
         <button class="admin-tab" type="button" role="tab" data-admin-tab="pix" aria-selected="false" aria-controls="admin-section-pix">Configuração de Pix</button>
         <button class="admin-tab" type="button" role="tab" data-admin-tab="app" aria-selected="false" aria-controls="admin-section-app">Aplicativo</button>
         <button class="admin-tab" type="button" role="tab" data-admin-tab="support" aria-selected="false" aria-controls="admin-section-support">Suporte WhatsApp</button>
@@ -1186,14 +1200,6 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
           </table>
         </div>
         <p id="admin-purchases-empty" class="admin-empty" hidden>Nenhuma compra pendente de aprovação.</p>
-        <h3 class="admin-subtitle">Já processadas (aprovadas ou recusadas)</h3>
-        <div class="admin-table-wrap">
-          <table class="admin-table">
-            <thead><tr><th>Usuário</th><th>Data</th><th>Valor por posição</th><th>Quantidade</th><th>Total</th><th>Status</th><th>Ação</th></tr></thead>
-            <tbody id="admin-processed-body"></tbody>
-          </table>
-        </div>
-        <p id="admin-processed-empty" class="admin-empty" hidden>Nenhuma compra processada ainda.</p>
         <div class="admin-tabs" style="margin-top: 20px">
           <button id="admin-cycles-tab" class="admin-tab" type="button" aria-expanded="false" aria-controls="admin-cycles">Ciclos</button>
           <button id="admin-purchase-cash-tab" class="admin-tab" type="button" aria-expanded="false" aria-controls="admin-purchase-cash">Caixa</button>
@@ -1264,6 +1270,20 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
           </div>
           <p id="admin-cash-empty" class="admin-empty" hidden>Nenhuma movimentação registrada.</p>
         </section>
+      </section>
+      <section id="admin-section-processed" class="admin-section" role="tabpanel" data-admin-section="processed" aria-labelledby="admin-title" hidden>
+        <h2>Processadas</h2>
+        <p class="admin-section-description">Compras já aprovadas ou recusadas. Ficam aqui, fora da lista de compras de posição.</p>
+        <div class="adm-compra-acoes" style="margin-bottom:10px;">
+          <button type="button" id="admin-processed-clear-all" class="adm-btn-rejeitar" title="Excluir todos os registros processados do histórico" hidden>🗑️ Excluir todos (<span id="admin-processed-clear-count">0</span>)</button>
+        </div>
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead><tr><th>Usuário</th><th>Data</th><th>Valor por posição</th><th>Quantidade</th><th>Total</th><th>Status</th><th>Ação</th></tr></thead>
+            <tbody id="admin-processed-body"></tbody>
+          </table>
+        </div>
+        <p id="admin-processed-empty" class="admin-empty" hidden>Nenhuma compra processada ainda.</p>
       </section>
       <section id="admin-section-pix" class="admin-section" role="tabpanel" data-admin-section="pix" aria-labelledby="admin-title" hidden>
         <h2>Configuração de Pix</h2>
@@ -3116,6 +3136,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       renderAdminUsersList();
       renderAdminTable(document.querySelector('#admin-purchases-body'), document.querySelector('#admin-purchases-empty'), purchases);
       renderAdminTable(document.querySelector('#admin-processed-body'), document.querySelector('#admin-processed-empty'), processedPurchases);
+      updateProcessedClearAll();
       renderAdminTable(document.querySelector('#admin-positions-body'), document.querySelector('#admin-positions-empty'), users.map((user) => [
         user.email,
         user.positionSummary ? user.positionSummary.total : 0,
@@ -3441,6 +3462,54 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       }
     });
 
+    function updateProcessedClearAll() {
+      const button = document.querySelector('#admin-processed-clear-all');
+      const count = document.querySelectorAll('#admin-processed-body button[data-delete-purchase-id]:not([disabled])').length;
+      document.querySelector('#admin-processed-clear-count').textContent = String(count);
+      button.hidden = count === 0;
+      button.disabled = false;
+    }
+
+    document.querySelector('#admin-processed-clear-all').addEventListener('click', async () => {
+      const targets = [...document.querySelectorAll('#admin-processed-body button[data-delete-purchase-id]:not([disabled])')];
+      if (!targets.length || !confirm(`Você quer excluir ${targets.length} registro(s) do histórico de processados? O saldo e o caixa não serão alterados.`)) return;
+      const clearButton = document.querySelector('#admin-processed-clear-all');
+      clearButton.disabled = true;
+      let done = 0;
+      let failed = null;
+      for (const button of targets) {
+        button.disabled = true;
+        try {
+          await request('/api/admin/purchases/history', {
+            method: 'DELETE',
+            body: JSON.stringify({
+              email: decodeURIComponent(button.dataset.deletePurchaseEmail),
+              id: decodeURIComponent(button.dataset.deletePurchaseId)
+            })
+          });
+          button.closest('tr').remove();
+          done += 1;
+        } catch (error) {
+          button.disabled = false;
+          console.error('Exclusão do histórico falhou:', error);
+          failed = error;
+          break;
+        }
+        adminMessage.dataset.status = 'success';
+        adminMessage.textContent = `Excluindo... ${done}/${targets.length}`;
+      }
+      const tbody = document.querySelector('#admin-processed-body');
+      if (!tbody.children.length) {
+        tbody.closest('.admin-table-wrap').hidden = true;
+        document.querySelector('#admin-processed-empty').hidden = false;
+      }
+      updateProcessedClearAll();
+      adminMessage.dataset.status = failed ? 'error' : 'success';
+      adminMessage.textContent = failed
+        ? `Parou após ${done} exclusão(ões): ${failed.message} (${failed.code || 'sem código'}). Atualize o painel e tente de novo.`
+        : `${done} registro(s) excluído(s) do histórico.`;
+    });
+
     document.querySelector('#admin-processed-body').addEventListener('click', async (event) => {
       const button = event.target.closest('button[data-delete-purchase-id]');
       if (!button || button.disabled || !confirm('Excluir este registro do histórico?')) return;
@@ -3464,14 +3533,17 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
           tbody.closest('.admin-table-wrap').hidden = true;
           document.querySelector('#admin-processed-empty').hidden = false;
         }
+        updateProcessedClearAll();
         adminMessage.dataset.status = 'success';
         adminMessage.textContent = 'Registro excluído do histórico.';
       } catch (error) {
         button.disabled = false;
+        console.error('Exclusão do histórico falhou:', error);
         adminMessage.dataset.status = 'error';
         adminMessage.textContent = error.name === 'AbortError'
           ? 'Não foi possível confirmar a exclusão. Atualize o painel antes de tentar novamente.'
-          : error.message;
+          : `${error.message} (${error.code || 'sem código'})`;
+        alert(adminMessage.textContent);
       } finally {
         clearTimeout(timeout);
       }
@@ -5811,6 +5883,10 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
     window.setInterval(() => { if (!withdrawalScreen.hidden && withdrawalEmail) syncWithdrawalMenu(); }, 5000);
 
     function dispatchMenuAction(action) {
+      if (action === 'Tutorial') {
+        window.dispatchEvent(new CustomEvent('amigos-open-tutorial'));
+        return;
+      }
       if ((recommitmentState.blocked || recommitmentChecking) && !currentAccountIsAdmin) {
         if (!recommitmentDialog.open) recommitmentDialog.showModal();
         return;
@@ -6315,5 +6391,78 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
 
 
 
+<dialog id="tutorial-dialog" aria-labelledby="tutorial-title">
+  <div class="tutorial-body">
+    <p id="tutorial-progress" class="tutorial-progress"></p>
+    <h2 id="tutorial-title"></h2>
+    <div id="tutorial-content"></div>
+    <div class="tutorial-nav">
+      <button id="tutorial-prev" type="button">Voltar</button>
+      <button id="tutorial-next" type="button" class="primary">Próximo</button>
+    </div>
+    <button id="tutorial-close" type="button" style="margin-top:10px;width:100%;min-height:40px;background:none;border:0;color:var(--muted);">Fechar</button>
+  </div>
+</dialog>
+<script>
+(() => {
+  const steps = [
+    { title: 'Bem-vindo ao Amigos de Fé', html: '<p>Aqui você compra posições, acompanha as filas, paga o recompromisso quando for preciso e solicita saques. Este tutorial mostra cada passo. Para reabrir, use Menu › Tutorial.</p>' },
+    { title: '1. Cadastre sua chave Pix', html: '<ol><li>Abra a tela de saque pelo Menu › Saques.</li><li>Toque em "Cadastrar chave Pix".</li><li>Escolha o tipo e informe a chave.</li></ol><p>A chave é obrigatória e é para onde o saque será enviado. Cadastre antes de pedir qualquer saque.</p>' },
+    { title: '2. Comprar posição', html: '<ol><li>Toque em "Comprar posições".</li><li>Escolha uma posição de R$ 5,00 ou de R$ 10,00 e a quantidade.</li><li>Pague pelo QR Code Pix ou pelo Pix Copia e Cola.</li></ol><p>Você pode fazer até 15 posições por dia. A posição só entra na fila depois que a administração aprovar o pagamento. Até lá, fica pendente.</p>' },
+    { title: '3. Filas', html: '<ol><li>Toque em "Filas" no menu.</li><li>Escolha a fila de R$ 5 ou de R$ 10.</li><li>Use "Minhas Filas" para ver sua posição.</li></ol><p>Cada fila anda na ordem de aprovação do pagamento. A fila inicial é seguida pela retroalimentação.</p>' },
+    { title: '4. Recompromisso', html: '<ol><li>Toque em "Recompromisso" na tela inicial.</li><li>Veja o valor e o prazo na contagem regressiva.</li><li>Pague pelo QR Code ou pelo Pix Copia e Cola.</li></ol><p>O pagamento segue o dia definido pela administração. A contagem vai até o próximo domingo, às 00:00 (horário de Brasília).</p>' },
+    { title: '5. Bloqueio e fatura', html: '<ol><li>Se aparecer uma fatura de bloqueio ou de retroalimentação, toque nela.</li><li>Pague o Pix exibido.</li><li>Toque em "Enviar ao ADM" e aguarde a aprovação.</li></ol><p>Enquanto a fatura não for aprovada, o bloqueio continua. Confira o valor antes de pagar.</p>' },
+    { title: '6. Saques', html: '<ol><li>Abra o Menu › Saques.</li><li>Digite um valor entre R$ 30,00 e R$ 100,00.</li><li>Confira a taxa de 6% e toque em "CONFIRMAR SAQUE".</li></ol><p>O prazo é de 24 a 48 horas. O saque fica bloqueado enquanto sua posição for a primeira da retroalimentação, e o app mostra o motivo. Também pode ser recusado fora do horário permitido.</p>' },
+    { title: '7. Histórico e suporte', html: '<ol><li>Toque em "Histórico" para ver o status de compras e saques.</li><li>Use o suporte no WhatsApp para dúvidas.</li></ol><p>Pronto. Para reabrir este tutorial, use Menu › Tutorial.</p>' }
+  ];
+  const dialog = document.querySelector('#tutorial-dialog');
+  const content = document.querySelector('#tutorial-content');
+  const title = document.querySelector('#tutorial-title');
+  const progress = document.querySelector('#tutorial-progress');
+  const prev = document.querySelector('#tutorial-prev');
+  const next = document.querySelector('#tutorial-next');
+  let index = 0;
+
+  function render() {
+    const step = steps[index];
+    progress.textContent = `Passo ${index + 1} de ${steps.length}`;
+    title.textContent = step.title;
+    content.innerHTML = step.html;
+    prev.disabled = index === 0;
+    next.textContent = index === steps.length - 1 ? 'Concluir' : 'Próximo';
+  }
+  function open() {
+    index = 0;
+    render();
+    if (!dialog.open) dialog.showModal();
+  }
+  function close() {
+    dialog.close();
+    try { localStorage.setItem('amigos-tutorial-visto', '1'); } catch (_) {}
+  }
+  prev.addEventListener('click', () => { if (index > 0) { index -= 1; render(); } });
+  next.addEventListener('click', () => {
+    if (index === steps.length - 1) close();
+    else { index += 1; render(); }
+  });
+  document.querySelector('#tutorial-close').addEventListener('click', close);
+  dialog.addEventListener('cancel', (event) => { event.preventDefault(); close(); });
+  window.addEventListener('amigos-open-tutorial', open);
+
+  // primeiro acesso: abre quando a tela de login some (login feito)
+  const authScreen = document.querySelector('#auth-screen');
+  let seen = false;
+  try { seen = localStorage.getItem('amigos-tutorial-visto') === '1'; } catch (_) {}
+  if (authScreen && !seen) {
+    const observer = new MutationObserver(() => {
+      if (authScreen.hidden && !dialog.open) {
+        observer.disconnect();
+        setTimeout(open, 400);
+      }
+    });
+    observer.observe(authScreen, { attributes: true, attributeFilter: ['hidden'] });
+  }
+})();
+</script>
 </body>
 </html>
