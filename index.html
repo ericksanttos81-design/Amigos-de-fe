@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="pt-BR" data-designer-version="new">
+<html lang="pt-BR" data-designer-version="old">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -250,6 +250,7 @@
     .menu-option:nth-of-type(7):hover:not(:disabled) { border-color: #6b8fc9; background: #e0ebff; }
     .menu-option:nth-of-type(8):hover:not(:disabled) { border-color: #6b8fc9; background: #e0ebff; }
     .menu-option:focus-visible { outline: 2px solid #2864df; outline-offset: 1px; }
+    .menu-option[data-menu-action="Saques"]:disabled { cursor: not-allowed; color: #765126; }
     .quick-actions {
       position: fixed;
       z-index: 10;
@@ -266,7 +267,6 @@
     }
     .quick-actions[hidden] { display: none; }
     .support-whatsapp { position: fixed; z-index: 11; right: 16px; bottom: 86px; display: flex; align-items: center; gap: 8px; padding: 11px 15px; border-radius: 999px; background: #128c4b; color: #fff; font-weight: 700; text-decoration: none; box-shadow: 0 4px 14px rgb(0 0 0 / 22%); }
-      .support-whatsapp { bottom: 108px; }
     .support-whatsapp:hover { background: #0c713b; }
     .support-whatsapp[hidden] { display: none; }
     .quick-action {
@@ -531,25 +531,6 @@
     .admin-heading { margin-bottom: 20px; }
     .admin-heading h1 { margin: 0 0 6px; color: var(--navy); font-size: clamp(1.7rem, 5vw, 2.2rem); }
     .admin-heading p, .admin-section-description { margin: 0; color: var(--muted); line-height: 1.5; }
-      .maintenance-screen[hidden] { display: none; }
-      .maintenance-screen { position: fixed; z-index: 1000; inset: 0; display: grid; place-items: center; padding: 20px; background: radial-gradient(circle at 50% 20%, #153b76, #06152f 72%); }
-      .maintenance-card { width: min(100%, 520px); padding: 32px 26px; border: 1px solid #e2bd60; border-radius: 20px; background: linear-gradient(155deg, #102d62, #07142e); color: #fff; text-align: center; box-shadow: 0 24px 70px #0008; }
-      .maintenance-icon { margin-bottom: 12px; font-size: 2.8rem; }
-      .maintenance-card h1 { margin: 0 0 12px; color: #ffe09a; font-size: clamp(1.7rem, 7vw, 2.5rem); }
-      .maintenance-card p { margin: 0; color: #dbe8ff; line-height: 1.65; }
-      .maintenance-admin-grid { display: grid; gap: 16px; }
-      .maintenance-control-card { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; padding: 16px; border: 1px solid var(--border); border-radius: 12px; background: #f8fbff; }
-      .maintenance-status { display: flex; align-items: center; gap: 9px; font-weight: 800; }
-      .maintenance-status-dot { width: 12px; height: 12px; border-radius: 50%; background: #16a34a; box-shadow: 0 0 0 4px #dcfce7; }
-      .maintenance-status-dot.is-active { background: #dc2626; box-shadow: 0 0 0 4px #fee2e2; }
-      .maintenance-switch { min-width: 150px; }
-      .maintenance-user-tools { display: flex; flex-wrap: wrap; gap: 8px; }
-      .maintenance-user-tools input { flex: 1 1 220px; }
-      .maintenance-user-list { max-height: 360px; overflow: auto; border: 1px solid var(--border); border-radius: 12px; }
-      .maintenance-user-row { display: grid; grid-template-columns: 24px minmax(0, 1fr) minmax(180px, .7fr); align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid #edf2f8; }
-      .maintenance-user-row:last-child { border-bottom: 0; }
-      .maintenance-user-row strong, .maintenance-user-row small { overflow-wrap: anywhere; }
-      .maintenance-user-row small { color: var(--muted); }
     .admin-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
     .admin-tab { min-height: 40px; padding: 8px 12px; border: 1px solid #cbd9ef; background: #e8effb; color: var(--navy); font-size: .9rem; }
     .admin-tab:hover:not(:disabled), .admin-tab[aria-selected="true"] { border-color: #173fae; background: #1d4ed8; color: #fff; }
@@ -637,6 +618,62 @@
 
     .admin-subtitle { margin: 22px 0 8px; color: var(--navy); font-size: 1.05rem; }
 
+    .maintenance-screen {
+      position: fixed;
+      z-index: 10000;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      background:
+        radial-gradient(circle at 20% 20%, rgb(59 130 246 / 18%), transparent 28%),
+        linear-gradient(145deg, #071a38 0%, #102e63 58%, #174a91 100%);
+      color: #fff;
+    }
+    .maintenance-screen[hidden] { display: none; }
+    .maintenance-card {
+      width: min(520px, 100%);
+      padding: clamp(28px, 6vw, 44px);
+      text-align: center;
+      border: 1px solid rgb(255 255 255 / 16%);
+      border-radius: 24px;
+      background: rgb(255 255 255 / 10%);
+      box-shadow: 0 24px 70px rgb(0 0 0 / 28%);
+      backdrop-filter: blur(12px);
+      animation: maintenance-in .6s ease-out both;
+    }
+    .maintenance-icon {
+      display: grid;
+      width: 82px;
+      height: 82px;
+      margin: 0 auto 18px;
+      place-items: center;
+      border-radius: 50%;
+      background: #f4ce72;
+      color: #071a38;
+      font-size: 42px;
+      box-shadow: 0 12px 30px rgb(244 206 114 / 28%);
+      animation: maintenance-pulse 2.2s ease-in-out infinite;
+    }
+    .maintenance-card h1 { margin: 0 0 12px; color: #fff; font-size: clamp(1.7rem, 7vw, 2.5rem); }
+    .maintenance-card p { margin: 0; color: #dbe8ff; line-height: 1.65; }
+    @keyframes maintenance-in { from { opacity: 0; transform: translateY(16px) scale(.98); } to { opacity: 1; transform: none; } }
+    @keyframes maintenance-pulse { 50% { transform: rotate(8deg) scale(1.04); } }
+
+    .maintenance-admin-grid { display: grid; gap: 16px; }
+    .maintenance-control-card { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; padding: 16px; border: 1px solid var(--border); border-radius: 12px; background: #f8fbff; }
+    .maintenance-status { display: flex; align-items: center; gap: 9px; font-weight: 800; }
+    .maintenance-status-dot { width: 12px; height: 12px; border-radius: 50%; background: #16a34a; box-shadow: 0 0 0 4px #dcfce7; }
+    .maintenance-status-dot.is-active { background: #dc2626; box-shadow: 0 0 0 4px #fee2e2; }
+    .maintenance-switch { min-width: 150px; }
+    .maintenance-user-tools { display: flex; flex-wrap: wrap; gap: 8px; }
+    .maintenance-user-tools input { flex: 1 1 220px; }
+    .maintenance-user-list { max-height: 360px; overflow: auto; border: 1px solid var(--border); border-radius: 12px; }
+    .maintenance-user-row { display: grid; grid-template-columns: 24px minmax(0, 1fr) minmax(180px, .7fr); align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid #edf2f8; }
+    .maintenance-user-row:last-child { border-bottom: 0; }
+    .maintenance-user-row strong { overflow-wrap: anywhere; }
+    .maintenance-user-row small { color: var(--muted); overflow-wrap: anywhere; }
+
     .queue-list { margin-top: 12px; }
     .queue-entries { list-style: none; margin: 0; padding: 0; max-height: 340px; overflow: auto; border: 1px solid var(--border); border-radius: 10px; background: #fff; }
     .queue-entries li { padding: 9px 12px; border-bottom: 1px solid #e6edf7; color: var(--ink); }
@@ -693,148 +730,6 @@
       .admin-tab { flex: 1 1 calc(50% - 6px); padding: 8px; }
       .admin-plan-grid { grid-template-columns: 1fr; }
     }
-
-/* ===== Atualização visual Ano Novo 2027 ===== */
-.auth-card { position: relative; }
-.auth-legal-links { display:flex; flex-wrap:wrap; justify-content:center; gap:8px 18px; margin:18px 0 2px; padding-top:14px; border-top:1px solid #ead9a9; }
-.auth-legal-links button { border:0; background:transparent; color:#b8860b; padding:4px 2px; min-height:30px; font-size:.84rem; font-weight:750; text-decoration:underline; text-underline-offset:3px; }
-.auth-legal-links button:hover { color:#8a6200; background:transparent; }
-.remember-login { display:flex; align-items:center; gap:9px; margin:2px 0 8px; color:#5d4a1c; font-size:.9rem; font-weight:650; }
-.remember-login input { width:18px; height:18px; min-height:18px; accent-color:#b8860b; }
-.legal-dialog { width:min(620px,calc(100% - 28px)); max-height:min(82svh,760px); padding:22px; border:1px solid #d7b65b; border-radius:18px; color:#14264b; box-shadow:0 24px 80px #071a3b66; }
-.legal-dialog::backdrop { background:#06152dcc; backdrop-filter:blur(4px); }
-.legal-dialog h2 { margin:0 0 12px; color:#9b710d; }
-.legal-dialog h3 { margin:18px 0 6px; font-size:1rem; }
-.legal-dialog p,.legal-dialog li { line-height:1.55; color:#40516d; }
-.legal-dialog .legal-close { display:block; margin:18px 0 0 auto; background:#173f9e; color:#fff; }
-.menu-button { width:108px; height:108px; min-height:108px; padding:0; border:0; border-radius:0; background:transparent url('/assets/menu-button-2027.png') center/contain no-repeat; box-shadow:none; }
-.menu-button:hover:not(:disabled),.menu-button[aria-expanded="true"] { background-color:transparent; background-image:url('/assets/menu-button-2027.png'); box-shadow:0 0 18px #f4ce7270; transform:translateY(-1px); }
-.menu-label,.menu-bars { display:none; }
-.menu-dropdown { position:fixed; z-index:100; top:50%; left:50%; transform:translate(-50%,-50%); width:min( min(88vw, 430px), calc(82svh * .572)); aspect-ratio:735 / 1284; height:auto; margin:0; padding:0; border:0; border-radius:0; background:transparent url('/assets/menu-panel-2027.png') center/100% 100% no-repeat; box-shadow:none; display:block; overflow:hidden; }
-.menu-dropdown[hidden] { display:none; }
-.menu-option,.menu-option:nth-of-type(n),.menu-option:nth-of-type(n):hover:not(:disabled) { position:absolute; min-height:0; width:80%; height:7.2%; left:10%; margin:0; padding:0; border:0; border-radius:999px; background:transparent; color:transparent; font-size:0; box-shadow:none; }
-.menu-option[data-menu-action="Comprar posições"] { top:21.8%; }
-.menu-option[data-menu-action="Total de posições"] { top:30.4%; }
-.menu-option[data-menu-action="Filas"] { top:39.0%; }
-.menu-option[data-menu-action="Saques"] { top:47.5%; }
-.menu-option[data-menu-action="Saques"]:disabled::after { content:attr(data-lock-label); position:absolute; inset:0; display:flex; align-items:center; justify-content:center; border-radius:999px; background:#162440ed; color:#fff; font-size:clamp(.65rem,2.7vw,.95rem); font-weight:700; }
-.menu-option[data-menu-action="Recompromisso"] { top:55.5%; }
-.menu-option[data-menu-action="Histórico"] { top:63.5%; }
-.menu-option[data-menu-action="Tutorial"] { top:88.5%; }
-.menu-option[data-menu-action="Link de indicação"] { top:71.7%; }
-.menu-option#download-app-menu-option { top:80.0%; }
-.menu-panel-close { position:absolute; top:1.5%; right:2%; width:13%; height:7%; padding:0; border:0; border-radius:50%; background:transparent; color:transparent; font-size:0; }
-.quick-actions { background:linear-gradient(180deg,#071a3b,#102d69); border-top:2px solid #e5b83f; padding:7px max(8px,calc((100vw - 960px)/2)); gap:5px; }
-.quick-action { min-height:76px; border:0!important; border-radius:0!important; background-color:transparent!important; background-position:center!important; background-repeat:no-repeat!important; background-size:100% 100%!important; color:transparent!important; font-size:0!important; box-shadow:none!important; }
-.quick-action[data-menu-action="Comprar posições"] { background-image:url('/assets/action-buy-2027.png')!important; }
-.quick-action[data-menu-action="Total de posições"] { background-image:url('/assets/action-total-2027.png')!important; }
-.quick-action[data-menu-action="Recompromisso"] { background-image:url('/assets/action-recommitment-2027.png')!important; }
-.quick-action:focus-visible { outline:3px solid #ffe08a; outline-offset:2px; }
-.new-year-dialog { width:min( min(92vw, 560px), calc(88svh * .914)); max-width:none; max-height:88svh; padding:0; border:0; border-radius:18px; background:transparent; overflow:visible; box-shadow:0 24px 90px #0009; }
-.new-year-dialog::backdrop { background:linear-gradient(#02091dbb,#02091de8),url('/assets/new-year-background-2027.webp') center/cover no-repeat; backdrop-filter:blur(5px); }
-.new-year-art { display:block; width:100%; max-height:88svh; object-fit:contain; filter:drop-shadow(0 14px 30px #0008); }
-.new-year-close { position:absolute; top:7.5%; right:3.5%; width:10%; aspect-ratio:1; min-height:0; padding:0; border:0; border-radius:50%; background:transparent; color:transparent; font-size:0; }
-.new-year-dialog[open] { animation:newYearIn .42s cubic-bezier(.2,.85,.25,1) both; }
-@keyframes newYearIn { from { opacity:0; transform:translateY(18px) scale(.94); } to { opacity:1; transform:translateY(0) scale(1); } }
-@media(max-width:560px) {
- .menu-button { width:88px; height:88px; min-height:88px; }
- .menu-dropdown { width:min(92vw, calc(84svh * .572)); }
- .quick-actions { grid-template-columns:repeat(3,minmax(0,1fr)); gap:2px; padding:5px 3px max(5px,env(safe-area-inset-bottom)); }
- .support-whatsapp { right: 12px; bottom: max(116px, calc(106px + env(safe-area-inset-bottom))); }
- .quick-action { min-height:48px; padding:0; }
- .auth-legal-links { gap:5px 12px; }
- .auth-legal-links button { font-size:.78rem; }
- .legal-dialog { padding:18px; }
-}
-@media(prefers-reduced-motion:reduce) { .new-year-dialog[open] { animation:none; } }
-
-
-/* Ajustes finais: login completo, menu estavel e botoes X alinhados */
-#auth-screen.auth-card {
-  width:min(100% - 28px, 470px); margin:clamp(18px,5vh,48px) auto;
-  padding:clamp(22px,4vw,34px); border:1px solid #d9b95f; border-radius:22px;
-  color:#f7f3e9; background:radial-gradient(ellipse at 50% 0%,#173f82 0%,#0a1d43 62%,#07142e 100%);
-  box-shadow:0 18px 55px #02081766, inset 0 0 0 2px #f2cf7040;
-}
-#auth-screen.auth-card h1 { color:#ffe09a; text-shadow:0 2px 12px #e2ac3b55; }
-#auth-screen.auth-card > .subtle { color:#d7e2f5; }
-#auth-screen .auth-tabs { padding:5px; border:1px solid #d3ad4e; border-radius:13px; background:#061632; }
-#auth-screen .auth-tabs button { color:#e8d9b4; border-radius:9px; }
-#auth-screen .auth-tabs button[aria-selected="true"] { color:#10244a; background:linear-gradient(180deg,#ffe9ad,#d8a936); }
-#auth-screen .field { color:#f6e8c5; }
-#auth-screen .field input { color:#14264b; background:#fffdf8; border-color:#d5b45e; }
-#auth-screen .remember-login { color:#f6e4b5; }
-#auth-screen .auth-form > button[type="submit"] { color:#10244a; background:linear-gradient(180deg,#ffe6a0,#dba82f); border:1px solid #fff0bd; box-shadow:0 5px 14px #0005; }
-#auth-screen .auth-links .auth-link { color:#ffdc82; }
-#auth-screen .auth-legal-links { border-top:1px solid #c69c3d; }
-#auth-screen .auth-legal-links button { color:#ffda79; }
-.menu-button, .menu-button:hover:not(:disabled), .menu-button[aria-expanded="true"] { transform:none!important; box-shadow:none!important; filter:none!important; }
-.menu-button:active { transform:none!important; }
-.menu-dropdown { touch-action:pan-y; overscroll-behavior:contain; }
-.menu-option { touch-action:manipulation; -webkit-tap-highlight-color:transparent; }
-.menu-panel-close { top:7.2%; right:3.4%; width:14%; height:8%; z-index:5; cursor:pointer; touch-action:manipulation; }
-.new-year-dialog { position:fixed; inset:50% auto auto 50%; transform:translate(-50%,-50%); margin:0; }
-.new-year-close { top:7.5%; right:2.5%; width:11.5%; height:auto; aspect-ratio:1; z-index:10; cursor:pointer; touch-action:manipulation; }
-@media (hover:hover) and (pointer:fine) {
-  .menu-option:hover { filter:brightness(1.03); }
-}
-@media(max-width:560px) {
- #auth-screen.auth-card { width:calc(100% - 24px); margin:16px auto; padding:22px 18px; }
- .maintenance-user-row { grid-template-columns:24px minmax(0,1fr); }
- .maintenance-user-row small { grid-column:2; }
- .menu-panel-close { top:7.2%; right:3.4%; width:14%; height:8%; }
- .new-year-close { top:7.5%; right:2.5%; width:11.5%; }
-}
-
-/* Fundo da tela de acesso: mantém a arte visível e posiciona o painel abaixo dela. */
-body:has(#site-header.auth-mode) {
-  display: flex;
-  min-height: 100vh;
-  min-height: 100svh;
-  flex-direction: column;
-  background-color: #081b3c;
-  background-image: url('/assets/new-year-background-2027.webp');
-  background-repeat: no-repeat;
-  background-position: center top;
-  background-size: 100% auto;
-  background-attachment: fixed;
-}
-body:has(#site-header.auth-mode) #site-header {
-  flex: 0 0 auto;
-  min-height: 0;
-  padding: 0;
-}
-body:has(#site-header.auth-mode) #site-header .header-inner { min-height: 0; }
-body:has(#site-header.auth-mode) > main {
-  display: flex;
-  flex: 1 0 auto;
-  flex-direction: column;
-  width: 100%;
-  padding: 0 0 clamp(16px, 3vh, 30px);
-}
-body:has(#site-header.auth-mode) #auth-screen.auth-card {
-  flex: 0 0 auto;
-  width: min(calc(100% - 28px), 470px);
-  margin: auto auto 0;
-  background: linear-gradient(155deg, rgb(7 25 57 / 88%), rgb(5 17 40 / 93%));
-  border: 1px solid #e2bd60;
-  box-shadow: 0 18px 55px rgb(0 0 0 / 48%), inset 0 0 0 1px rgb(255 224 154 / 14%);
-  backdrop-filter: blur(6px);
-}
-@media (max-width: 560px) {
-  body:has(#site-header.auth-mode) {
-    background-size: auto 100svh;
-    background-position: center top;
-    background-attachment: scroll;
-  }
-  body:has(#site-header.auth-mode) > main { padding-bottom: max(14px, env(safe-area-inset-bottom)); }
-  body:has(#site-header.auth-mode) #auth-screen.auth-card {
-    width: calc(100% - 24px);
-    margin-top: auto;
-    padding: 20px 17px;
-  }
-}
-
     .admin-user-search { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 14px; }
     .admin-user-search input { flex: 1 1 280px; min-width: 0; }
     .admin-user-search-count { color: var(--muted); font-size: .88rem; }
@@ -858,25 +753,53 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
     .recommitment-art-countdown span { display: flex; flex-direction: column; align-items: center; line-height: 1; }
     .recommitment-art-countdown b { font-size: min(4.4vw, 34px); font-size: 4.8cqw; font-variant-numeric: tabular-nums; text-shadow: 0 2px 0 #0a1f44; }
     .recommitment-art-countdown small { margin-top: 3%; color: #fff; font-size: min(1.6vw, 12px); font-size: 1.7cqw; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
-      #tutorial-dialog { width: min(92vw, 460px); border: 0; border-radius: 14px; padding: 0; color: #111; background: #fff; }
+  
+/* ===== Redesign mobile-first (dark) ===== */
+:root{
+  color-scheme:dark;
+  --bg:#090d16; --surface:#111827; --surface-2:#172236;
+  --line:rgba(148,163,184,.16);
+  --blue:#3b82f6; --blue-dim:#1e40af;
+  --gold:#e8c46a; --text:#e5ecf7; --muted:#8c9bb3;
+  --radius:14px; --tap:48px;
+}
+html,body{background:var(--bg)!important;color:var(--text);}
+body{margin:0;min-width:0;overflow-x:hidden;font-variant-numeric:tabular-nums;}
+body:has(#site-header.auth-mode){background-color:var(--bg)!important;background-image:none!important;}
+body:has(#quick-actions:not([hidden])){background-image:none!important;}
+body:has(#quick-actions:not([hidden])):not(:has(#withdrawal-screen:not([hidden]))) {
+  background-image:radial-gradient(circle at 50% 0%,rgba(59,130,246,.10),transparent 60%)!important;
+}
+.card,.admin-section{background:var(--surface)!important;border-color:var(--line)!important;color:var(--text);}
+.header-inner{width:100%;max-width:none;margin:0;padding:0 14px;display:flex;align-items:center;justify-content:space-between;gap:10px;}
+#site-header{background:var(--surface)!important;border-bottom:1px solid var(--line)!important;padding:10px 0!important;box-shadow:none!important;position:sticky;top:0;z-index:30;}
+#site-header.auth-mode{background:var(--bg)!important;border:0!important;}
+.brand-logo{height:34px!important;max-width:120px!important;}
+.account-name{max-width:110px!important;color:var(--text)!important;}
+.header-balance{background:var(--surface-2)!important;border:1px solid var(--line)!important;border-radius:var(--radius)!important;padding:8px 12px!important;}
+.header-balance .balance{color:#fff!important;font-weight:700;}
+.header-balance .label{color:var(--muted)!important;}
+.menu-option,.quick-action{min-height:var(--tap);}
+@media (max-width:560px){
+  .quick-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding:10px 12px calc(10px + env(safe-area-inset-bottom));background:rgba(9,13,22,.96)!important;border-top:1px solid var(--line)!important;box-shadow:none!important;}
+  .quick-action{background:var(--surface-2)!important;border:1px solid var(--line)!important;color:var(--text)!important;border-radius:12px!important;font-size:.78rem!important;padding:8px 4px!important;}
+  .quick-action[data-menu-action="Comprar posições"]{background:var(--blue)!important;border-color:var(--blue)!important;color:#fff!important;}
+  .quick-action[data-menu-action="Total de posições"]{color:var(--gold)!important;}
+}
+.support-whatsapp{bottom:calc(92px + env(safe-area-inset-bottom))!important;}
+    #tutorial-dialog { width: min(92vw, 460px); border: 0; border-radius: 14px; padding: 0; color: var(--ink); background: #fff; }
     #tutorial-dialog::backdrop { background: rgba(10, 20, 40, .6); }
     .tutorial-body { padding: 20px; }
-    .tutorial-progress { margin: 0 0 8px; color: #667085; font-size: .85rem; }
+    .tutorial-progress { margin: 0 0 8px; color: var(--muted); font-size: .85rem; }
     .tutorial-body h2 { margin: 0 0 10px; font-size: 1.2rem; }
     .tutorial-body ol { margin: 0 0 14px; padding-left: 20px; line-height: 1.5; }
     .tutorial-body p { line-height: 1.5; }
     .tutorial-nav { display: flex; gap: 8px; justify-content: space-between; margin-top: 16px; }
-    .tutorial-nav button { flex: 1; min-height: 44px; border-radius: 10px; border: 1px solid #cbd9ef; background: #fff; color: #111; font-weight: 700; }
-    .tutorial-nav button.primary { background: #1d4ed8; color: #fff; border-color: #1d4ed8; }
+    .tutorial-nav button { flex: 1; min-height: 44px; border-radius: 10px; border: 1px solid #cbd9ef; background: #fff; color: var(--ink); font-weight: 700; }
+    .tutorial-nav button.primary { background: var(--blue); color: #fff; border-color: var(--blue); }
     .tutorial-nav button:disabled { opacity: .4; }
 </style>
   <link rel="preload" as="image" href="/assets/amigos-de-fe.png">
-  <link rel="preload" as="image" href="/assets/menu-button-2027.png">
-  <link rel="preload" as="image" href="/assets/menu-panel-2027.png">
-  <link rel="preload" as="image" href="/assets/action-buy-2027.png">
-  <link rel="preload" as="image" href="/assets/action-total-2027.png">
-  <link rel="preload" as="image" href="/assets/action-recommitment-2027.png">
-  <link rel="preload" as="image" href="/assets/new-year-background-2027.webp">
 </head>
 <body>
   <div id="maintenance-screen" class="maintenance-screen" role="alertdialog" aria-modal="true" aria-labelledby="maintenance-title" hidden>
@@ -891,16 +814,6 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       <div id="brand-block" class="brand-block" hidden>
         <img class="brand-logo" src="/assets/amigos-de-fe.png" alt="Amigos de Fé">
       </div>
-      <article id="header-balance" class="header-balance" aria-label="Saldo total" hidden>
-        <p class="label">Saldo total</p>
-        <div class="header-balance-value">
-          <div class="balance">R$ <span id="balance">0,00</span></div>
-          <button id="balance-visibility" class="balance-visibility" type="button" aria-label="Ocultar saldo" aria-pressed="false" aria-controls="balance">
-            <svg viewBox="0 0 24 24" aria-hidden="true" data-balance-eye-open><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"></path><circle cx="12" cy="12" r="3"></circle></svg>
-            <svg viewBox="0 0 24 24" aria-hidden="true" data-balance-eye-closed hidden><path d="m3 3 18 18M10.6 10.6a2 2 0 0 0 2.8 2.8"></path><path d="M9.9 5.2A10.7 10.7 0 0 1 12 5c6.4 0 10 7 10 7s-3.6 7-10 7a10 10 0 0 1-4-.8M6.2 6.2C3.5 8 2 12 2 12s.5 1 1.5 2.3"></path></svg>
-          </button>
-        </div>
-      </article>
       <div id="account-actions" class="account-actions" hidden>
         <span id="account-name" class="account-name"></span>
         <button id="logout-button" class="secondary small" type="button">Sair</button>
@@ -915,21 +828,105 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         <span class="menu-bars" aria-hidden="true"><span></span><span></span><span></span></span>
       </button>
       <div id="menu-dropdown" class="menu-dropdown" role="menu" hidden>
-        <button id="menu-panel-close" class="menu-panel-close" type="button" aria-label="Fechar menu" title="Fechar menu"></button>
+        <button id="menu-drawer-close" class="menu-drawer-close" type="button" aria-label="Fechar menu">Fechar</button>
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Comprar posições">Comprar posições</button>
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Total de posições">Total de posições</button>
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Filas">Filas</button>
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Saques" data-lock-label="Verificando saques" disabled>Saques — verificando</button>
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Recompromisso">Recompromisso</button>
+        <button class="menu-option" type="button" role="menuitem" data-menu-action="Tutorial">Tutorial</button>
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Histórico">Histórico</button>
-        <button class="menu-option" type="button" role="menuitem" data-menu-action="Tutorial" style="top:88.5%">Tutorial</button>
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Link de indicação">Link de indicação</button>
         <button id="download-app-menu-option" class="menu-option" type="button" role="menuitem">abaixar aplicativo</button>
       </div>
     </div>
+    <section id="status-hub" class="status-hub" aria-label="Resumo da conta" hidden>
+      <article class="status-card status-card--primary" data-status-balance-hidden>
+        <p class="status-label">Saldo total</p>
+        <p class="status-value">R$ <span id="status-balance">0,00</span></p>
+      </article>
+      <article id="header-balance" class="header-balance" aria-label="Saldo total" hidden>
+        <p class="label">Saldo total</p>
+        <div class="header-balance-value">
+          <div class="balance">R$ <span id="balance">0,00</span></div>
+          <button id="balance-visibility" class="balance-visibility" type="button" aria-label="Ocultar saldo" aria-pressed="false" aria-controls="balance">
+            <svg viewBox="0 0 24 24" aria-hidden="true" data-balance-eye-open><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+            <svg viewBox="0 0 24 24" aria-hidden="true" data-balance-eye-closed hidden><path d="m3 3 18 18M10.6 10.6a2 2 0 0 0 2.8 2.8"></path><path d="M9.9 5.2A10.7 10.7 0 0 1 12 5c6.4 0 10 7 10 7s-3.6 7-10 7a10 10 0 0 1-4-.8M6.2 6.2C3.5 8 2 12 2 12s.5 1 1.5 2.3"></path></svg>
+          </button>
+        </div>
+      </article>
+      <div class="status-grid">
+        <article class="status-card">
+          <p class="status-label">Posições hoje</p>
+          <p class="status-value"><span id="status-daily">0</span><small>/<span id="status-daily-limit">15</span></small></p>
+        </article>
+        <article class="status-card">
+          <p class="status-label">Falta para o domingo (recompromisso)</p>
+          <p class="status-value status-text" id="status-recommitment">—</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="hero-banner" aria-label="Amigos de Fé">
+      <img class="hero-logo" src="/assets/amigos-de-fe.png" alt="Amigos de Fé">
+      <p class="hero-tag">Juntos<br>na <span>Fé,</span><br>sempre!</p>
+    </section>
+    <section class="products" aria-label="Nossos produtos">
+      <div class="products-head"><h2>Nossos Produtos</h2><button type="button" class="products-more" id="products-more-button">Ver todos ›</button></div>
+      <div class="products-grid">
+        <article class="product-card">
+          <span class="product-star" aria-hidden="true">★</span>
+          <p class="product-price">R$ 5,00</p><p class="product-unit">1 Posição</p>
+          <button class="product-buy" type="button" data-buy-trigger="5">Comprar</button>
+        </article>
+        <article class="product-card">
+          <span class="product-star" aria-hidden="true">★</span>
+          <p class="product-price">R$ 10,00</p><p class="product-unit">1 Posição</p>
+          <button class="product-buy" type="button" data-buy-trigger="10">Comprar</button>
+        </article>
+      </div>
+    </section>
+
+    <button id="wa-float-button" class="wa-float" type="button" aria-label="Abrir grupos de WhatsApp" aria-haspopup="dialog" aria-controls="wa-groups-dialog">
+      <svg viewBox="0 0 24 24" aria-hidden="true" width="26" height="26" fill="currentColor"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2Zm0 18a8 8 0 0 1-4.1-1.1l-.3-.2-3 .8.8-2.9-.2-.3A8 8 0 1 1 12 20Zm4.4-6c-.2-.1-1.4-.7-1.6-.8s-.4-.1-.6.1l-.7.8c-.1.2-.3.2-.5.1-1.3-.6-2.2-1.4-2.9-2.7-.2-.3.2-.4.5-1 .1-.2 0-.4 0-.5l-.7-1.6c-.2-.4-.3-.4-.6-.4h-.5c-.2 0-.5.1-.7.3-.3.3-.9.9-.9 2.1s.9 2.3 1 2.4c.1.2 1.8 2.8 4.4 3.9 1.6.7 2.2.7 3 .6.5-.1 1.4-.6 1.6-1.1.2-.6.2-1 .1-1.1-.1-.1-.3-.2-.5-.3Z"/></svg>
+    </button>
+    <dialog id="shop-dialog" class="shop-dialog" aria-labelledby="shop-title">
+      <div class="shop-head"><h2 id="shop-title">Nossos Produtos</h2><button id="shop-close" class="secondary wa-dialog-close" type="button">Fechar</button></div>
+      <div class="shop-grid">
+        <article class="product-card">
+          <span class="product-star" aria-hidden="true">★</span>
+          <p class="product-price">R$ 5,00</p><p class="product-unit">1 posição</p>
+          <button class="product-buy" type="button" data-shop-qty="1">Comprar</button>
+        </article>
+        <article class="product-card">
+          <span class="product-star" aria-hidden="true">★</span>
+          <p class="product-price">R$ 10,00</p><p class="product-unit">2 posições</p>
+          <button class="product-buy" type="button" data-shop-qty="2">Comprar</button>
+        </article>
+        <article class="product-card">
+          <span class="product-star" aria-hidden="true">★</span>
+          <p class="product-price">R$ 15,00</p><p class="product-unit">3 posições</p>
+          <button class="product-buy" type="button" data-shop-qty="3">Comprar</button>
+        </article>
+      </div>
+    </dialog>
+    <dialog id="wa-groups-dialog" class="wa-dialog" aria-labelledby="wa-groups-title">
+      <h2 id="wa-groups-title">Grupos Amigos de Fé</h2>
+      <p class="wa-dialog-text">Escolha o grupo que deseja abrir:</p>
+      <a class="wa-group-link" href="https://chat.whatsapp.com/IbePPcLDrRHERRBxu5A9g1?s=cl&amp;p=a&amp;iam=2" target="_blank" rel="noopener noreferrer">
+        <span class="wa-group-title">Grupo de membros</span><span class="wa-group-sub">Conversas e avisos da comunidade</span>
+      </a>
+      <a class="wa-group-link" href="https://chat.whatsapp.com/CuVzxEjg7e1JijKLXTS0by?s=cl&amp;p=a&amp;iam=2" target="_blank" rel="noopener noreferrer">
+        <span class="wa-group-title">Grupo de comprovantes</span><span class="wa-group-sub">Envio de comprovantes de pagamento</span>
+      </a>
+      <a id="wa-groups-support" class="wa-group-link" href="#" target="_blank" rel="noopener noreferrer" hidden>
+        <span class="wa-group-title">Suporte</span><span class="wa-group-sub">Atendimento direto</span>
+      </a>
+      <button id="wa-groups-close" class="secondary wa-dialog-close" type="button">Fechar</button>
+    </dialog>
     <section id="auth-screen" class="card auth-card" aria-labelledby="auth-title">
       <h1 id="auth-title">Acesse sua conta</h1>
-      <p class="subtle">Entre ou crie sua conta para salvar sua simulação.</p>
+      <p class="subtle">Entre ou crie sua conta para acessar seu painel.</p>
       <div class="auth-tabs" role="tablist" aria-label="Acesso à conta">
         <button id="login-tab" type="button" role="tab" aria-selected="true" aria-controls="login-form">Entrar</button>
         <button id="register-tab" type="button" role="tab" aria-selected="false" aria-controls="register-form">Criar conta</button>
@@ -949,6 +946,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
           </span>
         </div>
         <label class="remember-login"><input id="remember-login" name="rememberMe" type="checkbox" value="true"> Manter minha sessão neste aparelho</label>
+        <label class="remember-login"><input id="remember-email" type="checkbox"> Lembrar meu e-mail neste aparelho</label>
         <button type="submit">Entrar</button>
         <div class="auth-links">
           <button id="forgot-password-button" class="auth-link" type="button">Esqueci a senha</button>
@@ -1009,34 +1007,51 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       </form>
       <p id="auth-message" class="auth-message" role="alert" aria-live="polite"></p>
       <nav class="auth-legal-links" aria-label="Informações legais">
-        <button type="button" data-legal="privacy">Política de Privacidade</button>
         <button type="button" data-legal="terms">Termos de Uso</button>
-        <button type="button" data-legal="cookies">Cookies</button>
+        <button type="button" data-legal="privacy">Política de Privacidade</button>
+        <button type="button" data-legal="cookies">Política de Cookies</button>
       </nav>
     </section>
 
     <dialog id="legal-dialog" class="legal-dialog" aria-labelledby="legal-title">
       <h2 id="legal-title">Informações legais</h2>
-      <section data-legal-content="privacy" hidden>
-        <h3>Política de Privacidade</h3>
-        <p>O Amigos de Fé utiliza os dados informados no cadastro e os dados gerados pelo uso da conta para autenticar o acesso, manter o funcionamento das funcionalidades e prestar suporte.</p>
-        <h3>Dados tratados</h3><p>Podem ser tratados nome, e-mail, CPF, telefone, chave Pix informada pelo usuário, dados de conta, registros de posições, solicitações e histórico operacional. Senhas não são armazenadas em texto puro: o servidor mantém um hash derivado com salt.</p>
-        <h3>Armazenamento e compartilhamento</h3><p>Os dados são armazenados no ambiente de servidor configurado pelo operador e, quando habilitado, no Supabase utilizado pelo serviço. Não vendemos dados pessoais. Dados podem ser processados por provedores técnicos necessários à hospedagem, banco de dados e envio de mensagens de recuperação.</p>
-        <h3>Permissões</h3><p>O site não solicita automaticamente acesso à câmera, microfone, contatos ou localização. O navegador pode solicitar permissões apenas se uma funcionalidade futura e explícita exigir. Links externos, como suporte por WhatsApp e download, abrem serviços de terceiros sujeitos às próprias políticas.</p>
-        <h3>Direitos e contato</h3><p>O usuário pode solicitar informações, correção ou exclusão de dados por meio do suporte disponibilizado no aplicativo, observadas obrigações legais e a necessidade de manter registros operacionais legítimos.</p>
-      </section>
       <section data-legal-content="terms" hidden>
         <h3>Termos de Uso</h3>
-        <p>Ao criar uma conta ou utilizar o Amigos de Fé, o usuário concorda em fornecer informações corretas, proteger suas credenciais e utilizar o serviço de forma lícita.</p>
-        <h3>Conta e segurança</h3><p>O usuário é responsável pela segurança do aparelho e por não compartilhar sua sessão. O acesso pode ser suspenso em caso de uso indevido, tentativa de fraude ou violação das regras da plataforma.</p>
-        <h3>Funcionamento</h3><p>As funcionalidades, saldos, posições, filas, histórico e recompromissos são regidos pelas regras apresentadas dentro do próprio aplicativo e podem ser atualizados para corrigir erros ou melhorar o serviço.</p>
-        <h3>Limites</h3><p>Não utilize o aplicativo para atividades ilegais, acesso não autorizado, interferência nos sistemas ou envio de informações de terceiros sem autorização. O serviço é fornecido conforme disponibilidade técnica, sem garantia de funcionamento ininterrupto.</p>
+        <p>Ao criar uma conta e usar o Amigos de Fé, você concorda com estes termos. Informe dados verdadeiros no cadastro e mantenha sua senha em sigilo.</p>
+        <h3>Sua conta</h3>
+        <p>Cada conta é pessoal. Você responde pelo uso da sua senha e pelo aparelho em que estiver conectado. Se perceber acesso indevido, troque a senha e fale com o suporte.</p>
+        <h3>Posições e filas</h3>
+        <p>Você compra posições de R$ 5,00 ou de R$ 10,00, com limite de 15 posições por dia. Cada posição entra na fila correspondente, na ordem de aprovação do pagamento. A fila inicial é seguida pela retroalimentação, conforme as regras exibidas no aplicativo.</p>
+        <h3>Pagamentos e aprovação</h3>
+        <p>Os pagamentos são feitos por Pix, pelo QR Code ou pelo código copia e cola exibidos na tela. Cada compra só entra na fila depois de aprovada pela administração.</p>
+        <h3>Recompromisso</h3>
+        <p>O recompromisso é o pagamento periódico exibido na área de Recompromisso, no valor e no dia da semana definidos pela administração. A contagem regressiva mostra o tempo até o próximo domingo, às 00:00 (horário de Brasília).</p>
+        <h3>Saques</h3>
+        <p>O valor mínimo de saque é R$ 30,00 e o máximo é R$ 100,00. Há taxa de 6% sobre o valor solicitado, e o prazo de pagamento é de 24 a 48 horas. Enquanto sua posição for a primeira da retroalimentação, o saque fica bloqueado e o aplicativo informa o motivo.</p>
+        <h3>Indicações</h3>
+        <p>Pelo seu link de indicação, quem se cadastra e faz a primeira compra aprovada pode gerar bônus para você, quando essa condição estiver ativa na administração.</p>
+        <h3>Uso adequado</h3>
+        <p>Não use o aplicativo para atividades ilegais, para acessar contas de terceiros ou para interferir no sistema. O acesso pode ser suspenso em caso de uso indevido ou tentativa de fraude.</p>
+      </section>
+      <section data-legal-content="privacy" hidden>
+        <h3>Política de Privacidade</h3>
+        <p>Coletamos os dados que você informa no cadastro: nome, e-mail, CPF, telefone e chave Pix. Também registramos o que acontece na sua conta: saldo, posições, filas, pagamentos, recompromissos, saques e histórico.</p>
+        <h3>Para que usamos</h3>
+        <p>Para entrar na sua conta, mostrar seu saldo e suas operações, processar compras e saques, enviar códigos de recuperação de senha e prestar suporte pelo WhatsApp.</p>
+        <h3>Sua senha</h3>
+        <p>Sua senha não é guardada em texto puro. O sistema guarda apenas uma versão protegida (hash com sal).</p>
+        <h3>O que fica no seu aparelho</h3>
+        <p>O navegador não guarda seu saldo nem outros dados da conta. Só guarda o e-mail, se você marcar "Lembrar meu e-mail neste aparelho". Você pode desmarcar a qualquer momento.</p>
+        <h3>Compartilhamento</h3>
+        <p>Não vendemos seus dados. Eles são tratados apenas por fornecedores necessários para hospedagem, banco de dados e envio de e-mails.</p>
+        <h3>Seus direitos</h3>
+        <p>Você pode pedir informações, correção ou exclusão dos seus dados pelo suporte, respeitadas as obrigações legais e os registros operacionais necessários.</p>
       </section>
       <section data-legal-content="cookies" hidden>
         <h3>Política de Cookies</h3>
-        <p>O serviço utiliza um cookie técnico chamado <strong>sid</strong> para manter a sessão autenticada. Esse cookie é HttpOnly e SameSite=Lax. Quando a opção de manter sessão é marcada, o cookie recebe duração estendida; caso contrário, é um cookie de sessão do navegador.</p>
-        <p>O site também pode utilizar armazenamento local do navegador para lembrar o e-mail quando essa opção for ativada. Não há instalação de cookies publicitários ou rastreadores de anúncios pelo código desta versão.</p>
-        <p>O usuário pode apagar cookies e dados do site nas configurações do navegador. Isso poderá encerrar a sessão e exigir novo login.</p>
+        <p>Usamos um cookie técnico chamado <strong>sid</strong> para manter você conectado. Ele é protegido (HttpOnly) e não é usado para publicidade.</p>
+        <p>Se você marcar "Manter minha sessão neste aparelho", o cookie fica salvo por até 30 dias. Caso contrário, ele expira quando você fechar o navegador.</p>
+        <p>Você pode apagar cookies nas configurações do navegador; isso encerra a sua sessão.</p>
       </section>
       <button class="legal-close" type="button" id="legal-close">Fechar</button>
     </dialog>
@@ -1135,7 +1150,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         <ul class="withdrawal-rules">
           <li><span aria-hidden="true">●</span> Valor mínimo para saque: R$ 30,00</li>
           <li><span aria-hidden="true">●</span> Valor máximo para saque: R$ 100,00</li>
-          <li><span aria-hidden="true">●</span> Tempo de espera para saque: 24 a 48 horas (referência simulada)</li>
+          <li><span aria-hidden="true">●</span> Tempo de espera para saque: 24 a 48 horas</li>
           <li><span aria-hidden="true">●</span> Taxa de saque: 6%</li>
         </ul>
       </div>
@@ -1143,7 +1158,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
 
     <a id="support-whatsapp" class="support-whatsapp" href="#" target="_blank" rel="noopener noreferrer" hidden>
       <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2Zm0 18a8 8 0 0 1-4.1-1.1l-.3-.2-3 .8.8-2.9-.2-.3A8 8 0 1 1 12 20Zm4.4-6c-.2-.1-1.4-.7-1.6-.8s-.4-.1-.6.1l-.7.8c-.1.2-.3.2-.5.1-1.3-.6-2.2-1.4-2.9-2.7-.2-.3.2-.4.5-1 .1-.2 0-.4 0-.5l-.7-1.6c-.2-.4-.3-.4-.6-.4h-.5c-.2 0-.5.1-.7.3-.3.3-.9.9-.9 2.1s.9 2.3 1 2.4c.1.2 1.8 2.8 4.4 3.9 1.6.7 2.2.7 3 .6.5-.1 1.4-.6 1.6-1.1.2-.6.2-1 .1-1.1-.1-.1-.3-.2-.5-.3Z"/></svg>
-      WhatsApp Suporte
+      <span class="support-whatsapp-label">WhatsApp Suporte</span>
     </a>
     <nav id="quick-actions" class="quick-actions" aria-label="Ações rápidas" hidden>
       <button class="quick-action" type="button" data-menu-action="Comprar posições">Comprar posições</button>
@@ -1412,6 +1427,26 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         </div>
         <p id="admin-recommitments-empty" class="admin-empty" hidden>Nenhum recompromisso pendente ou registrado.</p>
       </section>
+      <section id="admin-section-maintenance" class="admin-section" role="tabpanel" data-admin-section="maintenance" aria-labelledby="admin-title" hidden>
+        <h2>Modo de Manutenção</h2>
+        <p class="admin-section-description">Bloqueie o acesso dos usuários comuns e mantenha contas selecionadas disponíveis para testes.</p>
+        <div class="maintenance-admin-grid">
+          <div class="maintenance-control-card">
+            <div class="maintenance-status" aria-live="polite">
+              <span id="maintenance-status-dot" class="maintenance-status-dot"></span>
+              <span id="maintenance-status-text">Manutenção desativada</span>
+            </div>
+            <button id="maintenance-toggle" class="admin-tab maintenance-switch" type="button" aria-pressed="false">Ativar manutenção</button>
+          </div>
+          <div class="maintenance-user-tools">
+            <input id="maintenance-user-search" type="search" placeholder="Pesquisar usuário por nome ou e-mail" aria-label="Pesquisar usuários">
+            <button id="maintenance-liberar-todos" class="buy-dialog-close" type="button">Liberar todos</button>
+          </div>
+          <div id="maintenance-user-list" class="maintenance-user-list" aria-label="Usuários com acesso durante a manutenção"></div>
+          <button id="maintenance-save" type="button">Salvar alterações</button>
+          <p id="maintenance-admin-message" class="admin-message" role="status" aria-live="polite"></p>
+        </div>
+      </section>
       <section id="admin-section-referrals" class="admin-section" role="tabpanel" data-admin-section="referrals" aria-labelledby="admin-title" hidden>
         <h2>Links e indicações</h2>
         <button id="admin-own-referrals" class="buy-dialog-close" type="button">Meu link de indicação</button>
@@ -1427,41 +1462,20 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         </div>
         <p id="admin-referrals-empty" class="admin-empty" hidden>Nenhum usuário ou registro de indicação disponível.</p>
       </section>
-      <section id="admin-section-maintenance" class="admin-section" role="tabpanel" data-admin-section="maintenance" aria-labelledby="admin-title" hidden>
-        <h2>Modo de Manutenção</h2>
-        <p class="admin-section-description">Bloqueia o acesso de todos, exceto o ADM e as contas marcadas na lista abaixo.</p>
-        <div class="maintenance-admin-grid">
-          <div class="maintenance-control-card">
-            <div class="maintenance-status" aria-live="polite">
-              <span id="maintenance-status-dot" class="maintenance-status-dot"></span>
-              <span id="maintenance-status-text">Manutenção desativada</span>
-            </div>
-            <button id="maintenance-toggle" class="admin-tab maintenance-switch" type="button" aria-pressed="false">Ativar manutenção</button>
-          </div>
-          <div class="maintenance-user-tools">
-            <input id="maintenance-user-search" type="search" placeholder="Pesquisar usuário por nome ou e-mail" aria-label="Pesquisar usuários">
-            <button id="maintenance-liberar-todos" class="buy-dialog-close" type="button">Liberar todos</button>
-          </div>
-          <div id="maintenance-user-list" class="maintenance-user-list" aria-label="Usuários liberados durante a manutenção"></div>
-          <button id="maintenance-save" type="button">Salvar alterações</button>
-          <p id="maintenance-admin-message" class="admin-message" role="status" aria-live="polite"></p>
-        </div>
-      </section>
       <section id="admin-section-designer-update" class="admin-section" role="tabpanel" data-admin-section="designer-update" aria-labelledby="admin-title" hidden>
         <h2>Atualização do designer</h2>
-        <p class="admin-section-description">Publique o novo visual para todos, agende uma data ou aplique somente a contas escolhidas.</p>
+        <p class="admin-section-description">Publique o novo visual sem alterar filas, saldos ou regras do aplicativo. A mudança entra após a próxima atualização da página.</p>
         <p id="designer-update-current" class="delivery-note">Carregando configuração...</p>
         <form id="designer-update-form" class="admin-pix-form">
           <label class="field" for="designer-update-mode">Quem receberá o novo designer?
             <select id="designer-update-mode" name="mode">
               <option value="all">Todos os usuários</option>
               <option value="targeted">Somente usuários escolhidos</option>
-              <option value="off">Desativar atualização</option>
             </select>
           </label>
           <label class="field" for="designer-update-emails">E-mails dos usuários escolhidos
-            <textarea id="designer-update-emails" class="admin-pix-copy-input" rows="3" placeholder="usuario@exemplo.com, outro@exemplo.com"></textarea>
-            <span class="field-hint">Separe vários e-mails por vírgula, espaço ou quebra de linha. Use no modo individual.</span>
+            <textarea id="designer-update-emails" class="admin-pix-copy-input" rows="3" placeholder="usuario@exemplo.com, outro@exemplo.com" aria-describedby="designer-update-emails-help"></textarea>
+            <span id="designer-update-emails-help" class="field-hint">Separe vários e-mails por vírgula, espaço ou quebra de linha. Use apenas no modo individual.</span>
           </label>
           <label class="field" for="designer-update-scheduled-at">Agendar para todos (opcional)
             <input id="designer-update-scheduled-at" type="datetime-local">
@@ -1469,7 +1483,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
           </label>
           <div class="maintenance-user-tools">
             <button type="submit">Publicar atualização</button>
-            <button id="designer-update-disable" class="buy-dialog-close" type="button">Desativar atualização</button>
+            <button id="designer-update-disable" class="buy-dialog-close" type="button">Desativar atualização global</button>
           </div>
         </form>
         <p id="designer-update-message" class="admin-message" role="status" aria-live="polite"></p>
@@ -1675,6 +1689,338 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       transform: rotate(180deg);
     }
   }
+
+/* Legibilidade: rótulos e inputs no dark */
+.field{color:#cbd5e1!important;}
+.field input,.field select{background:var(--surface-2)!important;color:var(--text)!important;border-color:var(--line)!important;}
+.field input::placeholder{color:var(--muted);}
+.auth-tabs button{color:var(--muted)!important;}
+.auth-tabs button[aria-selected="true"]{background:var(--blue-dim)!important;color:#fff!important;}
+
+/* ===== Etapa 2: navegação, dock com ícones, área central ===== */
+.main-menu{margin:0!important;}
+
+@media (max-width:560px){
+  .menu-button{width:auto!important;height:auto!important;min-height:var(--tap)!important;min-width:var(--tap);padding:0 14px!important;flex-direction:row!important;gap:8px;border-radius:12px;border:1px solid var(--line)!important;background:var(--surface)!important;background-image:none!important;color:var(--text)!important;}
+  .menu-button .menu-label{display:inline!important;font-size:.85rem;font-weight:650;}
+  .menu-button .menu-bars{display:grid!important;}
+  .menu-button .menu-bars span{background:var(--text);}
+  main{padding:14px 0 104px;}
+  .quick-action{display:flex!important;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-size:.72rem!important;line-height:1.1;white-space:normal!important;text-align:center;}
+  .quick-action::before{content:"";width:20px;height:20px;background:currentColor;-webkit-mask:var(--ico) center/contain no-repeat;mask:var(--ico) center/contain no-repeat;}
+  .quick-action[data-menu-action="Comprar posições"]{--ico:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M12 5v14M5 12h14'/%3E%3C/svg%3E");}
+  .quick-action[data-menu-action="Total de posições"]{--ico:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M4 19V5M4 19h16M8 15v-4M12 15V8M16 15v-6'/%3E%3C/svg%3E");}
+  .quick-action[data-menu-action="Recompromisso"]{--ico:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 12a9 9 0 0 1 15-6.7L21 8M21 3v5h-5M21 12a9 9 0 0 1-15 6.7L3 16M3 21v-5h5'/%3E%3C/svg%3E");}
+  .header-balance .balance{font-variant-numeric:tabular-nums;font-size:1.15rem!important;}
+  .balance-visibility{min-width:var(--tap);min-height:36px;}
+}
+
+.status-hub{display:grid;gap:12px;margin:0 0 18px;}
+.status-hub[hidden]{display:none;}
+.status-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;}
+.status-card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:14px;min-width:0;}
+.status-card--primary{background:linear-gradient(135deg,#172236,#111827);}
+.status-label{margin:0 0 6px;color:var(--muted);font-size:.78rem;}
+.status-value{margin:0;color:#fff;font-size:1.35rem;font-weight:700;font-variant-numeric:tabular-nums;}
+.status-value small{color:var(--muted);font-size:.8rem;font-weight:500;}
+.status-text{font-size:.95rem;font-weight:600;}
+
+/* ===== Etapa 4: menu como gaveta lateral (mobile) ===== */
+@media (max-width:560px){
+  #menu-dropdown.menu-dropdown{
+    position:fixed!important;top:0!important;left:0!important;bottom:0!important;right:auto!important;
+    transform:none!important;width:min(84vw,320px)!important;height:100dvh!important;aspect-ratio:auto!important;
+    max-height:none!important;margin:0!important;padding:72px 14px calc(18px + env(safe-area-inset-bottom))!important;
+    border:0!important;border-right:1px solid var(--line)!important;border-radius:0 18px 18px 0!important;
+    background:var(--surface)!important;background-image:none!important;
+    box-shadow:0 0 0 100vmax rgba(3,6,12,.62)!important;overflow-y:auto!important;
+    display:flex!important;flex-direction:column;gap:8px;z-index:200!important;
+  }
+  #menu-dropdown.menu-dropdown[hidden]{display:none!important;}
+  #menu-dropdown .menu-option,
+  #menu-dropdown .menu-option:nth-of-type(n),
+  #menu-dropdown .menu-option:nth-of-type(n):hover:not(:disabled){
+    position:relative!important;left:auto!important;top:auto!important;width:100%!important;height:auto!important;
+    min-height:var(--tap)!important;padding:12px 14px!important;margin:0!important;border:1px solid var(--line)!important;
+    border-radius:12px!important;background:var(--surface-2)!important;color:var(--text)!important;
+    font-size:.95rem!important;font-weight:600!important;text-align:left;box-shadow:none!important;
+  }
+  #menu-dropdown .menu-option[data-menu-action="Comprar posições"]{background:var(--blue)!important;border-color:var(--blue)!important;color:#fff!important;}
+  #menu-dropdown .menu-option[data-menu-action="Total de posições"]{color:var(--gold)!important;}
+  #menu-dropdown .menu-option[data-menu-action="Saques"]:disabled::after{position:static!important;display:inline-block;margin-left:8px;background:none!important;color:var(--muted)!important;font-size:.78rem!important;font-weight:500;}
+  #menu-dropdown .menu-option[data-menu-action="Saques"]:disabled{opacity:.6;}
+  #menu-dropdown .menu-panel-close{
+    position:absolute!important;top:14px!important;right:14px!important;left:auto!important;width:var(--tap)!important;height:var(--tap)!important;
+    border-radius:12px!important;background:var(--surface-2)!important;border:1px solid var(--line)!important;color:var(--text)!important;
+    font-size:0!important;display:grid;place-items:center;cursor:pointer;
+  }
+  #menu-dropdown .menu-panel-close::before{content:"";width:18px;height:18px;background:currentColor;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' stroke='%23000' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M6 6l12 12M18 6L6 18'/%3E%3C/svg%3E") center/contain no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' stroke='%23000' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M6 6l12 12M18 6L6 18'/%3E%3C/svg%3E") center/contain no-repeat;}
+  #menu-dropdown::before{content:"Menu";position:absolute;top:22px;left:18px;color:var(--text);font-size:1.05rem;font-weight:700;}
+}
+
+.menu-drawer-close{display:none;}
+@media (max-width:560px){
+  #menu-dropdown .menu-drawer-close{display:grid!important;place-items:center;position:absolute!important;top:14px!important;right:14px!important;width:auto!important;min-width:var(--tap)!important;height:var(--tap)!important;padding:0 14px!important;border-radius:12px!important;background:var(--surface-2)!important;border:1px solid var(--line)!important;color:var(--text)!important;font-size:.9rem!important;font-weight:650!important;min-height:var(--tap)!important;}
+  #menu-dropdown .menu-panel-close{display:none!important;}
+}
+
+/* ===== WhatsApp flutuante circular (padrão, acima do dock) ===== */
+.support-whatsapp{
+  position:fixed!important;z-index:40!important;right:14px!important;
+  bottom:calc(96px + env(safe-area-inset-bottom))!important;
+  width:46px;height:46px;min-height:46px;padding:0;border-radius:50%!important;
+  display:grid!important;place-items:center;background:#22c55e!important;color:#fff!important;
+  box-shadow:0 8px 22px rgb(0 0 0 / 35%);text-decoration:none;
+  transition:transform .15s ease,box-shadow .15s ease;
+}
+.support-whatsapp:hover{background:#1ebe5a!important;transform:translateY(-2px);}
+.support-whatsapp:focus-visible{outline:3px solid #fff;outline-offset:3px;}
+.support-whatsapp[hidden]{display:none!important;}
+.support-whatsapp svg{width:24px;height:24px;}
+.support-whatsapp-label{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;}
+@media (min-width:561px){ .support-whatsapp{bottom:calc(24px + env(safe-area-inset-bottom))!important;} }
+
+/* ===== Marca d'água discreta na área logada ===== */
+body:has(#quick-actions:not([hidden]))::before{
+  content:"";position:fixed;left:50%;top:50%;z-index:0;pointer-events:none;
+  width:min(78vw,360px);aspect-ratio:1;transform:translate(-50%,-50%);
+  background:url("/assets/amigos-de-fe.png") center/contain no-repeat;opacity:.06;
+  filter:grayscale(1) brightness(1.4);
+}
+body:has(#quick-actions:not([hidden])) > main,
+body:has(#quick-actions:not([hidden])) > header{position:relative;z-index:1;}
+
+/* ===== Tema claro da tela logada (referência Novo Design) ===== */
+body:has(#quick-actions:not([hidden])){
+  --bg:#eef3fb; --surface:#ffffff; --surface-2:#f4f7fc; --line:#dbe5f3;
+  --text:#0b1f4d; --muted:#5b6b86; --blue:#1d4ed8; --navy:#0b1f4d; --gold:#f5b92e;
+  background:linear-gradient(180deg,#e9f0fb,#f6f9ff 60%,#eef3fb)!important;
+  color:var(--text);
+}
+body:has(#quick-actions:not([hidden])) #site-header{
+  background:linear-gradient(110deg,#071a3b 0%,#123d88 70%,#0a2b62 100%)!important;
+  border:0!important;border-radius:0 0 22px 22px;padding:12px 0!important;
+  box-shadow:0 8px 24px rgb(11 31 77 / 22%)!important;
+}
+body:has(#quick-actions:not([hidden])) .header-inner{color:#fff;}
+body:has(#quick-actions:not([hidden])) .brand-logo{height:40px!important;}
+body:has(#quick-actions:not([hidden])) .account-name{color:#fff!important;}
+body:has(#quick-actions:not([hidden])) .account-actions .secondary{background:rgb(255 255 255 / 14%)!important;color:#fff!important;border:1px solid rgb(255 255 255 / 25%);border-radius:999px;}
+body:has(#quick-actions:not([hidden])) #account-actions{background:rgb(255 255 255 / 10%);border:1px solid rgb(255 255 255 / 20%);border-radius:999px;padding:4px 6px 4px 12px;}
+body:has(#quick-actions:not([hidden])) main{padding:18px 16px 170px;max-width:560px;margin:0 auto;display:flex;flex-direction:column;gap:14px;}
+
+/* Saldo em card dourado/azul */
+body:has(#quick-actions:not([hidden])) #header-balance{
+  order:1;justify-self:stretch;display:flex;align-items:center;justify-content:space-between;gap:12px;
+  background:linear-gradient(120deg,#071a3b 0%,#0f3280 100%)!important;border:0!important;border-radius:18px!important;
+  padding:16px 18px!important;box-shadow:0 10px 26px rgb(11 31 77 / 28%);color:#fff;
+}
+body:has(#quick-actions:not([hidden])) #header-balance .label{color:#c9d8f2!important;font-size:.85rem!important;}
+body:has(#quick-actions:not([hidden])) #header-balance .balance{color:#fff!important;font-size:2.1rem!important;font-weight:800;}
+body:has(#quick-actions:not([hidden])) #header-balance .balance #balance{color:#f7c44a;}
+body:has(#quick-actions:not([hidden])) .balance-visibility{background:rgb(255 255 255 / 12%)!important;border:1px solid rgb(255 255 255 / 25%)!important;color:#fff!important;border-radius:999px!important;width:44px;height:44px;}
+body:has(#quick-actions:not([hidden])) .header-balance-value{display:flex;align-items:center;gap:10px;}
+body:has(#quick-actions:not([hidden])) .status-hub{display:grid;gap:12px;margin:0;}
+body:has(#quick-actions:not([hidden])) .status-grid{grid-template-columns:1fr 1fr;}
+body:has(#quick-actions:not([hidden])) .status-card{background:var(--surface);border:1px solid var(--line);border-radius:16px;box-shadow:0 4px 14px rgb(11 31 77 / 6%);}
+body:has(#quick-actions:not([hidden])) .status-label{color:var(--muted);}
+body:has(#quick-actions:not([hidden])) .status-value{color:var(--text);}
+
+/* Menu em pílula à direita */
+body:has(#quick-actions:not([hidden])) #menu-container{align-self:flex-end;margin:0!important;}
+body:has(#quick-actions:not([hidden])) .menu-button{width:auto!important;min-height:44px!important;border-radius:999px!important;background:var(--surface)!important;border:1px solid var(--line)!important;color:var(--navy)!important;box-shadow:0 4px 12px rgb(11 31 77 / 8%);padding:0 16px!important;}
+body:has(#quick-actions:not([hidden])) .menu-button .menu-label{display:inline!important;font-weight:700;color:var(--navy);}
+body:has(#quick-actions:not([hidden])) .menu-button .menu-bars span{background:var(--navy);}
+
+/* Banner */
+.hero-banner{position:relative;overflow:hidden;min-height:150px;border-radius:20px;padding:20px;display:flex;flex-direction:column;justify-content:space-between;background:radial-gradient(circle at 75% 25%,#1f56d8 0%,#0b2a72 45%,#071a3b 100%);box-shadow:0 12px 28px rgb(11 31 77 / 26%);}
+.hero-logo{width:130px;height:auto;filter:drop-shadow(0 2px 6px #0007);}
+.hero-tag{align-self:flex-end;margin:0;text-align:right;color:#fff;font-size:1.35rem;font-weight:800;line-height:1.15;font-style:italic;}
+.hero-tag span{color:#f7c44a;}
+body:not(:has(#quick-actions:not([hidden]))) .hero-banner{display:none;}
+
+/* Produtos */
+.products{display:flex;flex-direction:column;gap:12px;}
+.products-head{display:flex;align-items:center;justify-content:space-between;gap:10px;}
+.products-head h2{margin:0;color:var(--navy);font-size:1.25rem;font-weight:800;}
+.products-more{cursor:pointer;font:inherit;padding:8px 14px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--navy);font-weight:700;font-size:.88rem;}
+.products-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;}
+.product-card{background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:18px 12px 14px;display:flex;flex-direction:column;align-items:center;text-align:center;box-shadow:0 6px 18px rgb(11 31 77 / 7%);}
+.product-star{display:grid;place-items:center;width:58px;height:58px;border-radius:50%;background:radial-gradient(circle at 30% 25%,#1d4ed8,#0b1f4d);color:#f7c44a;font-size:1.6rem;box-shadow:0 6px 14px rgb(11 31 77 / 26%);}
+.product-price{margin:12px 0 0;color:var(--navy);font-size:1.25rem;font-weight:800;}
+.product-unit{margin:2px 0 12px;color:var(--muted);font-size:.9rem;}
+.product-buy{width:100%;min-height:44px;border-radius:999px;background:linear-gradient(180deg,#0b2a72,#071a3b)!important;color:#fff!important;font-weight:700;}
+.product-buy:hover:not(:disabled){background:linear-gradient(180deg,#12379a,#0b2a72)!important;}
+
+/* WhatsApp em linha (substitui o flutuante) */
+body:has(#quick-actions:not([hidden])) #support-whatsapp{
+  position:static!important;width:100%!important;height:auto!important;min-height:76px;
+  display:flex!important;align-items:center;gap:14px;padding:12px 16px!important;border-radius:999px!important;
+  background:var(--surface)!important;color:var(--navy)!important;border:2px solid #0b2a72;box-shadow:0 6px 16px rgb(11 31 77 / 7%);text-decoration:none;
+  font-weight:800;font-size:1.05rem;
+}
+body:has(#quick-actions:not([hidden])) #support-whatsapp svg{width:52px!important;height:52px!important;padding:12px;border-radius:50%;background:#25d366;color:#fff;box-sizing:border-box;}
+body:has(#quick-actions:not([hidden])) #support-whatsapp .support-whatsapp-label{position:static!important;width:auto;height:auto;clip:auto;overflow:visible;white-space:normal;}
+body:has(#quick-actions:not([hidden])) #support-whatsapp::after{content:"Fale conosco";display:block;color:var(--muted);font-size:.85rem;font-weight:500;margin-left:-6px;}
+body:has(#quick-actions:not([hidden])) #support-whatsapp .support-whatsapp-label{display:block;}
+
+/* Dock inferior em pílula branca */
+body:has(#quick-actions:not([hidden])) #quick-actions{
+  left:50%!important;right:auto!important;transform:translateX(-50%);bottom:14px!important;width:min(92vw,520px);
+  background:var(--surface)!important;border:1px solid var(--line)!important;border-radius:999px!important;
+  box-shadow:0 10px 28px rgb(11 31 77 / 16%)!important;padding:8px!important;gap:6px!important;grid-template-columns:repeat(3,minmax(0,1fr))!important;
+}
+body:has(#quick-actions:not([hidden])) #quick-actions .quick-action{
+  background:transparent!important;color:var(--navy)!important;border-radius:999px!important;min-height:56px!important;
+  font-size:.78rem!important;font-weight:700!important;white-space:normal!important;display:flex!important;flex-direction:column;align-items:center;justify-content:center;gap:2px;
+}
+body:has(#quick-actions:not([hidden])) #quick-actions .quick-action::before{width:22px;height:22px;background:var(--navy);}
+body:has(#quick-actions:not([hidden])) #quick-actions .quick-action[data-menu-action="Comprar posições"]{background:#e8f0ff!important;}
+body:has(#quick-actions:not([hidden])) #quick-actions .quick-action[data-menu-action="Total de posições"]{color:var(--navy)!important;}
+body:has(#quick-actions:not([hidden])) #quick-actions .quick-action[data-menu-action="Total de posições"]::before{background:var(--navy);}
+
+/* Marca d'água mais discreta, sem disputar leitura */
+body:has(#quick-actions:not([hidden]))::before{opacity:.035!important;}
+body:has(#quick-actions:not([hidden])) .status-card--primary[data-status-balance-hidden]{display:none;}
+
+/* Correções do tema claro */
+:root:has(#quick-actions:not([hidden])){
+  --bg:#eef3fb; --surface:#ffffff; --surface-2:#f4f7fc; --line:#dbe5f3;
+  --text:#0b1f4d; --muted:#5b6b86; --blue:#1d4ed8; --navy:#0b1f4d; --gold:#f5b92e;
+  background:#eef3fb!important;color-scheme:light;
+}
+:root:has(#quick-actions:not([hidden])) body{background:linear-gradient(180deg,#e9f0fb,#f6f9ff 60%,#eef3fb)!important;}
+body:has(#quick-actions:not([hidden])) .status-hub{display:flex;flex-direction:column;gap:12px;}
+body:has(#quick-actions:not([hidden])) #header-balance{order:0;}
+body:has(#quick-actions:not([hidden])) .status-grid{order:1;}
+body:has(#quick-actions:not([hidden])) #header-balance{flex-direction:column;align-items:stretch;}
+body:has(#quick-actions:not([hidden])) .header-balance-value{justify-content:space-between;}
+body:has(#quick-actions:not([hidden])) #header-balance .balance{white-space:nowrap;}
+body:has(#quick-actions:not([hidden])) .status-grid{display:grid;grid-template-columns:1fr 1fr;}
+body:has(#quick-actions:not([hidden])) .status-value{font-size:1.2rem;}
+body:has(#quick-actions:not([hidden])) .status-text{white-space:normal;}
+body:has(#quick-actions:not([hidden])) .products-head h2{color:var(--navy);}
+
+body:has(#quick-actions:not([hidden])) #header-balance .label{text-align:left;margin:0;}
+body:has(#quick-actions:not([hidden])) .hero-logo{width:96px;}
+body:has(#quick-actions:not([hidden])) .hero-banner{min-height:130px;}
+body:has(#quick-actions:not([hidden])) #support-whatsapp[hidden]{display:none!important;}
+body:not(:has(#quick-actions:not([hidden]))) .products,
+body:not(:has(#quick-actions:not([hidden]))) #support-whatsapp,
+body:not(:has(#quick-actions:not([hidden]))) .status-hub{display:none!important;}
+
+/* ===== WhatsApp flutuante + painel de grupos (somente logado) ===== */
+.wa-float{display:none;}
+body:has(#quick-actions:not([hidden])) .wa-float{
+  display:grid;place-items:center;position:fixed;z-index:45;right:14px;bottom:calc(96px + env(safe-area-inset-bottom));
+  width:52px;height:52px;min-height:52px;padding:0;border-radius:50%;border:0;background:#22c55e;color:#fff;
+  box-shadow:0 8px 22px rgb(11 31 77 / 30%);cursor:pointer;touch-action:none;user-select:none;
+}
+body:has(#quick-actions:not([hidden])) .wa-float:hover{background:#1ebe5a;}
+.shop-dialog{width:min(560px,calc(100% - 24px));max-width:560px;padding:20px;border:0;border-radius:20px;background:#fff;color:#0b1f4d;box-shadow:0 24px 60px rgb(0 0 0 / 40%);}
+.shop-dialog::backdrop{background:rgb(3 8 20 / 62%);backdrop-filter:blur(3px);}
+.shop-head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:14px;}
+.shop-head h2{margin:0;color:#0b1f4d;font-size:1.3rem;}
+.shop-grid{display:grid;grid-template-columns:1fr;gap:12px;}
+.shop-dialog .product-card{background:#fff;color:#0b1f4d;}
+@media (min-width:560px){.shop-grid{grid-template-columns:repeat(3,minmax(0,1fr));}}
+.wa-dialog{width:min(420px,calc(100% - 32px));max-width:420px;padding:22px;border:0;border-radius:20px;background:#fff;color:#0b1f4d;box-shadow:0 24px 60px rgb(0 0 0 / 40%);}
+.wa-dialog::backdrop{background:rgb(3 8 20 / 62%);backdrop-filter:blur(3px);}
+.wa-dialog h2{margin:0 0 6px;font-size:1.3rem;color:#0b1f4d;}
+.wa-dialog-text{margin:0 0 16px;color:#5b6b86;}
+.wa-group-link{display:flex;flex-direction:column;gap:2px;padding:14px 16px;margin-bottom:10px;border-radius:14px;border:1px solid #dbe5f3;background:#f4f7fc;color:#0b1f4d;text-decoration:none;}
+.wa-group-link:hover{background:#e8f0ff;}
+.wa-group-title{font-weight:800;font-size:1rem;}
+.wa-group-sub{font-size:.85rem;color:#5b6b86;}
+.wa-dialog-close{width:100%;margin-top:4px;min-height:46px;}
+/* Oculta a linha antiga de suporte: o acesso agora é pelo botão flutuante */
+body:has(#quick-actions:not([hidden])) #support-whatsapp{display:none!important;}
+
+/* Ordem: menu, saldo, produtos, banner (produtos aparecem logo) */
+body:has(#quick-actions:not([hidden])) #menu-container{order:1;}
+body:has(#quick-actions:not([hidden])) .status-hub{order:2;}
+body:has(#quick-actions:not([hidden])) .products{order:3;}
+body:has(#quick-actions:not([hidden])) .hero-banner{order:4;min-height:96px;padding:14px 18px;}
+body:has(#quick-actions:not([hidden])) .hero-logo{width:64px;}
+body:has(#quick-actions:not([hidden])) .hero-tag{font-size:1.05rem;}
+body:has(#quick-actions:not([hidden])) .status-card{padding:10px 12px;}
+body:has(#quick-actions:not([hidden])) .status-label{font-size:.72rem;margin-bottom:2px;}
+body:has(#quick-actions:not([hidden])) .status-value{font-size:1.05rem;}
+body:has(#quick-actions:not([hidden])) .status-text{font-size:.82rem;}
+
+/* Produtos em destaque */
+body:has(#quick-actions:not([hidden])) .products-head h2{font-size:1.35rem;}
+body:has(#quick-actions:not([hidden])) .products-grid{gap:14px;}
+body:has(#quick-actions:not([hidden])) .product-card{padding:18px 12px 16px;border:2px solid #cfdcf2;box-shadow:0 10px 26px rgb(11 31 77 / 12%);}
+body:has(#quick-actions:not([hidden])) .product-card:first-child{border-color:#f5b92e;}
+body:has(#quick-actions:not([hidden])) .product-star{width:52px;height:52px;font-size:1.4rem;}
+body:has(#quick-actions:not([hidden])) .product-price{font-size:1.7rem;font-weight:900;margin-top:10px;}
+body:has(#quick-actions:not([hidden])) .product-unit{font-size:.85rem;font-weight:700;color:#1d4ed8;}
+body:has(#quick-actions:not([hidden])) .product-buy{min-height:52px;font-size:1.05rem;}
+
+.cd-unit{display:inline-flex;flex-direction:column;align-items:center;min-width:52px;margin-right:8px;}
+.cd-unit b{font-size:1.5rem;font-variant-numeric:tabular-nums;color:var(--navy);}
+.cd-unit small{font-size:.7rem;color:var(--muted);font-weight:600;}
+body:has(#quick-actions:not([hidden])) .status-grid .status-card:last-child{grid-column:1/-1;}
+body:has(#quick-actions:not([hidden])) .status-card:last-child .status-value{display:flex;flex-wrap:wrap;gap:4px 0;}
+body:has(#quick-actions:not([hidden])) .status-card:last-child .status-label{font-size:.8rem;}
+#menu-dropdown .menu-option[data-menu-action="Total de posições"]{color:#9a6b00!important;}
+
+/* Recompromisso compacto: mesmo tamanho do card de posições, contagem menor */
+body:has(#quick-actions:not([hidden])) .status-grid .status-card:last-child{grid-column:auto;}
+body:has(#quick-actions:not([hidden])) .status-card:last-child .status-value{display:flex;flex-wrap:nowrap;gap:0;align-items:flex-start;}
+body:has(#quick-actions:not([hidden])) .status-card:last-child .status-label{font-size:.72rem;margin-bottom:4px;line-height:1.2;}
+.cd-unit{display:inline-flex;flex-direction:column;align-items:center;min-width:0;margin-right:6px;}
+.cd-unit b{font-size:1rem;font-weight:800;}
+.cd-unit small{font-size:.6rem;}
+
+/* Tela de saque: esconde os blocos da home que não pertencem a ela */
+body:has(#withdrawal-screen:not([hidden])) #status-hub,
+body:has(#withdrawal-screen:not([hidden])) .products,
+body:has(#withdrawal-screen:not([hidden])) .hero-banner,
+body:has(#withdrawal-screen:not([hidden])) #wa-float-button,
+body:has(#withdrawal-screen:not([hidden])) #support-whatsapp,
+body:has(#withdrawal-screen:not([hidden])) #menu-container,
+body:has(#withdrawal-screen:not([hidden])) #quick-actions{display:none!important;}
+body:has(#withdrawal-screen:not([hidden])) #withdrawal-screen{position:relative;z-index:2;}
+body:has(#withdrawal-screen:not([hidden])) .withdrawal-card{background:#fff!important;color:#0b1f4d;}
+body:has(#withdrawal-screen:not([hidden])) .withdrawal-card .field{color:#0b1f4d!important;}
+body:has(#withdrawal-screen:not([hidden])) .withdrawal-input{background:#fff;border-color:#cbd5e1;}
+body:has(#withdrawal-screen:not([hidden])) .withdrawal-input input{background:#fff;color:#0b1f4d;}
+body:has(#withdrawal-screen:not([hidden])) .withdrawal-summary{background:#f4f7fc;color:#0b1f4d;}
+body:has(#withdrawal-screen:not([hidden])) .withdrawal-rules{color:#5b6b86;}
+body:has(#withdrawal-screen:not([hidden])) .withdrawal-navigation button{color:#0b1f4d;}
+
+/* Links legais e diálogo de termos (login) */
+.auth-legal-links{display:flex;flex-wrap:wrap;justify-content:center;gap:8px 16px;margin-top:18px;padding-top:14px;border-top:1px solid #c69c3d;}
+.auth-legal-links button{background:transparent;color:#ffda79;min-height:30px;padding:4px 2px;font-size:.84rem;font-weight:700;text-decoration:underline;text-underline-offset:3px;}
+.auth-legal-links button:hover:not(:disabled){background:transparent;color:#fff0bd;}
+.legal-dialog{width:min(620px,calc(100% - 28px));max-height:min(82svh,760px);padding:22px;border:1px solid #d7b65b;border-radius:18px;color:#14264b;background:#fff;box-shadow:0 24px 80px #071a3b66;}
+.legal-dialog::backdrop{background:#06152dcc;backdrop-filter:blur(4px);}
+.legal-dialog h2{margin:0 0 12px;color:#9b710d;}
+.legal-dialog h3{margin:16px 0 6px;font-size:1rem;}
+.legal-dialog p{line-height:1.55;color:#40516d;margin:0 0 6px;}
+.legal-dialog .legal-close{display:block;margin:18px 0 0 auto;background:#173f9e;color:#fff;}
+.remember-login{display:flex;align-items:center;gap:9px;margin:2px 0 6px;color:#f6e4b5;font-size:.9rem;font-weight:650;}
+.remember-login input{width:18px;height:18px;min-height:18px;accent-color:#d8a936;}
+
+    /* Painel ADM: fundo branco, blocos e botões bem separados */
+    #admin-panel { background: #fff !important; color: #111827 !important; border-radius: 14px; padding: 16px; }
+    #admin-panel h1, #admin-panel h2, #admin-panel h3, #admin-panel .admin-heading h1 { color: #111827 !important; }
+    #admin-panel p, #admin-panel .admin-section-description, #admin-panel .admin-empty { color: #4b5563 !important; }
+    #admin-panel .admin-section, #admin-panel .admin-plan-card, #admin-panel .admin-pix-card, #admin-panel .admin-table-wrap {
+      background: #fff !important; border: 1px solid #cbd5e1 !important; color: #111827 !important; box-shadow: none !important; }
+    #admin-panel .admin-table th { background: #f1f5f9 !important; color: #111827 !important; border-bottom: 2px solid #94a3b8 !important; }
+    #admin-panel .admin-table td { color: #111827 !important; border-bottom: 1px solid #e2e8f0 !important; }
+    #admin-panel input, #admin-panel select, #admin-panel textarea {
+      background: #fff !important; color: #111827 !important; border: 1px solid #64748b !important; }
+    #admin-panel .admin-tab { background: #fff !important; color: #111827 !important; border: 1px solid #64748b !important; }
+    #admin-panel .admin-tab[aria-selected="true"] { background: #111827 !important; color: #fff !important; border-color: #111827 !important; }
+    #admin-panel button:not(.adm-btn-aprovar):not(.adm-btn-rejeitar):not(.admin-tab):not(.admin-pix-file-button) {
+      background: #fff !important; color: #111827 !important; border: 1px solid #64748b !important; }
+    #admin-panel .adm-btn-aprovar { background: #15803d !important; color: #fff !important; border: 1px solid #15803d !important; }
+    #admin-panel .adm-btn-rejeitar { background: #b91c1c !important; color: #fff !important; border: 1px solid #b91c1c !important; }
+    #admin-panel .admin-pix-file-button { background: #111827 !important; color: #fff !important; }
 </style>
 
 <!-- Elemento da ampulheta (coloque logo acima do elemento do cronômetro, ex.: 01:10) -->
@@ -1779,19 +2125,10 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       </div>
     </dialog>
 
-    <dialog id="new-year-dialog" class="new-year-dialog" aria-label="Feliz Ano Novo 2027">
-      <img class="new-year-art" src="/assets/new-year-greeting-2027.webp" alt="Feliz Ano Novo 2027, Amigos de Fé. Que o novo ano seja repleto de bênçãos, conquistas e vitórias!">
-      <button id="new-year-close" class="new-year-close" type="button" aria-label="Fechar mensagem de Ano Novo" title="Fechar mensagem"></button>
-    </dialog>
-
   </main>
 
   <script>
     const authScreen = document.querySelector('#auth-screen');
-    const rememberLogin = document.querySelector('#remember-login');
-    const legalDialog = document.querySelector('#legal-dialog');
-    const newYearDialog = document.querySelector('#new-year-dialog');
-    const newYearClose = document.querySelector('#new-year-close');
     const siteHeader = document.querySelector('#site-header');
     const accountActions = document.querySelector('#account-actions');
     const accountName = document.querySelector('#account-name');
@@ -1822,19 +2159,16 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
     const adminPixForm = document.querySelector('#admin-pix-form');
     const adminPixPlans = document.querySelector('#admin-pix-plans');
     const adminPixMessage = document.querySelector('#admin-pix-message');
-    const maintenanceScreen = document.querySelector('#maintenance-screen');
+    const maxQrImageDataLength = 32768;
+    const adminTabButtons = [...document.querySelectorAll('[data-admin-tab]')];
+    const adminSections = [...document.querySelectorAll('[data-admin-section]')];
     const designerUpdateForm = document.querySelector('#designer-update-form');
     const designerUpdateMode = document.querySelector('#designer-update-mode');
     const designerUpdateEmails = document.querySelector('#designer-update-emails');
     const designerUpdateSchedule = document.querySelector('#designer-update-scheduled-at');
     const designerUpdateCurrent = document.querySelector('#designer-update-current');
     const designerUpdateMessage = document.querySelector('#designer-update-message');
-    let maintenanceDraft = { active: false, allowedEmails: [] };
-    let maintenanceUsers = [];
     let designerUpdateCheckInProgress = false;
-    const maxQrImageDataLength = 32768;
-    const adminTabButtons = [...document.querySelectorAll('[data-admin-tab]')];
-    const adminSections = [...document.querySelectorAll('[data-admin-section]')];
     const cashDialog = document.querySelector('#cash-dialog');
     const cashForms = [...cashDialog.querySelectorAll('[data-cash-type]')];
     const cashHistoryBody = document.querySelector('#cash-history-body');
@@ -1938,6 +2272,8 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
     let positionPurchaseCooldownStartedAt = 0;
     let positionPurchaseCooldownUntil = 0;
     let dailyPositionCount = 0;
+    let dailyReaisCount = 0;
+    const dailyReaisLimit = 75;
     let depositLockActive = false;
     let manualCycleLockActive = false;
     let stage3CheckoutLockActive = false;
@@ -1951,6 +2287,35 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
     let manualFlowOpening = false;
     let depositRequirement = { unitValue: 5, quantity: 1, amount: 5 };
     let currentAccountIsAdmin = false;
+
+
+    function renderRecommitmentCountdown() {
+      const el = document.querySelector('#status-recommitment');
+      if (!el) return;
+      const total = Math.floor(getRecommitmentArtRemaining() / 1000);
+      const parts = [
+        ['dias', Math.floor(total / 86400)],
+        ['horas', Math.floor(total % 86400 / 3600)],
+        ['min', Math.floor(total % 3600 / 60)],
+        ['seg', total % 60]
+      ];
+      el.innerHTML = parts.map(([label, value]) =>
+        `<span class="cd-unit"><b>${String(value).padStart(2, '0')}</b><small>${label}</small></span>`
+      ).join('');
+      el.setAttribute('aria-label', `Faltam ${parts.map(([l, v]) => `${v} ${l}`).join(', ')} para o domingo`);
+    }
+    renderRecommitmentCountdown();
+    setInterval(renderRecommitmentCountdown, 1000);
+
+    function syncStatusHub() {
+      const hub = document.querySelector('#status-hub');
+      if (!hub) return;
+      hub.hidden = !document.querySelector('#auth-screen').hidden || currentAccountIsAdmin;
+      document.querySelector('#status-balance').textContent = String(currentBalance).replace('.', ',');
+      document.querySelector('#status-daily').textContent = String(dailyPositionCount);
+      document.querySelector('#status-daily-limit').textContent = String(dailyPositionLimit);
+      renderRecommitmentCountdown();
+    }
     const recommitmentDialog = document.querySelector('#recommitment-dialog');
     const recommitmentArtDialog = document.querySelector('#recommitment-art-dialog');
     let recommitmentArtTimer = null;
@@ -2185,21 +2550,10 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       if (!response.ok) {
         const error = new Error(data.error || 'Não foi possível concluir a ação.');
         Object.assign(error, data);
-        if (error.code === 'MAINTENANCE_MODE') setMaintenanceScreen(true);
         throw error;
       }
       return data;
     }
-
-    document.querySelectorAll('[data-legal]').forEach((button) => {
-      button.addEventListener('click', () => {
-        const selected = button.dataset.legal;
-        document.querySelectorAll('[data-legal-content]').forEach((section) => { section.hidden = section.dataset.legalContent !== selected; });
-        document.querySelector('#legal-title').textContent = button.textContent;
-        legalDialog.showModal();
-      });
-    });
-    document.querySelector('#legal-close').addEventListener('click', () => legalDialog.close());
 
     function selectAuthTab(tab) {
       const registering = tab === 'register';
@@ -2280,9 +2634,9 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         recoveryRequestForm.hidden = true;
         recoveryResetForm.hidden = false;
         if (result.mode === 'demo' && result.demoCode) {
-          recoveryDeliveryMessage.textContent = `Modo de demonstração: nenhum e-mail foi enviado. Use este código de verificação: ${result.demoCode}. Ele expira em 10 minutos.`;
+          recoveryDeliveryMessage.textContent = `Seu código de verificação é ${result.demoCode}. Ele vale por 10 minutos e pode ser usado uma única vez.`;
         } else if (result.mode === 'demo') {
-          recoveryDeliveryMessage.textContent = 'Modo de demonstração: nenhum e-mail foi enviado. Se este endereço estiver cadastrado, um código foi gerado; solicite um novo após um minuto se necessário.';
+          recoveryDeliveryMessage.textContent = 'Se este e-mail estiver cadastrado, enviaremos um código válido por 10 minutos. Confira sua caixa de entrada e a pasta de spam.';
         } else {
           recoveryDeliveryMessage.textContent = 'Se este e-mail estiver cadastrado, enviaremos um código válido por 10 minutos. Confira sua caixa de entrada e a pasta de spam.';
         }
@@ -2327,27 +2681,22 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       }
     }
 
-    async function maybeShowNewYearCampaign(user) {
-      if (!user || !user.email) return;
+    function setMaintenanceScreen(blocked) {
+      document.querySelector('#maintenance-screen').hidden = !blocked;
+      document.body.style.overflow = blocked ? 'hidden' : '';
+    }
+
+    async function syncMaintenanceStatus() {
       try {
-        const status = await request('/api/campaigns/new-year-2027');
-        if (status.available && !status.seen && !newYearDialog.open) newYearDialog.showModal();
+        const status = await request('/api/maintenance/status');
+        setMaintenanceScreen(Boolean(status.blocked));
       } catch (error) {
-        console.warn('Não foi possível verificar a campanha de Ano Novo:', error);
+        if (error.code === 'MAINTENANCE_MODE') setMaintenanceScreen(true);
       }
     }
-    async function closeNewYearCampaign() {
-      if (newYearDialog.open) newYearDialog.close();
-      try { await request('/api/campaigns/new-year-2027', { method: 'POST', body: JSON.stringify({ seen: true }) }); }
-      catch (error) { console.warn('Não foi possível registrar a visualização da campanha:', error); }
-    }
-    newYearClose.addEventListener('click', closeNewYearCampaign);
-    newYearDialog.addEventListener('click', (event) => { if (event.target === newYearDialog) closeNewYearCampaign(); });
-    newYearDialog.addEventListener('cancel', (event) => { event.preventDefault(); closeNewYearCampaign(); });
-    document.querySelector('#menu-panel-close').addEventListener('click', () => setMenuOpen(false));
 
     async function showAccount(user) {
-      if (await syncMaintenanceStatus()) return;
+      await syncMaintenanceStatus();
       supportAccountActive = false;
       supportWhatsapp.hidden = true;
       supportLoadVersion++;
@@ -2372,8 +2721,6 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         adminPanel.hidden = false;
         selectAdminTab('users');
         await loadAdminOverview();
-        maybeShowNewYearCampaign(user);
-        checkDesignerUpdate();
         return;
       }
 
@@ -2394,8 +2741,6 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       headerBalance.hidden = false;
       supportAccountActive = true;
       loadSupportWhatsapp();
-      maybeShowNewYearCampaign(user);
-      checkDesignerUpdate();
     }
 
     function selectAdminTab(tabName) {
@@ -2407,97 +2752,12 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       });
     }
 
-    function setMaintenanceScreen(blocked) {
-      maintenanceScreen.hidden = !blocked;
-    }
-
-    async function syncMaintenanceStatus() {
-      try {
-        const status = await request('/api/maintenance/status');
-        setMaintenanceScreen(Boolean(status.blocked));
-        return Boolean(status.blocked);
-      } catch (error) {
-        const blocked = error.code === 'MAINTENANCE_MODE';
-        if (blocked) setMaintenanceScreen(true);
-        return blocked;
-      }
-    }
-
-    function renderMaintenanceUsers() {
-      const list = document.querySelector('#maintenance-user-list');
-      const search = document.querySelector('#maintenance-user-search').value.trim().toLowerCase();
-      const allowed = new Set(maintenanceDraft.allowedEmails);
-      list.replaceChildren();
-      for (const user of maintenanceUsers) {
-        if (user.role === 'admin') continue;
-        const email = String(user.email || '').trim().toLowerCase();
-        const name = String(user.name || 'Sem nome');
-        if (search && !`${name} ${email}`.toLowerCase().includes(search)) continue;
-        const row = document.createElement('label');
-        row.className = 'maintenance-user-row';
-        const checkbox = document.createElement('input');
-        checkbox.type = 'checkbox';
-        checkbox.checked = allowed.has(email);
-        checkbox.addEventListener('change', () => {
-          maintenanceDraft.allowedEmails = checkbox.checked
-            ? [...new Set([...maintenanceDraft.allowedEmails, email])]
-            : maintenanceDraft.allowedEmails.filter((item) => item !== email);
-        });
-        const identity = document.createElement('strong');
-        identity.textContent = name;
-        const address = document.createElement('small');
-        address.textContent = email;
-        row.append(checkbox, identity, address);
-        list.append(row);
-      }
-    }
-
-    function renderMaintenance(maintenance, users) {
-      maintenanceDraft = {
-        active: maintenance && maintenance.active === true,
-        allowedEmails: maintenance && Array.isArray(maintenance.allowedEmails)
-          ? [...maintenance.allowedEmails] : []
-      };
-      maintenanceUsers = Array.isArray(users) ? users : [];
-      const toggle = document.querySelector('#maintenance-toggle');
-      toggle.setAttribute('aria-pressed', String(maintenanceDraft.active));
-      toggle.textContent = maintenanceDraft.active ? 'Desativar manutenção' : 'Ativar manutenção';
-      document.querySelector('#maintenance-status-dot').classList.toggle('is-active', maintenanceDraft.active);
-      document.querySelector('#maintenance-status-text').textContent = maintenanceDraft.active
-        ? 'Manutenção ativa' : 'Manutenção desativada';
-      renderMaintenanceUsers();
-    }
-
-    async function saveMaintenanceConfig() {
-      const message = document.querySelector('#maintenance-admin-message');
-      const saveButton = document.querySelector('#maintenance-save');
-      saveButton.disabled = true;
-      message.textContent = 'Salvando manutenção...';
-      try {
-        const result = await request('/api/admin/maintenance', {
-          method: 'POST',
-          body: JSON.stringify(maintenanceDraft)
-        });
-        renderMaintenance(result, maintenanceUsers);
-        message.dataset.status = 'success';
-        message.textContent = result.active
-          ? 'Modo de manutenção ativado.'
-          : 'Modo de manutenção desativado. Todos podem acessar normalmente.';
-        await syncMaintenanceStatus();
-      } catch (error) {
-        message.dataset.status = 'error';
-        message.textContent = error.message;
-      } finally {
-        saveButton.disabled = false;
-      }
-    }
-
     async function loadDesignerUpdateConfig() {
       designerUpdateCurrent.textContent = 'Carregando configuração...';
       try {
         const { update } = await request('/api/admin/designer-update');
         designerUpdateMode.value = update.scheduleMode === 'scheduled' ? 'all'
-          : update.targetedEmails.length && !update.activeForAll ? 'targeted' : update.activeForAll ? 'all' : 'off';
+          : update.targetedEmails.length && !update.activeForAll ? 'targeted' : 'all';
         designerUpdateSchedule.disabled = designerUpdateMode.value !== 'all';
         designerUpdateEmails.value = (update.targetedEmails || []).join('\n');
         designerUpdateSchedule.value = update.scheduledAt
@@ -2514,18 +2774,16 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
     }
 
     async function checkDesignerUpdate() {
-      if (designerUpdateCheckInProgress || !accountName.textContent || authScreen.hidden === false || currentAccountIsAdmin) return;
+      if (designerUpdateCheckInProgress || !accountName.textContent || authScreen.hidden === false || currentAccountIsAdmin && adminPanel.hidden) return;
       designerUpdateCheckInProgress = true;
       try {
         const update = await request('/api/designer-update/status');
         const pageHasNewDesigner = document.documentElement.dataset.designerVersion === 'new';
         if (Boolean(update.shouldApply) !== pageHasNewDesigner) {
           window.location.reload();
-          return;
         }
-        if (update.shouldApply) maybeShowNewYearCampaign({ email: withdrawalEmail });
       } catch (error) {
-        // A verificação é repetida; falhas temporárias não encerram a sessão.
+        // Usuários deslogados não precisam receber a atualização visual autenticada.
       } finally {
         designerUpdateCheckInProgress = false;
       }
@@ -2534,7 +2792,9 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
     designerUpdateForm.addEventListener('submit', async (event) => {
       event.preventDefault();
       const mode = designerUpdateMode.value;
-      const scheduledAt = designerUpdateSchedule.value ? new Date(designerUpdateSchedule.value).getTime() : null;
+      const scheduledAt = designerUpdateSchedule.value
+        ? new Date(designerUpdateSchedule.value).getTime()
+        : null;
       const emails = designerUpdateEmails.value.split(/[\s,;]+/).map((value) => value.trim().toLowerCase()).filter(Boolean);
       const button = designerUpdateForm.querySelector('button[type="submit"]');
       button.disabled = true;
@@ -2546,9 +2806,8 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         });
         designerUpdateMessage.dataset.status = 'success';
         designerUpdateMessage.textContent = result.update.scheduleMode === 'scheduled'
-          ? 'Atualização agendada para todos no horário escolhido.'
-          : mode === 'all' ? 'Novo designer publicado para todos.'
-            : mode === 'targeted' ? 'Novo designer publicado para os e-mails informados.' : 'Atualização desativada.';
+          ? 'Atualização agendada. O designer será aplicado a todos no horário escolhido.'
+          : mode === 'all' ? 'Novo designer publicado para todos.' : 'Novo designer publicado para os e-mails informados.';
         await loadDesignerUpdateConfig();
         checkDesignerUpdate();
       } catch (error) {
@@ -2564,12 +2823,12 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       button.disabled = true;
       try {
         await request('/api/admin/designer-update', {
-          method: 'POST', body: JSON.stringify({ mode: 'off', scheduleMode: 'none' })
+          method: 'POST',
+          body: JSON.stringify({ mode: 'off', scheduleMode: 'none' })
         });
         designerUpdateMessage.dataset.status = 'success';
         designerUpdateMessage.textContent = 'Atualização global e agendamento desativados.';
         await loadDesignerUpdateConfig();
-        checkDesignerUpdate();
       } catch (error) {
         designerUpdateMessage.dataset.status = 'error';
         designerUpdateMessage.textContent = error.message;
@@ -2578,27 +2837,11 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       }
     });
 
+    adminTabButtons.find((button) => button.dataset.adminTab === 'designer-update').addEventListener('click', loadDesignerUpdateConfig);
     designerUpdateMode.addEventListener('change', () => {
       designerUpdateSchedule.disabled = designerUpdateMode.value !== 'all';
       if (designerUpdateSchedule.disabled) designerUpdateSchedule.value = '';
     });
-    document.querySelector('#maintenance-toggle').addEventListener('click', () => {
-      maintenanceDraft.active = !maintenanceDraft.active;
-      const toggle = document.querySelector('#maintenance-toggle');
-      toggle.setAttribute('aria-pressed', String(maintenanceDraft.active));
-      toggle.textContent = maintenanceDraft.active ? 'Desativar manutenção' : 'Ativar manutenção';
-      document.querySelector('#maintenance-status-dot').classList.toggle('is-active', maintenanceDraft.active);
-      document.querySelector('#maintenance-status-text').textContent = maintenanceDraft.active
-        ? 'Manutenção ativa' : 'Manutenção desativada';
-    });
-    document.querySelector('#maintenance-user-search').addEventListener('input', renderMaintenanceUsers);
-    document.querySelector('#maintenance-liberar-todos').addEventListener('click', () => {
-      maintenanceDraft.allowedEmails = maintenanceUsers.filter((user) => user.role !== 'admin')
-        .map((user) => String(user.email || '').trim().toLowerCase()).filter(Boolean);
-      renderMaintenanceUsers();
-    });
-    document.querySelector('#maintenance-save').addEventListener('click', saveMaintenanceConfig);
-    adminTabButtons.find((button) => button.dataset.adminTab === 'designer-update').addEventListener('click', loadDesignerUpdateConfig);
     setInterval(checkDesignerUpdate, 15000);
 
     async function loadReferralBonus() {
@@ -3165,9 +3408,85 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       renderAdminTable(document.querySelector('#admin-referrals-body'), document.querySelector('#admin-referrals-empty'), referrals);
 
       renderAdminPaymentPlanSummary(overview.paymentPlans);
-      renderMaintenance(overview.maintenance, users);
+      if (renderPix) renderMaintenance(overview.maintenance, overview.users);
       if (renderPix) renderAdminPixSettings([...overview.paymentPlans, ...(overview.extraPaymentPlans || [])]);
       else renderAdminPixSettings(overview.extraPaymentPlans || [], { appendMissingOnly: true });
+    }
+
+    let maintenanceDraft = { active: false, allowedEmails: [] };
+    let maintenanceUsers = [];
+
+    function renderMaintenanceUsers() {
+      const list = document.querySelector('#maintenance-user-list');
+      const search = document.querySelector('#maintenance-user-search').value.trim().toLowerCase();
+      const allowed = new Set(maintenanceDraft.allowedEmails);
+      list.replaceChildren();
+      for (const user of maintenanceUsers) {
+        if (user.role === 'admin') continue;
+        const email = String(user.email || '').trim().toLowerCase();
+        const name = String(user.name || 'Sem nome');
+        if (search && !`${name} ${email}`.toLowerCase().includes(search)) continue;
+        const row = document.createElement('label');
+        row.className = 'maintenance-user-row';
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.checked = allowed.has(email);
+        checkbox.dataset.maintenanceEmail = email;
+        checkbox.addEventListener('change', () => {
+          if (checkbox.checked) {
+            if (!maintenanceDraft.allowedEmails.includes(email)) maintenanceDraft.allowedEmails.push(email);
+          } else {
+            maintenanceDraft.allowedEmails = maintenanceDraft.allowedEmails.filter((item) => item !== email);
+          }
+        });
+        const identity = document.createElement('strong');
+        identity.textContent = name;
+        const address = document.createElement('small');
+        address.textContent = email;
+        row.append(checkbox, identity, address);
+        list.append(row);
+      }
+    }
+
+    function renderMaintenance(maintenance, users) {
+      maintenanceDraft = {
+        active: maintenance && maintenance.active === true,
+        allowedEmails: maintenance && Array.isArray(maintenance.allowedEmails)
+          ? [...maintenance.allowedEmails] : []
+      };
+      maintenanceUsers = Array.isArray(users) ? users : [];
+      const toggle = document.querySelector('#maintenance-toggle');
+      const dot = document.querySelector('#maintenance-status-dot');
+      const text = document.querySelector('#maintenance-status-text');
+      toggle.setAttribute('aria-pressed', String(maintenanceDraft.active));
+      toggle.textContent = maintenanceDraft.active ? 'Desativar manutenção' : 'Ativar manutenção';
+      dot.classList.toggle('is-active', maintenanceDraft.active);
+      text.textContent = maintenanceDraft.active ? 'Manutenção ativa' : 'Manutenção desativada';
+      renderMaintenanceUsers();
+    }
+
+    async function saveMaintenanceConfig() {
+      const message = document.querySelector('#maintenance-admin-message');
+      const saveButton = document.querySelector('#maintenance-save');
+      saveButton.disabled = true;
+      message.textContent = 'Salvando manutenção...';
+      try {
+        const result = await request('/api/admin/maintenance', {
+          method: 'POST',
+          body: JSON.stringify(maintenanceDraft)
+        });
+        renderMaintenance(result, maintenanceUsers);
+        message.dataset.status = 'success';
+        message.textContent = result.active
+          ? 'Modo de manutenção ativado.'
+          : 'Modo de manutenção desativado. Todos podem acessar normalmente.';
+        await syncMaintenanceStatus();
+      } catch (error) {
+        message.dataset.status = 'error';
+        message.textContent = error.message;
+      } finally {
+        saveButton.disabled = false;
+      }
     }
 
     async function loadAdminOverview({ silent = false } = {}) {
@@ -3828,12 +4147,10 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         const owner = usersByEmail.get(String(entry.email || '').trim().toLowerCase());
         return { ...entry, blocked: Boolean(owner && owner.depositLock && owner.depositLock.active) };
       });
-      const initial = fiveEntries.filter((entry) => entry.initialQueuePurchase === true);
-      const retro = fiveEntries.filter((entry) => entry.entryType === 'reentry' && entry.manualRetro === true);
       const legacy = fiveEntries.filter((entry) => entry.entryType === 'purchase'
         ? entry.initialQueuePurchase !== true : entry.manualRetro !== true);
-      // Preserve the server's chronological order and include eligible legacy
-      // retro entries in the same queue that the approval endpoint validates.
+      // Keep the server's chronological order and rank eligible legacy retro
+      // entries together with current manual retro entries.
       const visibleFive = fiveEntries.filter((entry) => entry.initialQueuePurchase === true ||
         (entry.entryType === 'reentry' && (entry.manualRetro === true || entry.legacyRetroEligible === true)) ||
         entry.blocked === true);
@@ -4631,13 +4948,14 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         }
         if (endpoint === '/api/login') {
           try {
-            if (rememberLogin.checked) localStorage.setItem('amigos-fe-remembered-email', String(values.email || '').trim());
+            if (document.querySelector('#remember-email').checked) localStorage.setItem('amigos-fe-remembered-email', String(values.email || '').trim());
             else localStorage.removeItem('amigos-fe-remembered-email');
-          } catch { /* o recurso de lembrar e-mail é opcional */ }
+          } catch { /* lembrar e-mail é opcional */ }
         }
         form.reset();
         await showAccount(result.user);
       } catch (error) {
+        if (error.code === 'MAINTENANCE_MODE') setMaintenanceScreen(true);
         authMessage.textContent = error.message;
       } finally {
         submitButton.disabled = false;
@@ -4654,6 +4972,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       applyRecommitmentState(state.recommitment);
       currentBalance = String(state.balance);
       dailyPositionCount = Number(state.dailyPositionCount) || 0;
+      dailyReaisCount = Number(state.dailyReaisCount) || 0;
       depositLockActive = Boolean(state.depositLock && state.depositLock.active);
       manualCycleLockActive = depositLockActive && state.depositLock.kind === 'manual';
       manualCycleBlockId = manualCycleLockActive && state.manualCycleBlock ? state.manualCycleBlock.id : '';
@@ -5211,6 +5530,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         positionPurchaseCooldownUntil = serverCooldownUntil;
         currentBalance = String(result.balance);
         dailyPositionCount = Number(result.dailyPositionCount) || 0;
+      dailyReaisCount = Number(result.dailyReaisCount) || 0;
         updateBalanceDisplay();
         if (currentCheckoutUrl) {
           if (typeof result.checkout_url !== 'string' || !/^https?:\/\//i.test(result.checkout_url) ||
@@ -5247,7 +5567,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
           positionConfirmButton.disabled = manualCycleLockActive && !manualPixReady;
           positionConfirmButton.textContent = 'Confirmar';
           positionConfirmationStatus.dataset.status = 'error';
-          positionConfirmationStatus.textContent = `Não foi possível confirmar a simulação: ${error.message}`;
+          positionConfirmationStatus.textContent = `Não foi possível confirmar a compra: ${error.message}`;
         }
       } finally {
         positionConfirmationInProgress = false;
@@ -5288,25 +5608,32 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       positionQuantityInput.max = allowThree ? '3' : '2';
       const validQuantity = /^[1-2]$/.test(quantityValue) || (allowThree && quantityValue === '3');
       const quantity = validQuantity ? Number(quantityValue) : 0;
+      const unitPrice = Number(selectedPositionValue) || 0;
+      const cost = quantity * unitPrice;
       const remainingPositions = Math.max(0, dailyPositionLimit - dailyPositionCount);
-      positionDailyCount.textContent = `${dailyPositionCount} de ${dailyPositionLimit} posições compradas hoje`;
+      const remainingReais = Math.max(0, dailyReaisLimit - dailyReaisCount);
+      positionDailyCount.textContent = `Já comprado hoje: ${dailyPositionCount} de ${dailyPositionLimit} posições (R$ ${dailyReaisCount} de R$ ${dailyReaisLimit})`;
       positionQuantityChoices.forEach((button) => {
+        const n = Number(button.dataset.quantityChoice);
         if (button.dataset.quantityChoice === '3') button.hidden = !allowThree;
+        button.textContent = unitPrice ? `${n} = R$ ${n * unitPrice}` : String(n);
         button.setAttribute('aria-pressed', String(button.dataset.quantityChoice === quantityValue));
       });
 
-      if (remainingPositions === 0 && !depositLockActive) {
-        positionQuantityError.textContent = 'O limite de posição diária acabou. Tente novamente amanhã.';
+      const overPositions = validQuantity && quantity > remainingPositions;
+      const overReais = validQuantity && cost > remainingReais;
+      if ((remainingPositions === 0 || remainingReais === 0) && !depositLockActive) {
+        positionQuantityError.textContent = 'O limite diário acabou (15 posições ou R$ 75). Tente novamente amanhã.';
       } else if (quantityValue && !validQuantity) {
         positionQuantityError.textContent = allowThree
           ? 'Informe um número inteiro de 1 a 3.' : 'Informe 1 ou 2 posições.';
-      } else if (validQuantity && quantity > remainingPositions && !depositLockActive) {
-        positionQuantityError.textContent = `Você só pode comprar mais ${remainingPositions} posição(ões) hoje. O limite diário é de 15 posições.`;
+      } else if ((overPositions || overReais) && !depositLockActive) {
+        positionQuantityError.textContent = `Você pode comprar no máximo ${remainingPositions} posição(ões) e R$ ${remainingReais} hoje.`;
       } else {
         positionQuantityError.textContent = '';
       }
 
-      positionPurchaseButton.disabled = !validQuantity || (quantity > remainingPositions && !depositLockActive) ||
+      positionPurchaseButton.disabled = !validQuantity || ((overPositions || overReais) && !depositLockActive) ||
         positionPurchaseCooldownUntil > Date.now();
     }
 
@@ -5342,6 +5669,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
     }
 
     function updateBalanceDisplay() {
+      syncStatusHub();
       balanceElement.textContent = balanceHidden ? '••••' : currentBalance;
     }
 
@@ -5413,7 +5741,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         applyGlobalWithdrawalLock(withdrawalGlobalBlocked);
         (withdrawalAmount.disabled ? withdrawalSubmit : withdrawalAmount).focus();
       } catch (error) {
-        if (withdrawalEmail === accountEmail && !withdrawalScreen.hidden) withdrawalMessage.textContent = `Não foi possível carregar o saque simulado: ${error.message}`;
+        if (withdrawalEmail === accountEmail && !withdrawalScreen.hidden) withdrawalMessage.textContent = `Não foi possível carregar o saque: ${error.message}`;
       }
     }
     withdrawalAmount.addEventListener('input', updateWithdrawalSummary);
@@ -5518,6 +5846,24 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         }
       });
     });
+    document.querySelector('#maintenance-toggle').addEventListener('click', () => {
+      maintenanceDraft.active = !maintenanceDraft.active;
+      const toggle = document.querySelector('#maintenance-toggle');
+      toggle.setAttribute('aria-pressed', String(maintenanceDraft.active));
+      toggle.textContent = maintenanceDraft.active ? 'Desativar manutenção' : 'Ativar manutenção';
+      document.querySelector('#maintenance-status-dot').classList.toggle('is-active', maintenanceDraft.active);
+      document.querySelector('#maintenance-status-text').textContent =
+        maintenanceDraft.active ? 'Manutenção ativa' : 'Manutenção desativada';
+    });
+    document.querySelector('#maintenance-user-search').addEventListener('input', renderMaintenanceUsers);
+    document.querySelector('#maintenance-liberar-todos').addEventListener('click', () => {
+      maintenanceDraft.allowedEmails = maintenanceUsers
+        .filter((user) => user.role !== 'admin')
+        .map((user) => String(user.email || '').trim().toLowerCase())
+        .filter(Boolean);
+      renderMaintenanceUsers();
+    });
+    document.querySelector('#maintenance-save').addEventListener('click', saveMaintenanceConfig);
     document.querySelector('#cash-close').addEventListener('click', () => cashDialog.close());
     cashDialog.addEventListener('close', () => selectAdminTab(previousAdminTab));
     cashForms.forEach((form) => form.addEventListener('submit', saveCashEntry));
@@ -5741,10 +6087,6 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       if (expanded) pixKeyTypeInput.focus();
     });
     pixKeyTypeInput.addEventListener('change', updatePixKeyHint);
-    try {
-      const rememberedEmail = localStorage.getItem('amigos-fe-remembered-email');
-      if (rememberedEmail) { loginForm.elements.email.value = rememberedEmail; rememberLogin.checked = true; }
-    } catch { /* armazenamento local indisponível: login continua normalmente */ }
     loginForm.addEventListener('submit', (event) => {
       event.preventDefault();
       submitAuth(loginForm, '/api/login');
@@ -5795,6 +6137,128 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         return null;
       }
     }
+
+    document.querySelector('#menu-drawer-close').addEventListener('click', () => setMenuOpen(false));
+    document.addEventListener('pointerdown', (event) => {
+      if (menuDropdown.hidden) return;
+      if (menuDropdown.contains(event.target) || menuButton.contains(event.target)) return;
+      setMenuOpen(false);
+    });
+
+    document.querySelectorAll('[data-buy-trigger]').forEach((button) => {
+      button.addEventListener('click', () => {
+        document.querySelector('.quick-action[data-menu-action="Comprar posições"]').click();
+      });
+    });
+    const shopDialog = document.querySelector('#shop-dialog');
+    document.querySelector('#products-more-button').addEventListener('click', () => {
+      if (!shopDialog.open) shopDialog.showModal();
+    });
+    document.querySelector('#shop-close').addEventListener('click', () => shopDialog.close());
+    shopDialog.addEventListener('click', (event) => { if (event.target === shopDialog) shopDialog.close(); });
+    document.querySelectorAll('[data-shop-qty]').forEach((button) => {
+      button.addEventListener('click', () => {
+        const quantity = button.dataset.shopQty;
+        shopDialog.close();
+        if (!buyDialog.open) buyDialog.showModal();
+        buyDialog.querySelector('[data-position-value="5"]').click();
+        const started = Date.now();
+        const pick = () => {
+          if (!positionQuantityScreen.hidden && selectedPositionValue === 5) {
+            positionQuantityChoices.find((choice) => choice.dataset.quantityChoice === quantity).click();
+            return;
+          }
+          if (Date.now() - started < 3000) setTimeout(pick, 50);
+        };
+        pick();
+      });
+    });
+
+    const waFloatButton = document.querySelector('#wa-float-button');
+    const waGroupsDialog = document.querySelector('#wa-groups-dialog');
+    waFloatButton.addEventListener('click', () => {
+      const support = document.querySelector('#wa-groups-support');
+      const configured = document.querySelector('#support-whatsapp');
+      support.hidden = configured.hidden || !configured.href || configured.getAttribute('href') === '#';
+      support.href = configured.href;
+      if (!waGroupsDialog.open) waGroupsDialog.showModal();
+    });
+    document.querySelector('#wa-groups-close').addEventListener('click', () => waGroupsDialog.close());
+    waGroupsDialog.addEventListener('click', (event) => { if (event.target === waGroupsDialog) waGroupsDialog.close(); });
+
+    (() => {
+      let drag = null;
+      let dragged = false;
+      let suppressClick = false;
+      const place = (x, y) => {
+        const width = waFloatButton.offsetWidth;
+        const height = waFloatButton.offsetHeight;
+        const left = Math.min(Math.max(0, x), window.innerWidth - width);
+        const top = Math.min(Math.max(0, y), window.innerHeight - height);
+        waFloatButton.style.left = `${left}px`;
+        waFloatButton.style.top = `${top}px`;
+        waFloatButton.style.right = 'auto';
+        waFloatButton.style.bottom = 'auto';
+        return { x: left, y: top };
+      };
+      waFloatButton.addEventListener('pointerdown', (event) => {
+        if (event.button !== 0) return;
+        suppressClick = false;
+        const rect = waFloatButton.getBoundingClientRect();
+        drag = { id: event.pointerId, startX: event.clientX, startY: event.clientY, left: rect.left, top: rect.top };
+        dragged = false;
+      });
+      waFloatButton.addEventListener('pointermove', (event) => {
+        if (!drag || event.pointerId !== drag.id) return;
+        const dx = event.clientX - drag.startX;
+        const dy = event.clientY - drag.startY;
+        if (!dragged && Math.hypot(dx, dy) < 6) return;
+        if (!dragged) {
+          dragged = true;
+          waFloatButton.setPointerCapture(event.pointerId);
+        }
+        place(drag.left + dx, drag.top + dy);
+      });
+      const finish = (event) => {
+        if (!drag || event.pointerId !== drag.id) return;
+        if (dragged) suppressClick = true;
+        drag = null;
+      };
+      waFloatButton.addEventListener('pointerup', finish);
+      waFloatButton.addEventListener('pointercancel', finish);
+      waFloatButton.addEventListener('click', (event) => {
+        if (!suppressClick) return;
+        suppressClick = false;
+        event.stopImmediatePropagation();
+        event.preventDefault();
+      }, true);
+      window.addEventListener('resize', () => {
+        if (!waFloatButton.style.left) return;
+        const rect = waFloatButton.getBoundingClientRect();
+        place(rect.left, rect.top);
+      });
+    })();
+
+    const legalDialogPublic = document.querySelector('#legal-dialog');
+    document.querySelectorAll('[data-legal]').forEach((button) => {
+      button.addEventListener('click', () => {
+        const selected = button.dataset.legal;
+        legalDialogPublic.querySelectorAll('[data-legal-content]').forEach((section) => { section.hidden = section.dataset.legalContent !== selected; });
+        legalDialogPublic.querySelector('#legal-title').textContent = button.textContent;
+        legalDialogPublic.showModal();
+      });
+    });
+    document.querySelector('#legal-close').addEventListener('click', () => legalDialogPublic.close());
+    legalDialogPublic.addEventListener('click', (event) => { if (event.target === legalDialogPublic) legalDialogPublic.close(); });
+
+    function restoreRememberedEmail() {
+      try {
+        const saved = localStorage.getItem('amigos-fe-remembered-email');
+        document.querySelector('#remember-email').checked = Boolean(saved);
+        if (saved) document.querySelector('#login-form input[name="email"]').value = saved;
+      } catch { /* armazenamento indisponível: segue sem lembrar */ }
+    }
+    restoreRememberedEmail();
     menuButton.addEventListener('click', () => {
       const opening = menuDropdown.hidden;
       setMenuOpen(opening);
@@ -6336,6 +6800,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         supportLoadVersion++;
         supportWhatsapp.hidden = true;
         authScreen.hidden = false;
+        restoreRememberedEmail();
         recoveryScreen.hidden = true;
         adminPanel.hidden = true;
         adminMessage.textContent = '';
@@ -6374,6 +6839,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         logoutButton.disabled = false;
       }
     });
+    setInterval(syncMaintenanceStatus, 10000);
     setInterval(() => {
       if (!adminPanel.hidden && !document.hidden) {
         loadAdminOverview({ silent: true });
@@ -6382,8 +6848,8 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
     }, 10000);
 
     request('/api/session').then((session) => {
-      syncMaintenanceStatus();
       if (session.authenticated) return showAccount(session.user);
+      setMaintenanceScreen(Boolean(session.maintenance && session.maintenance.blocked));
     }).catch((error) => {
       authMessage.textContent = error.message;
     });
