@@ -1107,6 +1107,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
           <p>Saldo disponível: <span id="withdrawal-balance-secondary">R$ 0,00</span></p>
         </div>
         <form id="withdrawal-form" novalidate>
+          <p id="withdrawal-lock-notice" class="withdrawal-message" role="status" hidden>Saque recusado por não estar no horário correto.</p>
           <label class="field" for="withdrawal-amount">Digite o valor do saque:</label>
           <div class="withdrawal-input"><span>R$</span><input id="withdrawal-amount" type="text" inputmode="decimal" autocomplete="off" placeholder="0,00" maxlength="6" required></div>
           <div class="withdrawal-summary" aria-live="polite">
@@ -1332,6 +1333,8 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       <section id="admin-section-withdrawals" class="admin-section" role="tabpanel" data-admin-section="withdrawals" aria-labelledby="admin-title" hidden>
         <h2>Saques</h2>
         <p class="admin-section-description">Solicitações e estados de saque registrados por usuário.</p>
+        <p id="admin-withdrawal-lock-status" role="status" aria-live="polite">Consultando disponibilidade de saques...</p>
+        <button id="admin-withdrawal-lock" type="button" disabled>Carregando...</button>
         <div class="admin-table-wrap">
           <table class="admin-table">
             <thead><tr><th>Nome completo</th><th>Chave Pix</th><th>Valor solicitado</th><th>Status</th><th>Data</th><th>Ações</th></tr></thead>
@@ -1846,6 +1849,9 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
     const withdrawalAmount = document.querySelector('#withdrawal-amount');
     const withdrawalMessage = document.querySelector('#withdrawal-message');
     const withdrawalSubmit = document.querySelector('#withdrawal-submit');
+    let withdrawalGlobalBlocked = false;
+    let withdrawalReady = false;
+    let withdrawalSending = false;
     let withdrawalEmail = '';
     const buyDialog = document.querySelector('#buy-dialog');
     const positionSummaryDialog = document.querySelector('#position-summary-dialog');
@@ -3369,6 +3375,40 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         button.disabled = false;
         adminMessage.dataset.status = 'error';
         adminMessage.textContent = error.message;
+      }
+    });
+
+    const adminWithdrawalLockButton = document.querySelector('#admin-withdrawal-lock');
+    const adminWithdrawalLockStatus = document.querySelector('#admin-withdrawal-lock-status');
+    let adminWithdrawalBlocked = null;
+    function renderAdminWithdrawalLock(blocked) {
+      if (typeof blocked !== 'boolean') throw new Error('Resposta inválida do servidor.');
+      adminWithdrawalBlocked = blocked;
+      adminWithdrawalLockStatus.textContent = blocked ? 'Saques bloqueados.' : 'Saques desbloqueados.';
+      adminWithdrawalLockButton.textContent = blocked ? 'Desbloquear saques' : 'Bloquear saques';
+      adminWithdrawalLockButton.disabled = false;
+    }
+    async function loadAdminWithdrawalLock() {
+      adminWithdrawalLockButton.disabled = true;
+      try {
+        const result = await request('/api/admin/withdrawal-lock', { cache: 'no-store' });
+        renderAdminWithdrawalLock(result.blocked);
+      } catch (error) {
+        adminWithdrawalBlocked = null;
+        adminWithdrawalLockStatus.textContent = `Não foi possível consultar os saques: ${error.message}`;
+      }
+    }
+    adminWithdrawalLockButton.addEventListener('click', async () => {
+      if (adminWithdrawalBlocked === null) return;
+      adminWithdrawalLockButton.disabled = true;
+      try {
+        const result = await request('/api/admin/withdrawal-lock', {
+          method: 'POST', body: JSON.stringify({ blocked: !adminWithdrawalBlocked })
+        });
+        renderAdminWithdrawalLock(result.blocked);
+      } catch (error) {
+        adminWithdrawalBlocked = null;
+        adminWithdrawalLockStatus.textContent = `Não foi possível alterar o bloqueio: ${error.message}. Abra a aba novamente para consultar.`;
       }
     });
 
@@ -5251,6 +5291,20 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       document.querySelector('#withdrawal-balance').textContent = formatted;
       document.querySelector('#withdrawal-balance-secondary').textContent = formatted;
     }
+    function applyGlobalWithdrawalLock(blocked) {
+      const wasBlocked = withdrawalGlobalBlocked;
+      withdrawalGlobalBlocked = blocked;
+      if (withdrawalScreen.hidden) return;
+      document.querySelector('#withdrawal-lock-notice').hidden = !blocked;
+      if (blocked) {
+        withdrawalAmount.disabled = true;
+        withdrawalSubmit.disabled = true;
+      } else if (wasBlocked && withdrawalReady) {
+        withdrawalAmount.disabled = withdrawalSending || Boolean(sessionStorage.getItem(withdrawalStorageKey()));
+        withdrawalSubmit.disabled = withdrawalSending;
+        if (withdrawalMessage.textContent === 'Saque recusado por não estar no horário correto.') withdrawalMessage.textContent = '';
+      }
+    }
     async function openWithdrawalScreen() {
       const accountEmail = withdrawalEmail;
       const sequence = withdrawalLockSequence + 1;
@@ -5261,6 +5315,8 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         return;
       }
       withdrawalScreen.hidden = false;
+      withdrawalReady = false;
+      document.querySelector('#withdrawal-lock-notice').hidden = !withdrawalGlobalBlocked;
       document.querySelector('#withdrawal-back').focus();
       withdrawalMessage.dataset.status = '';
       withdrawalMessage.textContent = '';
@@ -5280,7 +5336,9 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
           withdrawalAmount.disabled = false;
         }
         updateWithdrawalSummary();
+        withdrawalReady = true;
         withdrawalSubmit.disabled = false;
+        applyGlobalWithdrawalLock(withdrawalGlobalBlocked);
         (withdrawalAmount.disabled ? withdrawalSubmit : withdrawalAmount).focus();
       } catch (error) {
         if (withdrawalEmail === accountEmail && !withdrawalScreen.hidden) withdrawalMessage.textContent = `Não foi possível carregar o saque simulado: ${error.message}`;
@@ -5289,6 +5347,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
     withdrawalAmount.addEventListener('input', updateWithdrawalSummary);
     function closeWithdrawalScreen() {
       withdrawalScreen.hidden = true;
+      withdrawalReady = false;
       menuButton.focus();
     }
     document.querySelector('#withdrawal-back').addEventListener('click', closeWithdrawalScreen);
@@ -5303,6 +5362,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       }
       withdrawalSubmit.disabled = true;
       withdrawalAmount.disabled = true;
+      withdrawalSending = true;
       const accountEmail = withdrawalEmail;
       const storageKey = withdrawalStorageKey();
       let pendingStored = false;
@@ -5326,13 +5386,16 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         updateBalanceDisplay();
         updateWithdrawalBalance(result.balance);
         withdrawalAmount.value = '';
-        withdrawalAmount.disabled = false;
+        withdrawalAmount.disabled = withdrawalGlobalBlocked;
         updateWithdrawalSummary();
         withdrawalMessage.dataset.status = 'success';
         withdrawalMessage.textContent = 'Solicitação de saque enviada. Aguardando a confirmação do sistema bancário.';
       } catch (error) {
         if (withdrawalEmail !== accountEmail) return;
-        if (error.code === 'WITHDRAWAL_RETRO_BLOCKED') {
+        if (error.code === 'WITHDRAWAL_SCHEDULE_BLOCKED') {
+          applyGlobalWithdrawalLock(true);
+          withdrawalMessage.textContent = error.message;
+        } else if (error.code === 'WITHDRAWAL_RETRO_BLOCKED') {
           blockedByRetro = true;
           withdrawalMessage.textContent = error.message;
         } else if (['INVALID_WITHDRAWAL_AMOUNT', 'INVALID_WITHDRAWAL_ID', 'WITHDRAWAL_PIX_REQUIRED', 'WITHDRAWAL_INSUFFICIENT_BALANCE', 'WITHDRAWAL_ID_REUSED'].includes(error.code)) {
@@ -5346,7 +5409,11 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
           withdrawalMessage.textContent = `${error.message} Confirme novamente para verificar a mesma solicitação.`;
         }
       } finally {
-        if (withdrawalEmail === accountEmail) withdrawalSubmit.disabled = blockedByRetro;
+        withdrawalSending = false;
+        if (withdrawalEmail === accountEmail) {
+          withdrawalSubmit.disabled = blockedByRetro || withdrawalGlobalBlocked;
+          if (withdrawalGlobalBlocked) withdrawalAmount.disabled = true;
+        }
       }
     });
 
@@ -5373,6 +5440,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
           loadCashHistory();
         } else {
           selectAdminTab(button.dataset.adminTab);
+          if (button.dataset.adminTab === 'withdrawals') loadAdminWithdrawalLock();
           if (button.dataset.adminTab === 'referrals') loadReferralBonus();
           if (button.dataset.adminTab === 'recommitments') loadAdminRecommitment({ updateForm: true });
         }
@@ -5631,8 +5699,18 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         const state = await request('/api/withdrawal-lock', { cache: 'no-store' });
         if (sequence !== withdrawalLockSequence || accountEmail !== withdrawalEmail) return null;
         if (typeof state.blocked !== 'boolean') throw new Error('Resposta inválida do servidor.');
+        if (typeof state.globalBlocked !== 'boolean') throw new Error('Resposta inválida do servidor.');
+        applyGlobalWithdrawalLock(state.globalBlocked);
+        if (state.globalBlocked) {
+          render('Saques', 'Saques bloqueados por horário.', false);
+          return false;
+        }
         if (state.blocked) {
           render('Saques bloqueados', 'Saques bloqueados: sua posição é a primeira da retroalimentação.', true);
+          if (!withdrawalScreen.hidden) {
+            closeWithdrawalScreen();
+            setMenuOpen(true);
+          }
         } else {
           render('Saques', 'Saques', false);
         }
@@ -5725,9 +5803,12 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       if (accountEvents) accountEvents.close();
       accountEvents = new EventSource('/api/account/events');
       accountEvents.addEventListener('open', syncAccountLock);
+      accountEvents.addEventListener('open', () => { if (!withdrawalScreen.hidden) syncWithdrawalMenu(); });
       accountEvents.addEventListener('message', syncAccountLock);
+      accountEvents.addEventListener('message', () => { if (!withdrawalScreen.hidden) syncWithdrawalMenu(); });
       accountEvents.addEventListener('error', () => console.error('Conexão de bloqueio interrompida; tentando reconectar.'));
     }
+    window.setInterval(() => { if (!withdrawalScreen.hidden && withdrawalEmail) syncWithdrawalMenu(); }, 5000);
 
     function dispatchMenuAction(action) {
       if ((recommitmentState.blocked || recommitmentChecking) && !currentAccountIsAdmin) {
