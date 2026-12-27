@@ -3507,6 +3507,7 @@ function createServer(options = {}) {
               email,
               cpf,
               role: 'user',
+              createdAt: new Date().toISOString(),
               accountGeneration: randomUUID(),
               referralCode: createReferralCode(current),
               referrals: [],
@@ -3665,6 +3666,123 @@ function createServer(options = {}) {
           }
           : { authenticated: false });
         return;
+      }
+
+      if (url.pathname.startsWith('/api/profile')) {
+        if (!email || !users.users[email]) {
+          throw new HttpError(401, 'Entre na sua conta para continuar.', 'AUTHENTICATION_REQUIRED');
+        }
+        const profileUser = users.users[email];
+        if (request.method === 'GET' && url.pathname === '/api/profile') {
+          const cpfDigits = normalizeCpf(profileUser.cpf) || '';
+          sendJson(response, 200, {
+            name: profileUser.name || '',
+            email: profileUser.email || email,
+            phone: profileUser.phone || '',
+            hasCpf: Boolean(cpfDigits),
+            cpfMasked: cpfDigits ? `***.${cpfDigits.slice(3, 6)}.${cpfDigits.slice(6, 9)}-**` : '',
+            photo: typeof profileUser.photo === 'string' ? profileUser.photo : null,
+            memberId: profileUser.referralCode || null,
+            createdAt: profileUser.createdAt || null
+          });
+          return;
+        }
+        if (request.method === 'POST' && url.pathname === '/api/profile') {
+          const body = await readBody(request);
+          const updates = {};
+          if ('name' in body) {
+            const name = typeof body.name === 'string' ? body.name.trim() : '';
+            if (name.length < 3 || name.length > 80) {
+              throw new HttpError(400, 'Informe o nome completo.', 'INVALID_NAME');
+            }
+            updates.name = name;
+          }
+          if ('phone' in body) {
+            const phone = typeof body.phone === 'string' ? body.phone.trim() : '';
+            if (phone && !/^[\d\s()+-]{8,20}$/.test(phone)) {
+              throw new HttpError(400, 'Telefone inválido.', 'INVALID_PHONE');
+            }
+            updates.phone = phone;
+          }
+          if ('cpf' in body) {
+            if (normalizeCpf(profileUser.cpf)) {
+              throw new HttpError(403, 'O CPF já está cadastrado e não pode ser alterado por aqui. Fale com o suporte.', 'PROTECTED_FIELD');
+            }
+            const cpf = normalizeCpf(body.cpf);
+            if (!isValidCpf(cpf)) throw new HttpError(400, 'CPF inválido.', 'INVALID_CPF');
+            if (Object.values(users.users).some((other) => other !== profileUser && getUserCpf(other) === cpf)) {
+              throw new HttpError(409, 'CPF já cadastrado.', 'CPF_IN_USE');
+            }
+            updates.cpf = cpf;
+          }
+          if ('email' in body && typeof body.email === 'string' && body.email.trim().toLowerCase() !== email) {
+            throw new HttpError(403, 'O e-mail não pode ser alterado por aqui. Fale com o suporte.', 'PROTECTED_FIELD');
+          }
+          if (Object.keys(updates).length) {
+            const previous = { ...profileUser };
+            Object.assign(profileUser, updates);
+            try {
+              await persistUsers(users);
+            } catch (error) {
+              Object.assign(profileUser, previous);
+              throw getUserStoreWriteError(error, 'salvar os dados do perfil');
+            }
+          }
+          sendJson(response, 200, { saved: true, name: profileUser.name, phone: profileUser.phone || '' });
+          return;
+        }
+        if (request.method === 'POST' && url.pathname === '/api/profile/photo') {
+          const body = await readBody(request);
+          let photo = null;
+          if (body.photo !== null) {
+            if (typeof body.photo !== 'string' || body.photo.length > 180_000 ||
+                !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(body.photo)) {
+              throw new HttpError(400, 'Envie uma imagem JPG, PNG ou WebP de até 180 KB.', 'INVALID_PHOTO');
+            }
+            photo = body.photo;
+          }
+          const previous = profileUser.photo;
+          profileUser.photo = photo || undefined;
+          try {
+            await persistUsers(users);
+          } catch (error) {
+            profileUser.photo = previous;
+            throw getUserStoreWriteError(error, 'salvar a foto do perfil');
+          }
+          sendJson(response, 200, { photo });
+          return;
+        }
+        if (request.method === 'POST' && url.pathname === '/api/profile/password') {
+          const body = await readBody(request);
+          const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : '';
+          const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+          if (newPassword.length < 8 || newPassword.length > 128) {
+            throw new HttpError(400, 'A nova senha precisa ter entre 8 e 128 caracteres.', 'INVALID_PASSWORD');
+          }
+          const [saltHex, hashHex] = String(profileUser.passwordHash || '').split(':');
+          const salt = Buffer.from(saltHex || '', 'hex');
+          const expected = Buffer.from(hashHex || '', 'hex');
+          if (salt.length !== 16 || expected.length !== 64) {
+            throw new HttpError(503, 'Não foi possível validar esta conta. Fale com o suporte.', 'INVALID_STORED_CREDENTIALS');
+          }
+          const actual = await scryptAsync(currentPassword, salt, expected.length);
+          if (!timingSafeEqual(expected, actual)) {
+            throw new HttpError(401, 'Senha atual incorreta.', 'WRONG_PASSWORD');
+          }
+          const newSalt = randomBytes(16);
+          const newHash = await scryptAsync(newPassword, newSalt, 64);
+          const previousHash = profileUser.passwordHash;
+          profileUser.passwordHash = `${newSalt.toString('hex')}:${newHash.toString('hex')}`;
+          try {
+            await persistUsers(users);
+          } catch (error) {
+            profileUser.passwordHash = previousHash;
+            throw getUserStoreWriteError(error, 'alterar a senha');
+          }
+          sendJson(response, 200, { changed: true });
+          return;
+        }
+        throw new HttpError(404, 'Rota de perfil não encontrada.', 'NOT_FOUND');
       }
 
       const currentUser = email && users.users[email];
