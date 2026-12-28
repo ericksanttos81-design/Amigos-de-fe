@@ -5873,12 +5873,6 @@ function createServer(options = {}) {
           if (approving && previousCashEntries !== undefined && !Array.isArray(previousCashEntries)) {
             throw new Error('Lançamentos automáticos inválidos.');
           }
-          if (approving) {
-            const currentCash = await localCashBalances(users);
-            if (localCashConsumesReserve(currentCash, current.amountCents, false)) {
-              throw new HttpError(409, 'O saque consumiria a reserva da retroalimentação.', 'MANUAL_QUEUE_RESERVE_PROTECTED');
-            }
-          }
           const updated = { ...current, status: targetStatus, processedAt };
           owner.withdrawals = withdrawals.map((item, itemIndex) => (itemIndex === index ? updated : item));
           if (approving) users.cashPurchaseEntries = [...(previousCashEntries || []), cashEntry];
