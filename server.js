@@ -407,27 +407,21 @@ function getPositionDay(date) {
   return `${values.year}-${values.month}-${values.day}`;
 }
 
-const DAILY_POSITION_LIMIT = 15;
-const DAILY_REAIS_LIMIT = 75;
+const DAILY_PURCHASE_LIMIT_REAIS = 15;
 
-// Uso do dia: posições e reais das compras feitas hoje (pendentes e aprovadas).
-// Recusadas não contam. Vale o histórico de compras, então quem já comprou hoje não recebe o limite de novo.
-function getDailyPurchaseUsage(state, date = new Date()) {
+// Teto diário em reais: conta só compras APROVADAS no dia da aprovação (fuso de São Paulo).
+// Pedidos pendentes ou recusados não entram no total.
+function getDailyPositionCount(state, date = new Date()) {
   const today = getPositionDay(date);
-  let positions = 0;
   let reais = 0;
   for (const purchase of Array.isArray(state.positionPurchases) ? state.positionPurchases : []) {
-    if (!purchase || purchase.source === 'referral_bonus') continue;
-    if (!['pendente', 'aprovado'].includes(purchase.status) || purchase.date !== today) continue;
+    if (!purchase || purchase.status !== 'aprovado' || purchase.source === 'referral_bonus') continue;
     if (![5, 10].includes(purchase.unitValue) || !Number.isInteger(purchase.quantity) || purchase.quantity < 1) continue;
-    positions += purchase.quantity;
+    if (!Number.isSafeInteger(purchase.approvedAt) || purchase.approvedAt < 1) continue;
+    if (getPositionDay(new Date(purchase.approvedAt)) !== today) continue;
     reais += purchase.unitValue * purchase.quantity;
   }
-  return { positions, reais };
-}
-
-function getDailyPositionCount(state, date = new Date()) {
-  return getDailyPurchaseUsage(state, date).positions;
+  return reais;
 }
 
 function getPositionPurchaseSummary(state) {
@@ -593,6 +587,18 @@ function getOperationalCashQuantity(state, entry) {
   }
   return purchase.consolidatedQueue === true || purchase.singleCycleSlot === true
     ? getPurchaseQueueQuantity(purchase) : 1;
+}
+
+function getOperationalAmountCents(state, entry) {
+  const quantity = getOperationalCashQuantity(state, {
+    ...entry,
+    entryType: entry.sourceType || entry.entryType,
+    purchaseId: entry.sourceId || entry.purchaseId,
+    purchasePositionIndex: entry.positionIndex === undefined ? entry.purchasePositionIndex : entry.positionIndex
+  });
+  const amount = entry.unitValue * quantity * (entry.stage === 'retro' ? 2 : 1) * 100;
+  if (!Number.isSafeInteger(amount) || amount < 1) throw new Error('Valor de saída do caixa inválido.');
+  return amount;
 }
 
 function isLegacyInitialQueuePurchase(state, purchase, repurchased = null) {
@@ -1015,14 +1021,13 @@ function startPosition(state, date = new Date(), amount = 1, unitValue = 5, conf
   if (![5, 10].includes(unitValue)) {
     throw new HttpError(400, 'Escolha um plano de R$ 5 ou R$ 10 por posição.', 'INVALID_POSITION_VALUE');
   }
-  const usage = getDailyPurchaseUsage(state, date);
-  const remainingPositions = DAILY_POSITION_LIMIT - usage.positions;
-  const remainingReais = DAILY_REAIS_LIMIT - usage.reais;
+  const dailyPositionCount = getDailyPositionCount(state, date);
+  const remainingReais = DAILY_PURCHASE_LIMIT_REAIS - dailyPositionCount;
   const cost = unitValue * amount;
-  if (!state.needsNextCycle && !manualLock && (amount > remainingPositions || cost > remainingReais)) {
-    const message = remainingPositions <= 0 || remainingReais <= 0
-      ? 'O limite diário acabou (15 posições ou R$ 75). Tente novamente amanhã.'
-      : `Limite diário de 15 posições e R$ 75. Restam ${remainingPositions} posição(ões) e R$ ${remainingReais} hoje.`;
+  if (!state.needsNextCycle && !manualLock && cost > remainingReais) {
+    const message = remainingReais <= 0
+      ? `O limite diário de R$ ${DAILY_PURCHASE_LIMIT_REAIS} acabou. Tente novamente amanhã.`
+      : `O limite diário é de R$ ${DAILY_PURCHASE_LIMIT_REAIS}. Restam R$ ${remainingReais} para hoje; esta compra custa R$ ${cost}.`;
     throw new HttpError(429, message, 'DAILY_POSITION_LIMIT');
   }
   if (state.needsNextCycle || manualLock) {
@@ -1809,9 +1814,9 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     return request('rpc/amigos_fila_operacional_listar', 'POST', '', {});
   }
 
-  async function moveOperationalQueue(id, revision, stage) {
-    return request('rpc/amigos_fila_operacional_mover_com_credito_v2', 'POST', '', {
-      p_id: id, p_revision: revision, p_stage: stage
+  async function moveOperationalQueue(id, revision, stage, amountCents) {
+    return request('rpc/amigos_fila_operacional_mover_com_repasse', 'POST', '', {
+      p_id: id, p_revision: revision, p_stage: stage, p_expected_amount_cents: amountCents
     });
   }
 
@@ -3507,7 +3512,6 @@ function createServer(options = {}) {
               email,
               cpf,
               role: 'user',
-              createdAt: new Date().toISOString(),
               accountGeneration: randomUUID(),
               referralCode: createReferralCode(current),
               referrals: [],
@@ -3666,123 +3670,6 @@ function createServer(options = {}) {
           }
           : { authenticated: false });
         return;
-      }
-
-      if (url.pathname.startsWith('/api/profile')) {
-        if (!email || !users.users[email]) {
-          throw new HttpError(401, 'Entre na sua conta para continuar.', 'AUTHENTICATION_REQUIRED');
-        }
-        const profileUser = users.users[email];
-        if (request.method === 'GET' && url.pathname === '/api/profile') {
-          const cpfDigits = normalizeCpf(profileUser.cpf) || '';
-          sendJson(response, 200, {
-            name: profileUser.name || '',
-            email: profileUser.email || email,
-            phone: profileUser.phone || '',
-            hasCpf: Boolean(cpfDigits),
-            cpfMasked: cpfDigits ? `***.${cpfDigits.slice(3, 6)}.${cpfDigits.slice(6, 9)}-**` : '',
-            photo: typeof profileUser.photo === 'string' ? profileUser.photo : null,
-            memberId: profileUser.referralCode || null,
-            createdAt: profileUser.createdAt || null
-          });
-          return;
-        }
-        if (request.method === 'POST' && url.pathname === '/api/profile') {
-          const body = await readBody(request);
-          const updates = {};
-          if ('name' in body) {
-            const name = typeof body.name === 'string' ? body.name.trim() : '';
-            if (name.length < 3 || name.length > 80) {
-              throw new HttpError(400, 'Informe o nome completo.', 'INVALID_NAME');
-            }
-            updates.name = name;
-          }
-          if ('phone' in body) {
-            const phone = typeof body.phone === 'string' ? body.phone.trim() : '';
-            if (phone && !/^[\d\s()+-]{8,20}$/.test(phone)) {
-              throw new HttpError(400, 'Telefone inválido.', 'INVALID_PHONE');
-            }
-            updates.phone = phone;
-          }
-          if ('cpf' in body) {
-            if (normalizeCpf(profileUser.cpf)) {
-              throw new HttpError(403, 'O CPF já está cadastrado e não pode ser alterado por aqui. Fale com o suporte.', 'PROTECTED_FIELD');
-            }
-            const cpf = normalizeCpf(body.cpf);
-            if (!isValidCpf(cpf)) throw new HttpError(400, 'CPF inválido.', 'INVALID_CPF');
-            if (Object.values(users.users).some((other) => other !== profileUser && getUserCpf(other) === cpf)) {
-              throw new HttpError(409, 'CPF já cadastrado.', 'CPF_IN_USE');
-            }
-            updates.cpf = cpf;
-          }
-          if ('email' in body && typeof body.email === 'string' && body.email.trim().toLowerCase() !== email) {
-            throw new HttpError(403, 'O e-mail não pode ser alterado por aqui. Fale com o suporte.', 'PROTECTED_FIELD');
-          }
-          if (Object.keys(updates).length) {
-            const previous = { ...profileUser };
-            Object.assign(profileUser, updates);
-            try {
-              await persistUsers(users);
-            } catch (error) {
-              Object.assign(profileUser, previous);
-              throw getUserStoreWriteError(error, 'salvar os dados do perfil');
-            }
-          }
-          sendJson(response, 200, { saved: true, name: profileUser.name, phone: profileUser.phone || '' });
-          return;
-        }
-        if (request.method === 'POST' && url.pathname === '/api/profile/photo') {
-          const body = await readBody(request);
-          let photo = null;
-          if (body.photo !== null) {
-            if (typeof body.photo !== 'string' || body.photo.length > 180_000 ||
-                !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(body.photo)) {
-              throw new HttpError(400, 'Envie uma imagem JPG, PNG ou WebP de até 180 KB.', 'INVALID_PHOTO');
-            }
-            photo = body.photo;
-          }
-          const previous = profileUser.photo;
-          profileUser.photo = photo || undefined;
-          try {
-            await persistUsers(users);
-          } catch (error) {
-            profileUser.photo = previous;
-            throw getUserStoreWriteError(error, 'salvar a foto do perfil');
-          }
-          sendJson(response, 200, { photo });
-          return;
-        }
-        if (request.method === 'POST' && url.pathname === '/api/profile/password') {
-          const body = await readBody(request);
-          const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : '';
-          const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
-          if (newPassword.length < 8 || newPassword.length > 128) {
-            throw new HttpError(400, 'A nova senha precisa ter entre 8 e 128 caracteres.', 'INVALID_PASSWORD');
-          }
-          const [saltHex, hashHex] = String(profileUser.passwordHash || '').split(':');
-          const salt = Buffer.from(saltHex || '', 'hex');
-          const expected = Buffer.from(hashHex || '', 'hex');
-          if (salt.length !== 16 || expected.length !== 64) {
-            throw new HttpError(503, 'Não foi possível validar esta conta. Fale com o suporte.', 'INVALID_STORED_CREDENTIALS');
-          }
-          const actual = await scryptAsync(currentPassword, salt, expected.length);
-          if (!timingSafeEqual(expected, actual)) {
-            throw new HttpError(401, 'Senha atual incorreta.', 'WRONG_PASSWORD');
-          }
-          const newSalt = randomBytes(16);
-          const newHash = await scryptAsync(newPassword, newSalt, 64);
-          const previousHash = profileUser.passwordHash;
-          profileUser.passwordHash = `${newSalt.toString('hex')}:${newHash.toString('hex')}`;
-          try {
-            await persistUsers(users);
-          } catch (error) {
-            profileUser.passwordHash = previousHash;
-            throw getUserStoreWriteError(error, 'alterar a senha');
-          }
-          sendJson(response, 200, { changed: true });
-          return;
-        }
-        throw new HttpError(404, 'Rota de perfil não encontrada.', 'NOT_FOUND');
       }
 
       const currentUser = email && users.users[email];
@@ -5074,17 +4961,24 @@ function createServer(options = {}) {
         if (!body || typeof body.id !== 'string' ||
             !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.id) ||
             !Number.isSafeInteger(body.revision) || body.revision < 0 ||
-            !['initial', 'retro'].includes(body.stage)) {
+            !['initial', 'retro'].includes(body.stage) ||
+            !Number.isSafeInteger(body.amountCents) || body.amountCents < 1) {
           throw new HttpError(400, 'Identificação da fila inválida.', 'INVALID_OPERATIONAL_QUEUE_POSITION');
         }
-        const recoveryKey = JSON.stringify([body.id, body.revision, body.stage]);
+        const recoveryKey = JSON.stringify([body.id, body.revision, body.stage, body.amountCents]);
         let creditedEmail = '';
         const result = await withStoreWrite(async () => {
           if (supabaseStore) {
             try {
-              const saved = await supabaseStore.moveOperationalQueue(body.id, body.revision, body.stage);
+              const saved = await supabaseStore.moveOperationalQueue(body.id, body.revision, body.stage, body.amountCents);
               if (!saved || typeof saved.duplicate !== 'boolean' || ![5, 10].includes(saved.unitValue) ||
-                  (saved.unitValue === 5 && saved.state === undefined)) {
+                  !saved.state || !Array.isArray(saved.withdrawals) || !saved.withdrawal ||
+                  saved.withdrawal.approvalRef !== `operational:${body.id}:${body.revision}` ||
+                  saved.withdrawal.filaItemId !== body.id || saved.withdrawal.revision !== body.revision ||
+                  saved.withdrawal.origin !== (body.stage === 'initial' ? 'fila_inicial' : 'retroalimentacao') ||
+                  saved.withdrawal.amountCents !== body.amountCents || saved.withdrawal.status !== 'pago' ||
+                  saved.withdrawals.filter((item) => item && item.approvalRef === saved.withdrawal.approvalRef &&
+                    item.id === saved.withdrawal.id && item.amountCents === body.amountCents && item.status === 'pago').length !== 1) {
                 uncertainSupabaseMutation = true;
                 uncertainQueueMove = recoveryKey;
                 throw new Error('Resposta inválida da movimentação.');
@@ -5093,7 +4987,7 @@ function createServer(options = {}) {
                 uncertainSupabaseMutation = true;
                 uncertainQueueMove = recoveryKey;
                 const owner = users.users[saved.ownerEmail];
-                if (saved.unitValue !== 5 || !owner || !saved.state ||
+                if (!owner || !saved.state ||
                     typeof saved.state !== 'object' || Array.isArray(saved.state) ||
                     (typeof owner.accountGeneration === 'string' ? owner.accountGeneration.trim() : '') !== saved.accountGeneration ||
                     typeof saved.state.operationalCreditVersion !== 'string' ||
@@ -5102,6 +4996,7 @@ function createServer(options = {}) {
                 }
                 balanceInCents(saved.state.balance);
                 owner.state = saved.state;
+                owner.withdrawals = saved.withdrawals;
                 creditedEmail = saved.ownerEmail;
                 await saveUsers(users, usersFilePath);
               }
@@ -5123,13 +5018,21 @@ function createServer(options = {}) {
                   throw new HttpError(409, detail, 'OPERATIONAL_QUEUE_CONFLICT');
                 }
               }
-              throw new HttpError(503, 'Não foi possível confirmar a aprovação. Confira a migração de crédito e tente novamente a mesma posição.', 'OPERATIONAL_QUEUE_UNAVAILABLE');
+              throw new HttpError(503, 'Não foi possível confirmar a aprovação. Confira a migração de repasses e tente novamente a mesma posição.', 'OPERATIONAL_QUEUE_UNAVAILABLE');
             }
           }
           const current = syncQueueMovements(users, buildQueues(users));
           const moved = moveQueuePosition(current.state, current.entries, body.id, body.revision, body.stage);
           if (moved.error) throw new HttpError(409, moved.error, 'OPERATIONAL_QUEUE_CONFLICT');
           if (moved.duplicate) {
+            const existing = current.entries.find((item) => item.id === body.id);
+            const owner = existing && users.users[existing.email];
+            const ref = `operational:${body.id}:${body.revision}`;
+            const withdrawal = owner && Array.isArray(owner.withdrawals) &&
+              owner.withdrawals.find((item) => item && item.approvalRef === ref);
+            if (!withdrawal || withdrawal.amountCents !== body.amountCents || withdrawal.status !== 'pago') {
+              throw new HttpError(409, 'Aprovação anterior exige conciliação.', 'OPERATIONAL_WITHDRAWAL_CONFLICT');
+            }
             if (current.changed) await saveLocalOperationalQueue(users, current.state);
             return moved;
           }
@@ -5146,8 +5049,10 @@ function createServer(options = {}) {
             throw new HttpError(409, 'Lançamento da aprovação já existe; revise a fila.', 'OPERATIONAL_CASH_CONFLICT');
           }
           const quantity = getOperationalCashQuantity(owner.state, entry);
-          const amount = entry.unitValue * quantity * (body.stage === 'retro' ? 2 : 1) * 100;
-          if (!Number.isSafeInteger(amount) || amount < 1) throw new Error('Valor de saída do caixa inválido.');
+          const amount = getOperationalAmountCents(owner.state, entry);
+          if (amount !== body.amountCents) {
+            throw new HttpError(409, 'Valor contabilizado alterado; atualize a fila antes de aprovar.', 'OPERATIONAL_AMOUNT_CHANGED');
+          }
           const credit = entry.unitValue === 5;
           if (credit && body.stage === 'initial' && entry.revision === 0 && entry.entryType === 'purchase' && entry.cycleApproved) {
             throw new HttpError(409, 'Esta posição já possui crédito anterior e exige revisão.', 'OPERATIONAL_CREDIT_REVIEW_REQUIRED');
@@ -5155,9 +5060,14 @@ function createServer(options = {}) {
           if (credit && (quantity < 1 || quantity > 3)) {
             throw new HttpError(409, 'Quantidade inicial exige revisão.', 'OPERATIONAL_CREDIT_REVIEW_REQUIRED');
           }
-          const previousBalance = owner.state.balance;
-          const nextBalanceCents = credit ? balanceInCents(previousBalance) + amount : null;
-          if (credit && !Number.isSafeInteger(nextBalanceCents)) throw new Error('Saldo inválido.');
+          balanceInCents(owner.state.balance);
+          if (owner.withdrawals !== undefined && !Array.isArray(owner.withdrawals)) {
+            throw new Error('Histórico de saques inválido.');
+          }
+          const previousWithdrawals = owner.withdrawals;
+          if ((previousWithdrawals || []).some((withdrawal) => withdrawal && withdrawal.approvalRef === ref)) {
+            throw new HttpError(409, 'Lançamento da aprovação já existe; revise a fila.', 'OPERATIONAL_WITHDRAWAL_CONFLICT');
+          }
           const cash = await localCashBalances(users);
           const ten = getLocalTenCash(users);
           const available = entry.unitValue === 10 && ten.tenSeparated
@@ -5171,19 +5081,27 @@ function createServer(options = {}) {
           entry.unitValue);
           cashEntry.approval_ref = ref;
           users.cashPurchaseEntries = [...(previousCash || []), cashEntry];
-          if (credit) owner.state.balance = nextBalanceCents / 100;
+          const createdAt = cashEntry.occurred_at;
+          owner.withdrawals = [...(previousWithdrawals || []), {
+            id: `operational-${body.id}-${body.revision}`, approvalRef: ref,
+            filaItemId: body.id, revision: body.revision,
+            origin: body.stage === 'initial' ? 'fila_inicial' : 'retroalimentacao',
+            amount: amount / 100, amountCents: amount, fee: 0, netAmount: amount / 100,
+            pixKey: owner.pixKey || null, status: 'pago', simulated: false, createdAt, processedAt: createdAt
+          }];
           if (credit && body.stage === 'retro') {
             current.state.entries.find((item) => item.id === entry.id).retroCreditRevision = body.revision;
           }
           try {
             await saveLocalOperationalQueue(users, current.state);
           } catch (error) {
-            if (credit) owner.state.balance = previousBalance;
+            if (previousWithdrawals === undefined) delete owner.withdrawals;
+            else owner.withdrawals = previousWithdrawals;
             if (previousCash === undefined) delete users.cashPurchaseEntries;
             else users.cashPurchaseEntries = previousCash;
             throw error;
           }
-          if (credit) creditedEmail = entry.email;
+          creditedEmail = entry.email;
           return moved;
         }, recoveryKey);
         if (!result.duplicate || creditedEmail) notifyAutomaticChange(creditedEmail);
@@ -5873,6 +5791,12 @@ function createServer(options = {}) {
           if (approving && previousCashEntries !== undefined && !Array.isArray(previousCashEntries)) {
             throw new Error('Lançamentos automáticos inválidos.');
           }
+          if (approving) {
+            const currentCash = await localCashBalances(users);
+            if (localCashConsumesReserve(currentCash, current.amountCents, false)) {
+              throw new HttpError(409, 'O saque consumiria a reserva da retroalimentação.', 'MANUAL_QUEUE_RESERVE_PROTECTED');
+            }
+          }
           const updated = { ...current, status: targetStatus, processedAt };
           owner.withdrawals = withdrawals.map((item, itemIndex) => (itemIndex === index ? updated : item));
           if (approving) users.cashPurchaseEntries = [...(previousCashEntries || []), cashEntry];
@@ -6025,7 +5949,15 @@ function createServer(options = {}) {
         const cycleQueueList = { 5: [], 10: [] };
         const queueList = buildQueues(users, cycleQueueList);
         const { operationalQueue, retroCheckoutError } = await withStoreWrite(async () => {
-          const queue = await getOperationalQueue(users);
+          const seenHeads = new Set();
+          const queue = (await getOperationalQueue(users)).map((entry) => {
+            const key = `${entry.unitValue}:${entry.stage}`;
+            if (seenHeads.has(key)) return entry;
+            seenHeads.add(key);
+            const owner = users.users[entry.email];
+            if (!owner || !owner.state) throw new Error('Proprietário da posição operacional não encontrado.');
+            return { ...entry, accountedAmountCents: getOperationalAmountCents(owner.state, entry) };
+          });
           try {
             const submissions = await getRetroCheckoutSubmissions(users, queue);
             return { operationalQueue: queue.map((entry) => ({
@@ -6182,6 +6114,23 @@ function createServer(options = {}) {
           blocked: await isWithdrawalBlocked(users, email)
         }));
         sendJson(response, 200, state);
+        return;
+      }
+
+      if (request.method === 'GET' && url.pathname === '/api/withdrawals') {
+        const owner = (await loadCurrentUsers(users)).users[email];
+        // Somente os campos do histórico: a chave Pix não vai para o painel do usuário.
+        const withdrawals = (Array.isArray(owner?.withdrawals) ? owner.withdrawals : [])
+          .filter((item) => item && typeof item === 'object')
+          .map((item) => ({
+            id: item.id,
+            createdAt: item.createdAt || item.date || null,
+            origin: item.origin || null,
+            amountCents: Number.isFinite(item.amountCents) ? item.amountCents : Math.round(Number(item.amount) * 100),
+            status: item.status
+          }))
+          .sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0));
+        sendJson(response, 200, { withdrawals });
         return;
       }
 
@@ -6359,9 +6308,7 @@ function createServer(options = {}) {
           return {
             ...currentState,
             dailyPositionCount,
-            dailyPositionLimit: DAILY_POSITION_LIMIT,
-            dailyReaisCount: getDailyPurchaseUsage(currentState, now).reais,
-            dailyReaisLimit: DAILY_REAIS_LIMIT,
+            dailyPositionLimit: 15,
             purchaseSummary: getPositionPurchaseSummary(currentState),
             depositLock: getDepositLock(currentState),
             recommitment: getRecommitmentStatus(user),
@@ -6437,9 +6384,7 @@ function createServer(options = {}) {
                 checkout_url: previousPurchase.checkout_url || getCheckoutUrl(users.paymentPlans, positionValue, amount),
                 ...(paymentPlan ? { paymentPlan } : {}),
                 dailyPositionCount: getDailyPositionCount(currentState, now),
-            dailyReaisCount: getDailyPurchaseUsage(currentState, now).reais,
-            dailyReaisLimit: DAILY_REAIS_LIMIT,
-                dailyPositionLimit: DAILY_POSITION_LIMIT,
+                dailyPositionLimit: 15,
                 purchaseSummary: getPositionPurchaseSummary(currentState)
               } };
             }
@@ -6451,9 +6396,7 @@ function createServer(options = {}) {
               ...currentState,
               checkout_url: getCheckoutUrl(users.paymentPlans, positionValue, amount),
               dailyPositionCount: getDailyPositionCount(currentState, now),
-            dailyReaisCount: getDailyPurchaseUsage(currentState, now).reais,
-            dailyReaisLimit: DAILY_REAIS_LIMIT,
-              dailyPositionLimit: DAILY_POSITION_LIMIT,
+              dailyPositionLimit: 15,
               purchaseSummary: getPositionPurchaseSummary(currentState)
             } };
           }
@@ -6500,9 +6443,7 @@ function createServer(options = {}) {
             checkout_url: checkoutUrl,
             ...(paymentPlan ? { paymentPlan } : {}),
             dailyPositionCount: getDailyPositionCount(currentState, now),
-            dailyReaisCount: getDailyPurchaseUsage(currentState, now).reais,
-            dailyReaisLimit: DAILY_REAIS_LIMIT,
-            dailyPositionLimit: DAILY_POSITION_LIMIT,
+            dailyPositionLimit: 15,
             purchaseSummary: getPositionPurchaseSummary(currentState)
           } };
         });

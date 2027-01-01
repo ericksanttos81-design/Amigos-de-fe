@@ -69,7 +69,7 @@ test('checkout usa a configuração atual, registra envio e preserva aprovação
     }
     const overview = async () => (await (await call('/api/admin/overview', admin)).json()).operationalQueue;
     const move = (item) => call('/api/admin/operational-queue/move', admin,
-      { id: item.id, revision: item.revision, stage: item.stage });
+      { id: item.id, revision: item.revision, stage: item.stage, amountCents: item.accountedAmountCents });
     assert.equal((await move((await overview()).find((entry) => entry.sourceId === 'purchase'))).status, 200);
     const legacyAttempt = await call('/api/admin/cycle-positions/approve', admin,
       { email: ownerEmail, purchaseId: 'purchase', positionIndex: 0, approvedAt: 1 });
@@ -112,7 +112,7 @@ test('checkout usa a configuração atual, registra envio e preserva aprovação
     const after = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
     assert.equal(after.retroCheckoutSubmissions.length, 1);
     assert.deepEqual(after.cashPurchaseEntries, before.cashPurchaseEntries);
-    assert.equal(after.users[ownerEmail].state.balance, 12 + quantity * 5);
+    assert.equal(after.users[ownerEmail].state.balance, 12);
     position = (await overview()).find((entry) => entry.sourceId === 'purchase');
     assert.equal(position.retroCheckoutSubmitted, true);
     assert.equal((await move(position)).status, 200);

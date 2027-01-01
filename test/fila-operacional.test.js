@@ -8,7 +8,7 @@ const { scryptSync, randomUUID } = require('node:crypto');
 const { createServer, createInitialState } = require('../server');
 const { syncQueueMovements } = require('../queue-movement');
 
-test('aprovação move somente o topo e credita a etapa inicial de R$ 5 uma vez', async (t) => {
+test('aprovação move somente o topo e registra repasses pagos uma vez', async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-fila-operacional-'));
   const usersFilePath = path.join(directory, 'users.json');
   const password = 'senha-de-teste';
@@ -64,7 +64,7 @@ test('aprovação move somente o topo e credita a etapa inicial de R$ 5 uma vez'
   async function move(entry) {
     const response = await fetch(`${client.url}/api/admin/operational-queue/move`, {
       method: 'POST', headers: { Cookie: client.cookie, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: entry.id, stage: entry.stage, revision: entry.revision })
+      body: JSON.stringify({ id: entry.id, stage: entry.stage, revision: entry.revision, amountCents: entry.accountedAmountCents })
     });
     return { status: response.status, data: await response.json() };
   }
@@ -96,7 +96,10 @@ test('aprovação move somente o topo e credita a etapa inicial de R$ 5 uma vez'
     assert.equal(retro.length, 1);
     assert.equal(initial[0].blocked, true);
     assert.equal(retro[0].blocked, true);
-    assert.equal((await move(initial[1])).status, 409);
+    assert.equal((await move({ ...initial[1], accountedAmountCents: amount * 100 })).status, 409);
+    const mismatch = await move({ ...initial[0], accountedAmountCents: initial[0].accountedAmountCents + 100 });
+    assert.equal(mismatch.status, 409);
+    assert.equal(mismatch.data.code, 'OPERATIONAL_AMOUNT_CHANGED');
     const results = await Promise.all([move(initial[0]), move(initial[0])]);
     assert.deepEqual(results.map((result) => result.status), [200, 200]);
     assert.deepEqual(results.map((result) => result.data.duplicate).sort(), [false, true]);
@@ -155,9 +158,33 @@ test('aprovação move somente o topo e credita a etapa inicial de R$ 5 uma vez'
   }
   const after = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
   const expectedUsers = structuredClone(before.users);
-  expectedUsers['u5-0@example.test'].state.balance += 5;
-  expectedUsers['u5-2@example.test'].state.balance += 10;
+  for (const [email, stage, amountCents] of [
+    ['u5-0@example.test', 'fila_inicial', 500], ['u5-2@example.test', 'retroalimentacao', 1000],
+    ['u10-0@example.test', 'fila_inicial', 1000], ['u10-2@example.test', 'retroalimentacao', 2000]
+  ]) {
+    const records = after.users[email].withdrawals;
+    assert.equal(records.length, 1);
+    assert.equal(records[0].origin, stage);
+    assert.equal(records[0].amountCents, amountCents);
+    assert.equal(records[0].status, 'pago');
+    assert.ok(records[0].filaItemId);
+    assert.ok(records[0].createdAt);
+    expectedUsers[email].withdrawals = records;
+  }
   assert.deepEqual(after.users, expectedUsers);
+  const historyFor = async (email) => {
+    const login = await fetch(`${client.url}/api/login`, { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password }) });
+    const response = await fetch(`${client.url}/api/withdrawals`,
+      { headers: { Cookie: login.headers.get('set-cookie').split(';', 1)[0] } });
+    assert.equal(response.status, 200);
+    return (await response.json()).withdrawals;
+  };
+  const [{ id, createdAt }] = after.users['u5-2@example.test'].withdrawals;
+  assert.deepEqual(await historyFor('u5-2@example.test'),
+    [{ id, createdAt, origin: 'retroalimentacao', amountCents: 1000, status: 'pago' }]);
+  assert.deepEqual(await historyFor('u5-1@example.test'), []);
+  assert.equal((await fetch(`${client.url}/api/withdrawals`)).status, 401);
   assert.deepEqual(after.cashPurchaseEntries.slice(0, before.cashPurchaseEntries.length), before.cashPurchaseEntries);
   const exits = after.cashPurchaseEntries.slice(before.cashPurchaseEntries.length);
   assert.deepEqual(exits.map((entry) => entry.amount_cents), [500, 1000, 1000, 2000]);
@@ -206,7 +233,7 @@ test('saídas consideram vagas individuais e agrupadas e não ultrapassam o caix
         { headers: { Cookie: cookie } })).json()).operationalQueue;
       const move = async (entry) => fetch(`${url}/api/admin/operational-queue/move`, {
         method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: entry.id, stage: entry.stage, revision: entry.revision })
+        body: JSON.stringify({ id: entry.id, stage: entry.stage, revision: entry.revision, amountCents: entry.accountedAmountCents })
       });
       let queue = await overview();
       const original = queue[0];
@@ -221,19 +248,17 @@ test('saídas consideram vagas individuais e agrupadas e não ultrapassam o caix
       assert.equal(returned.purchasedPositions, original.purchasedPositions);
       const perApproval = value * 100 * (grouped ? quantity : 1);
       const expectedExits = [perApproval, perApproval * 2];
-      let nextCycleCredit = 0;
       if (value === 5 && grouped) {
         assert.equal((await move(returned)).status, 200);
         const duplicate = await move(returned);
         assert.equal(duplicate.status, 200);
         assert.equal((await duplicate.json()).duplicate, true);
         expectedExits.push(perApproval);
-        nextCycleCredit = perApproval / 100;
       }
       const saved = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
       assert.deepEqual(saved.cashPurchaseEntries.slice(1).map((entry) => entry.amount_cents), expectedExits);
-      assert.equal(saved.users[email].state.balance,
-        12 + (value === 5 ? (grouped ? quantity : 1) * 15 : 0) + nextCycleCredit);
+      assert.equal(saved.users[email].state.balance, 12);
+      assert.deepEqual(saved.users[email].withdrawals.map((entry) => entry.amountCents), expectedExits);
       await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
       server = null;
   }
@@ -259,7 +284,7 @@ test('saídas consideram vagas individuais e agrupadas e não ultrapassam o caix
     { headers: { Cookie: cookie } })).json()).operationalQueue;
   const move = async (entry) => fetch(`${url}/api/admin/operational-queue/move`, {
     method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id: entry.id, stage: entry.stage, revision: entry.revision })
+    body: JSON.stringify({ id: entry.id, stage: entry.stage, revision: entry.revision, amountCents: entry.accountedAmountCents })
   });
   assert.equal((await move((await overview())[0])).status, 200);
   const retro = (await overview())[0];
@@ -269,7 +294,7 @@ test('saídas consideram vagas individuais e agrupadas e não ultrapassam o caix
   assert.equal(saved.cashPurchaseEntries.length, 2);
 });
 
-for (const stage of ['initial', 'retro']) test(`retry de resposta perdida sincroniza crédito ${stage} do Supabase sem creditar duas vezes`, async (t) => {
+for (const stage of ['initial', 'retro']) test(`retry de resposta perdida sincroniza repasse ${stage} do Supabase sem duplicar`, async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'amigos-fila-credit-retry-'));
   const password = 'senha-de-teste';
   const salt = Buffer.alloc(16, 8);
@@ -298,19 +323,25 @@ for (const stage of ['initial', 'retro']) test(`retry de resposta perdida sincro
       return new Response(null, { status: 204 });
     }
     if (['amigos_pix_config', 'amigos_configuracoes'].includes(resource)) return ok([]);
-    if (resource === 'amigos_fila_operacional_mover_com_credito_v2') {
+    if (resource === 'amigos_fila_operacional_mover_com_repasse') {
       const body = JSON.parse(options.body);
-      assert.deepEqual(body, { p_id: positionId, p_revision: 0, p_stage: stage });
+      const amountCents = stage === 'initial' ? 1000 : 2000;
+      assert.deepEqual(body, { p_id: positionId, p_revision: 0, p_stage: stage, p_expected_amount_cents: amountCents });
       calls++;
       if (commits === 0) {
         commits++;
         const saved = rows.get(ownerEmail);
-        saved.user_data.state.balance += stage === 'initial' ? 10 : 20;
         saved.user_data.state.operationalCreditVersion = randomUUID();
+        saved.user_data.withdrawals = [{
+          id: `operational-${positionId}-0`, approvalRef: `operational:${positionId}:0`,
+          filaItemId: positionId, revision: 0,
+          origin: stage === 'initial' ? 'fila_inicial' : 'retroalimentacao', amountCents, status: 'pago'
+        }];
         throw new Error('Resposta perdida após o commit');
       }
       return ok({ duplicate: true, unitValue: 5, ownerEmail, accountGeneration: generation,
-        state: rows.get(ownerEmail).user_data.state });
+        state: rows.get(ownerEmail).user_data.state, withdrawals: rows.get(ownerEmail).user_data.withdrawals,
+        withdrawal: rows.get(ownerEmail).user_data.withdrawals[0] });
     }
     throw new Error(`Chamada Supabase inesperada: ${options.method} ${resource}`);
   };
@@ -332,13 +363,13 @@ for (const stage of ['initial', 'retro']) test(`retry de resposta perdida sincro
   const ownerCookie = await login(ownerEmail);
   const move = () => fetch(`${base}/api/admin/operational-queue/move`, {
     method: 'POST', headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id: positionId, revision: 0, stage })
+    body: JSON.stringify({ id: positionId, revision: 0, stage, amountCents: stage === 'initial' ? 1000 : 2000 })
   });
   assert.equal((await move()).status, 503);
   assert.equal((await fetch(`${base}/api/state`, { headers: { Cookie: ownerCookie } })).status, 503);
   const other = await fetch(`${base}/api/admin/operational-queue/move`, {
     method: 'POST', headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id: randomUUID(), revision: 0, stage: 'initial' })
+    body: JSON.stringify({ id: randomUUID(), revision: 0, stage: 'initial', amountCents: 500 })
   });
   assert.equal(other.status, 503);
   assert.equal(calls, 1);
@@ -347,8 +378,9 @@ for (const stage of ['initial', 'retro']) test(`retry de resposta perdida sincro
   assert.equal((await retry.json()).duplicate, true);
   const refreshed = await fetch(`${base}/api/state`, { headers: { Cookie: ownerCookie } });
   assert.equal(refreshed.status, 200);
-  assert.equal((await refreshed.json()).balance, stage === 'initial' ? 22 : 32);
-  assert.equal(rows.get(ownerEmail).user_data.state.balance, stage === 'initial' ? 22 : 32);
+  assert.equal((await refreshed.json()).balance, 12);
+  assert.equal(rows.get(ownerEmail).user_data.state.balance, 12);
+  assert.equal(rows.get(ownerEmail).user_data.withdrawals.length, 1);
   assert.equal(commits, 1);
   assert.equal(calls, 2);
 });
@@ -388,7 +420,7 @@ test('posição histórica com crédito anterior exige revisão sem movimentar o
   const before = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
   const response = await fetch(`${base}/api/admin/operational-queue/move`, {
     method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id: item.id, revision: item.revision, stage: item.stage })
+    body: JSON.stringify({ id: item.id, revision: item.revision, stage: item.stage, amountCents: item.accountedAmountCents })
   });
   assert.equal(response.status, 409);
   assert.equal((await response.json()).code, 'OPERATIONAL_CREDIT_REVIEW_REQUIRED');
@@ -452,8 +484,10 @@ test('as duas telas habilitam somente o topo e atualizam depois da aprovação',
     const container = element();
     const requests = [];
     let refreshes = 0;
+    let confirmed = true;
     const context = {
       currentAccountIsAdmin: true,
+      window: { confirm: () => confirmed },
       document: {
         createElement: element,
         querySelector: () => container,
@@ -468,20 +502,30 @@ test('as duas telas habilitam somente o topo e atualizam depois da aprovação',
       adminCyclesLoading = false, adminCyclesApprovalNotice = '';
       ${html.slice(start, end)}; renderOperationalQueue`, context);
     const entries = [
-      { id: 'one', name: 'Um', email: 'a@example.test', unitValue: 5, stage: 'initial', revision: 0 },
-      { id: 'two', name: 'Dois', email: 'b@example.test', unitValue: 5, stage: 'initial', revision: 1 },
-      { id: 'three', name: 'Três', email: 'c@example.test', unitValue: 5, stage: 'retro', revision: 2 }
+      { id: 'one', name: 'Um', email: 'a@example.test', unitValue: 5, stage: 'initial', revision: 0, accountedAmountCents: 500 },
+      { id: 'two', name: 'Dois', email: 'b@example.test', unitValue: 5, stage: 'initial', revision: 1, accountedAmountCents: 500 },
+      { id: 'three', name: 'Três', email: 'c@example.test', unitValue: 5, stage: 'retro', revision: 2, accountedAmountCents: 1000 }
     ];
     render(entries, 5, []);
     const initialButtons = container.children[1].children.map((item) => item.children[1]);
     const retroButton = container.children[3].children[0].children[1];
+    const deferButton = container.children[3].children[0].children[3];
     assert.equal(initialButtons[0].disabled, false);
     assert.equal(initialButtons[1].disabled, true);
     assert.equal(retroButton.disabled, false);
+    confirmed = false;
+    await initialButtons[0].click();
+    assert.equal(requests.length, 0);
+    await deferButton.click();
+    assert.equal(requests[0][0], '/api/admin/operational-queue/defer');
+    assert.deepEqual(requests[0][1], { id: 'three', revision: 2 });
+    requests.length = 0;
+    refreshes = 0;
+    confirmed = true;
     await initialButtons[0].click();
     assert.equal(requests.length, 1);
     assert.equal(requests[0][0], '/api/admin/operational-queue/move');
-    assert.deepEqual(requests[0][1], { id: 'one', revision: 0, stage: 'initial' });
+    assert.deepEqual(requests[0][1], { id: 'one', revision: 0, stage: 'initial', amountCents: 500 });
     assert.equal(refreshes, 1);
     let failed = false;
     context.request = async (route, options) => {
@@ -527,7 +571,16 @@ test('repasse aparece somente para o primeiro de cada etapa no painel ADM', asyn
       },
       setTimeout() {}
     };
-    const render = vm.runInNewContext(`${html.slice(start, end)}; renderOperationalQueue`, context);
+    const renderQueue = vm.runInNewContext(`${html.slice(start, end)}; renderOperationalQueue`, context);
+    const render = (entries, amount, users) => renderQueue(entries.map((entry) => {
+      const email = String(entry.email || '').trim().toLowerCase();
+      const count = entry.purchasedPositions === undefined || entry.purchasedPositions === null || entry.purchasedPositions === ''
+        ? entries.filter((other) => other.unitValue === entry.unitValue && other.stage === entry.stage &&
+          String(other.email || '').trim().toLowerCase() === email).length
+        : entry.purchasedPositions;
+      return { ...entry, accountedAmountCents: entry.accountedAmountCents === undefined
+        ? entry.unitValue * count * (entry.stage === 'retro' ? 200 : 100) : entry.accountedAmountCents };
+    }), amount, users);
     const key1 = 'chave-muito-longa-1234567890-abcdefghijklmnopqrstuvwxyz@example.test';
     const users = [
       { email: 'first@example.test', pixKey: { value: key1 } },
@@ -629,5 +682,8 @@ test('repasse aparece somente para o primeiro de cada etapa no painel ADM', asyn
     assert.equal(copied, 'segunda-chave');
     assert.throws(() => render([row('retro@example.test', 'retro', { purchasedPositions: 0 })], 5, users),
       /Quantidade de posições da retroalimentação inválida/);
+    render([row('first@example.test', 'initial', { purchasedPositions: 2, accountedAmountCents: 500 })], 5, users);
+    const warning = container.children[1].children[0].children[2].children.at(-1).textContent;
+    assert.match(warning, /Atenção: o valor contabilizado nesta aprovação será R\$\s*5,00, diferente do valor acima\./);
   }
 });

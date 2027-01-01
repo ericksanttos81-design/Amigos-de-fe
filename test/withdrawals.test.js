@@ -173,7 +173,8 @@ test('bloqueia saques somente dos donos da primeira posição de cada retroalime
     { headers: { Cookie: admin } })).json()).operationalQueue;
   const move = async (entry, action = 'move') => fetch(`${baseUrl}/api/admin/operational-queue/${action}`, {
     method: 'POST', headers: { Cookie: admin, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id: entry.id, stage: entry.stage, revision: entry.revision })
+    body: JSON.stringify({ id: entry.id, stage: entry.stage, revision: entry.revision,
+      ...(action === 'move' ? { amountCents: entry.accountedAmountCents } : {}) })
   });
 
   assert.deepEqual(await Promise.all(names.map(status)), [true, false, true]);
@@ -201,80 +202,54 @@ test('bloqueia saques somente dos donos da primeira posição de cada retroalime
   assert.equal((await submit('a', 'allowed')).status, 200);
 });
 
-test('menu consulta novamente e impede abertura quando bloqueado ou indisponível', async () => {
+test('tela de saques mostra somente o histórico e descarta respostas antigas', async () => {
   for (const filename of ['index.html', path.join('public', 'index.html')]) {
-    const html = await fs.readFile(path.join(__dirname, '..', filename), 'utf8');
-    const syncStart = html.indexOf('    async function syncWithdrawalMenu()');
-    const code = html.slice(syncStart, html.indexOf('\n    }\n', syncStart) + '\n    }\n'.length);
-    assert.ok(code.includes("request('/api/withdrawal-lock'"), filename);
-    const button = { dataset: {}, setAttribute(name, value) { this[name] = value; } };
+    const html = (await fs.readFile(path.join(__dirname, '..', filename), 'utf8')).replace(/\r\n/g, '\n');
+    assert.doesNotMatch(html, /withdrawal-(form|amount|submit|fee)|CONFIRMAR SAQUE/, filename);
+    const code = html.slice(html.indexOf('    function renderWithdrawalHistory('),
+      html.indexOf('    function closeWithdrawalScreen()'));
+    const element = () => ({ children: [], dataset: {}, focus() {},
+      append(...nodes) { this.children.push(...nodes); },
+      replaceChildren(...nodes) { this.children = nodes; } });
+    const list = element();
+    const message = element();
+    const screen = { hidden: true };
     const pending = [];
     const context = {
-      withdrawalMenuButton: button, withdrawalEmail: 'a@example.test', withdrawalLockSequence: 0,
-      request: () => new Promise((resolve, reject) => pending.push({ resolve, reject })),
-      withdrawalScreen: { hidden: true },
-      applyGlobalWithdrawalLock() {}, console: { error() {} }
+      withdrawalEmail: 'a@example.test', withdrawalHistorySequence: 0,
+      withdrawalScreen: screen, withdrawalMessage: message, setMenuOpen() {},
+      withdrawalMoney: { format: (value) => `R$ ${value}` },
+      document: { createElement: element, querySelector: (selector) => selector === '#withdrawal-history' ? list : element() },
+      request: (url) => new Promise((resolve, reject) => pending.push({ url, resolve, reject }))
     };
-    const sync = vm.runInNewContext(`${code}\nsyncWithdrawalMenu`, context);
-    const first = sync();
-    assert.equal(button.disabled, true);
-    pending.shift().resolve({ blocked: true, globalBlocked: false });
-    assert.equal(await first, true);
-    assert.equal(button.disabled, true);
-    assert.match(button['aria-label'], /primeira da retroalimentação/);
-    const stale = sync();
-    const latest = sync();
+    const { open, load } = vm.runInNewContext(
+      `${code}\n({ open: openWithdrawalScreen, load: loadWithdrawalHistory })`, context);
+
+    const opened = open();
+    assert.equal(screen.hidden, false);
+    assert.equal(pending[0].url, '/api/withdrawals');
+    pending.shift().resolve({ withdrawals: [] });
+    await opened;
+    assert.match(message.textContent, /automaticamente após a aprovação do ADM/);
+
+    const stale = load();
+    const latest = load();
     const older = pending.shift();
-    pending.shift().resolve({ blocked: false, globalBlocked: false });
-    assert.equal(await latest, false);
-    older.resolve({ blocked: true, globalBlocked: false });
-    assert.equal(await stale, null);
-    assert.equal(button.disabled, false);
-    const global = sync();
-    pending.shift().resolve({ blocked: true, globalBlocked: true });
-    assert.equal(await global, false);
-    assert.equal(button.disabled, false);
-    assert.match(button.title, /horário/);
-    const failed = sync();
+    pending.shift().resolve({ withdrawals: [
+      { createdAt: '2025-01-02T12:00:00Z', origin: 'retroalimentacao', amountCents: 1000, status: 'pago' }
+    ] });
+    await latest;
+    older.resolve({ withdrawals: [] });
+    await stale;
+    assert.equal(message.textContent, '');
+    assert.equal(list.children.length, 1);
+    assert.deepEqual(list.children[0].children.slice(1).map((cell) => cell.textContent),
+      ['R$ 10', 'Retroalimentação', 'Pago']);
+
+    const failed = load();
     pending.shift().reject(new Error('rede indisponível'));
-    assert.equal(await failed, null);
-    assert.equal(button.disabled, true);
-    assert.match(button.title, /rede indisponível/);
-
-    const openCode = html.slice(html.indexOf('    async function openWithdrawalScreen()'),
-      html.indexOf("    withdrawalAmount.addEventListener('input'", html.indexOf('    async function openWithdrawalScreen()')));
-    const screen = { hidden: true };
-    let menuOpened = false;
-    const openContext = {
-      withdrawalEmail: 'a@example.test', withdrawalScreen: screen,
-      withdrawalLockSequence: 0,
-      setMenuOpen(value) { menuOpened = value; }
-    };
-    openContext.syncWithdrawalMenu = async () => { openContext.withdrawalLockSequence++; return true; };
-    const open = vm.runInNewContext(`${openCode}\nopenWithdrawalScreen`, openContext);
-    await open();
-    assert.equal(screen.hidden, true);
-    assert.equal(menuOpened, true);
-
-    const lockStart = html.indexOf('    function applyGlobalWithdrawalLock(blocked)');
-    const lockEnd = html.indexOf('    async function openWithdrawalScreen()', lockStart);
-    const notice = { hidden: true };
-    const ui = {
-      withdrawalGlobalBlocked: false, withdrawalReady: true, withdrawalSending: false,
-      withdrawalScreen: { hidden: false }, withdrawalAmount: { disabled: false },
-      withdrawalSubmit: { disabled: false }, withdrawalMessage: { textContent: '' },
-      document: { querySelector: () => notice },
-      sessionStorage: { getItem: () => null }, withdrawalStorageKey: () => 'pending'
-    };
-    const applyLock = vm.runInNewContext(`${html.slice(lockStart, lockEnd)}\napplyGlobalWithdrawalLock`, ui);
-    applyLock(true);
-    assert.equal(notice.hidden, false);
-    assert.equal(ui.withdrawalAmount.disabled, true);
-    assert.equal(ui.withdrawalSubmit.disabled, true);
-    applyLock(false);
-    assert.equal(notice.hidden, true);
-    assert.equal(ui.withdrawalAmount.disabled, false);
-    assert.equal(ui.withdrawalSubmit.disabled, false);
+    await failed;
+    assert.match(message.textContent, /rede indisponível/);
   }
 });
 

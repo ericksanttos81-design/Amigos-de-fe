@@ -117,22 +117,11 @@
     .withdrawal-close { font-size: 1.8rem; line-height: 1; }
     .withdrawal-card { max-width: 560px; margin: 0 auto; }
     .withdrawal-card h1 { margin: 0; font-size: 1.25rem; }
-    .withdrawal-balance { margin: 20px 0; }
-    .withdrawal-balance strong { display: block; color: #b57d10; font-size: 2rem; }
-    .withdrawal-balance p { margin: 5px 0; color: var(--muted); }
-    .withdrawal-input { display: flex; align-items: center; border: 1px solid var(--border); border-radius: 9px; overflow: hidden; }
-    .withdrawal-input span { padding-left: 12px; font-weight: 700; }
-    .withdrawal-input input { width: 100%; padding: 12px; border: 0; outline-offset: -2px; font: inherit; }
-    .withdrawal-summary { margin: 18px 0; padding: 14px; border-radius: 10px; background: #f3f7ff; }
-    .withdrawal-summary p { margin: 8px 0; display: flex; justify-content: space-between; gap: 12px; }
-    .withdrawal-summary .withdrawal-net { color: var(--royal); font-weight: 750; }
-    .withdrawal-submit { width: 100%; background: #e8ba47; color: #302100; }
-    .withdrawal-submit:hover:not(:disabled) { background: #d7a735; }
-    .withdrawal-rules { padding: 0; margin: 20px 0 0; list-style: none; color: var(--muted); font-size: .9rem; }
-    .withdrawal-rules li { margin: 9px 0; display: flex; gap: 9px; }
-    .withdrawal-rules li span { color: #b57d10; }
-    .withdrawal-message { line-height: 1.4; color: #9c2525; }
-    .withdrawal-message[data-status="success"] { color: #15703b; }
+    .withdrawal-message { line-height: 1.4; color: var(--muted); }
+    .withdrawal-message[data-status="error"] { color: #9c2525; }
+    .withdrawal-history { padding: 0; margin: 12px 0 0; list-style: none; }
+    .withdrawal-history li { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; padding: 12px 0; border-top: 1px solid var(--border); }
+    .withdrawal-history strong { text-align: right; }
 
     button {
       appearance: none;
@@ -719,7 +708,6 @@
 .menu-option[data-menu-action="Total de posições"] { top:30.4%; }
 .menu-option[data-menu-action="Filas"] { top:39.0%; }
 .menu-option[data-menu-action="Saques"] { top:47.5%; }
-.menu-option[data-menu-action="Saques"]:disabled::after { content:attr(data-lock-label); position:absolute; inset:0; display:flex; align-items:center; justify-content:center; border-radius:999px; background:#162440ed; color:#fff; font-size:clamp(.65rem,2.7vw,.95rem); font-weight:700; }
 .menu-option[data-menu-action="Recompromisso"] { top:55.5%; }
 .menu-option[data-menu-action="Histórico"] { top:63.5%; }
 .menu-option[data-menu-action="Link de indicação"] { top:71.7%; }
@@ -909,7 +897,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Comprar posições">Comprar posições</button>
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Total de posições">Total de posições</button>
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Filas">Filas</button>
-        <button class="menu-option" type="button" role="menuitem" data-menu-action="Saques" data-lock-label="Verificando saques" disabled>Saques — verificando</button>
+        <button class="menu-option" type="button" role="menuitem" data-menu-action="Saques">Saques</button>
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Recompromisso">Recompromisso</button>
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Histórico">Histórico</button>
         <button class="menu-option" type="button" role="menuitem" data-menu-action="Link de indicação">Link de indicação</button>
@@ -1097,36 +1085,14 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
     </section>
 
     <section id="withdrawal-screen" aria-labelledby="withdrawal-title" hidden>
-      <nav class="withdrawal-navigation" aria-label="Navegação do saque">
+      <nav class="withdrawal-navigation" aria-label="Navegação do histórico de saques">
         <button id="withdrawal-back" type="button"><span aria-hidden="true">←</span> Voltar</button>
-        <button id="withdrawal-close" class="withdrawal-close" type="button" aria-label="Fechar saque">×</button>
+        <button id="withdrawal-close" class="withdrawal-close" type="button" aria-label="Fechar histórico de saques">×</button>
       </nav>
       <div class="card withdrawal-card">
-        <h1 id="withdrawal-title">Solicitar Saque</h1>
-        <div class="withdrawal-balance">
-          <p>Saldo disponível para saque</p>
-          <strong id="withdrawal-balance">R$ 0,00</strong>
-          <p>Saldo disponível: <span id="withdrawal-balance-secondary">R$ 0,00</span></p>
-        </div>
-        <form id="withdrawal-form" novalidate>
-          <p id="withdrawal-lock-notice" class="withdrawal-message" role="status" hidden>Saque recusado por não estar no horário correto.</p>
-          <label class="field" for="withdrawal-amount">Digite o valor do saque:</label>
-          <div class="withdrawal-input"><span>R$</span><input id="withdrawal-amount" type="text" inputmode="decimal" autocomplete="off" placeholder="0,00" maxlength="6" required></div>
-          <div class="withdrawal-summary" aria-live="polite">
-            <p>Taxa de saque: 6%</p>
-            <p><span>Valor digitado:</span><span id="withdrawal-entered">R$ 0,00</span></p>
-            <p><span>Taxa de saque (6%):</span><span id="withdrawal-fee">R$ 0,00</span></p>
-            <p class="withdrawal-net"><span>Valor líquido a receber:</span><span id="withdrawal-net">R$ 0,00</span></p>
-          </div>
-          <button id="withdrawal-submit" class="withdrawal-submit" type="submit">CONFIRMAR SAQUE</button>
-          <p id="withdrawal-message" class="withdrawal-message" role="status" aria-live="polite"></p>
-        </form>
-        <ul class="withdrawal-rules">
-          <li><span aria-hidden="true">●</span> Valor mínimo para saque: R$ 30,00</li>
-          <li><span aria-hidden="true">●</span> Valor máximo para saque: R$ 100,00</li>
-          <li><span aria-hidden="true">●</span> Tempo de espera para saque: 24 a 48 horas (referência simulada)</li>
-          <li><span aria-hidden="true">●</span> Taxa de saque: 6%</li>
-        </ul>
+        <h1 id="withdrawal-title">Histórico de Saques</h1>
+        <p id="withdrawal-message" class="withdrawal-message" role="status" aria-live="polite"></p>
+        <ul id="withdrawal-history" class="withdrawal-history"></ul>
       </div>
     </section>
 
@@ -1843,17 +1809,10 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
     const menuContainer = document.querySelector('#menu-container');
     const menuButton = document.querySelector('#menu-button');
     const menuDropdown = document.querySelector('#menu-dropdown');
-    const withdrawalMenuButton = menuDropdown.querySelector('[data-menu-action="Saques"]');
-    let withdrawalLockSequence = 0;
     const quickActions = document.querySelector('#quick-actions');
     const withdrawalScreen = document.querySelector('#withdrawal-screen');
-    const withdrawalForm = document.querySelector('#withdrawal-form');
-    const withdrawalAmount = document.querySelector('#withdrawal-amount');
     const withdrawalMessage = document.querySelector('#withdrawal-message');
-    const withdrawalSubmit = document.querySelector('#withdrawal-submit');
-    let withdrawalGlobalBlocked = false;
-    let withdrawalReady = false;
-    let withdrawalSending = false;
+    let withdrawalHistorySequence = 0;
     let withdrawalEmail = '';
     const buyDialog = document.querySelector('#buy-dialog');
     const positionSummaryDialog = document.querySelector('#position-summary-dialog');
@@ -2335,8 +2294,8 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       supportLoadVersion++;
       if (queueDialog.open) queueDialog.close();
       withdrawalScreen.hidden = true;
-      withdrawalLockSequence++;
-      withdrawalMenuButton.disabled = true;
+      withdrawalHistorySequence++;
+      document.querySelector('#withdrawal-history').replaceChildren();
       withdrawalEmail = user.email || '';
       authScreen.hidden = true;
       recoveryScreen.hidden = true;
@@ -3085,7 +3044,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         if (!Number.isFinite(cents)) return '';
         return cents % 100 === 0 ? String(cents / 100) : (cents / 100).toFixed(2).replace('.', ',');
       };
-      const withdrawalStatusLabel = { pendente: 'Pendente', aprovado: 'Aprovado', rejeitado: 'Rejeitado' };
+      const withdrawalStatusLabel = { pendente: 'Pendente', aprovado: 'Aprovado', rejeitado: 'Rejeitado', pago: 'Pago' };
       const withdrawals = users.flatMap((user) => (Array.isArray(user.withdrawals) ? user.withdrawals : [])
         .filter((withdrawal) => withdrawal && typeof withdrawal === 'object')
         .map((withdrawal) => {
@@ -3761,6 +3720,14 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
             }
             value.textContent = `Valor a receber: R$ ${entry.unitValue * multiplier}`;
             details.append(value);
+            if (!Number.isSafeInteger(entry.accountedAmountCents) || entry.accountedAmountCents < 1) {
+              throw new Error('Valor contabilizado da posição inválido.');
+            }
+            if (entry.accountedAmountCents !== entry.unitValue * multiplier * 100) {
+              const warning = document.createElement('div');
+              warning.textContent = `Atenção: o valor contabilizado nesta aprovação será ${new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(entry.accountedAmountCents / 100)}, diferente do valor acima.`;
+              details.append(warning);
+            }
             item.append(details);
           }
           if (stage === 'retro' && index === 0) {
@@ -3785,6 +3752,7 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
 
     async function approveOperationalQueue(entry, defer = false) {
       if (adminCyclesSaving) return;
+      if (!defer && !window.confirm(`Confirma que já realizou o Pix de ${new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(entry.accountedAmountCents / 100)}? O repasse será registrado como pago, sem crédito no saldo.`)) return;
       adminCyclesSaving = true;
       adminCyclesVersion += 1;
       document.querySelectorAll('#admin-cycles-content button').forEach((button) => { button.disabled = true; });
@@ -3794,23 +3762,18 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         const options = {
           method: 'POST', body: JSON.stringify(defer
             ? { id: entry.id, revision: entry.revision }
-            : { id: entry.id, revision: entry.revision, stage: entry.stage })
+            : { id: entry.id, revision: entry.revision, stage: entry.stage, amountCents: entry.accountedAmountCents })
         };
         try {
           await request(route, options);
         } catch (error) {
-          if (defer || entry.unitValue !== 5 ||
-              (error.code && error.code !== 'OPERATIONAL_QUEUE_UNAVAILABLE')) throw error;
+          if (defer || (error.code && error.code !== 'OPERATIONAL_QUEUE_UNAVAILABLE')) throw error;
           adminCyclesMessage.textContent = 'Confirmando a mesma aprovação...';
           await request(route, options);
         }
         adminCyclesApprovalNotice = defer
           ? 'Posição adiada para o final da retroalimentação.'
-          : entry.stage === 'initial' && entry.unitValue === 5
-            ? 'Saldo creditado e posição enviada ao final da retroalimentação.'
-            : entry.stage === 'retro' && entry.unitValue === 5
-              ? 'Saldo creditado e posição enviada ao final da fila inicial.'
-            : 'Posição movida para o final da outra fila.';
+          : 'Repasse registrado como pago e posição movida para o final da outra fila.';
       } catch (error) {
         console.error('Falha ao movimentar a fila operacional:', error);
         adminCyclesApprovalNotice = !defer && entry.unitValue === 5
@@ -5353,148 +5316,60 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
     }
 
     const withdrawalMoney = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
-    const withdrawalStorageKey = () => `amigos-withdrawal-${withdrawalEmail}`;
-    function withdrawalAmountCents(value) {
-      const match = /^(\d{1,3})(?:[.,](\d{1,2}))?$/.exec(value.trim());
-      return match ? Number(match[1]) * 100 + Number((match[2] || '').padEnd(2, '0')) : null;
+    function renderWithdrawalHistory(withdrawals) {
+      const origins = { fila_inicial: 'Fila inicial', retroalimentacao: 'Retroalimentação' };
+      const statuses = { pendente: 'Pendente', aprovado: 'Aprovado', rejeitado: 'Rejeitado', pago: 'Pago' };
+      document.querySelector('#withdrawal-history').replaceChildren(...withdrawals.map((withdrawal) => {
+        const item = document.createElement('li');
+        const date = new Date(withdrawal.createdAt || NaN);
+        const cells = [
+          ['span', Number.isNaN(date.getTime()) ? 'Data não informada' : date.toLocaleString('pt-BR')],
+          ['strong', withdrawalMoney.format(withdrawal.amountCents / 100)],
+          ['span', origins[withdrawal.origin] || 'Solicitação de saque'],
+          ['strong', statuses[withdrawal.status] || String(withdrawal.status || '-')]
+        ].map(([tag, text]) => {
+          const cell = document.createElement(tag);
+          cell.textContent = text;
+          return cell;
+        });
+        item.append(...cells);
+        return item;
+      }));
+      withdrawalMessage.textContent = withdrawals.length ? ''
+        : 'Nenhum repasse registrado. Os repasses entram automaticamente após a aprovação do ADM.';
     }
-    function updateWithdrawalSummary() {
-      const cents = withdrawalAmountCents(withdrawalAmount.value) || 0;
-      const fee = Math.floor((cents * 6 + 50) / 100);
-      document.querySelector('#withdrawal-entered').textContent = withdrawalMoney.format(cents / 100);
-      document.querySelector('#withdrawal-fee').textContent = withdrawalMoney.format(fee / 100);
-      document.querySelector('#withdrawal-net').textContent = withdrawalMoney.format((cents - fee) / 100);
-    }
-    function updateWithdrawalBalance(balance) {
-      const formatted = withdrawalMoney.format(balance);
-      document.querySelector('#withdrawal-balance').textContent = formatted;
-      document.querySelector('#withdrawal-balance-secondary').textContent = formatted;
-    }
-    function applyGlobalWithdrawalLock(blocked) {
-      const wasBlocked = withdrawalGlobalBlocked;
-      withdrawalGlobalBlocked = blocked;
-      if (withdrawalScreen.hidden) return;
-      document.querySelector('#withdrawal-lock-notice').hidden = !blocked;
-      if (blocked) {
-        withdrawalAmount.disabled = true;
-        withdrawalSubmit.disabled = true;
-      } else if (wasBlocked && withdrawalReady) {
-        withdrawalAmount.disabled = withdrawalSending || Boolean(sessionStorage.getItem(withdrawalStorageKey()));
-        withdrawalSubmit.disabled = withdrawalSending;
-        if (withdrawalMessage.textContent === 'Saque recusado por não estar no horário correto.') withdrawalMessage.textContent = '';
+    async function loadWithdrawalHistory() {
+      const accountEmail = withdrawalEmail;
+      const sequence = ++withdrawalHistorySequence;
+      const isStale = () => sequence !== withdrawalHistorySequence || accountEmail !== withdrawalEmail;
+      try {
+        const data = await request('/api/withdrawals', { cache: 'no-store' });
+        if (isStale()) return;
+        if (!Array.isArray(data.withdrawals)) throw new Error('Resposta inválida do servidor.');
+        withdrawalMessage.dataset.status = '';
+        renderWithdrawalHistory(data.withdrawals);
+      } catch (error) {
+        if (isStale()) return;
+        withdrawalMessage.dataset.status = 'error';
+        withdrawalMessage.textContent = `Não foi possível carregar o histórico: ${error.message}`;
       }
     }
     async function openWithdrawalScreen() {
-      const accountEmail = withdrawalEmail;
-      const sequence = withdrawalLockSequence + 1;
-      const blocked = await syncWithdrawalMenu();
-      if (withdrawalEmail !== accountEmail || sequence !== withdrawalLockSequence) return;
-      if (blocked !== false) {
-        setMenuOpen(true);
-        return;
-      }
+      setMenuOpen(false);
       withdrawalScreen.hidden = false;
-      withdrawalReady = false;
-      document.querySelector('#withdrawal-lock-notice').hidden = !withdrawalGlobalBlocked;
-      document.querySelector('#withdrawal-back').focus();
+      document.querySelector('#withdrawal-history').replaceChildren();
       withdrawalMessage.dataset.status = '';
-      withdrawalMessage.textContent = '';
-      withdrawalSubmit.disabled = true;
-      withdrawalAmount.disabled = true;
-      try {
-        await refresh();
-        if (withdrawalEmail !== accountEmail || withdrawalScreen.hidden) return;
-        updateWithdrawalBalance(Number(currentBalance));
-        const saved = sessionStorage.getItem(withdrawalStorageKey());
-        const pending = saved ? JSON.parse(saved) : null;
-        if (pending && typeof pending.requestId === 'string' && typeof pending.amount === 'string') {
-          withdrawalAmount.value = pending.amount;
-          withdrawalMessage.textContent = 'Confirmação anterior não recebida. Confirme novamente para verificar a mesma solicitação.';
-        } else {
-          withdrawalAmount.value = '';
-          withdrawalAmount.disabled = false;
-        }
-        updateWithdrawalSummary();
-        withdrawalReady = true;
-        withdrawalSubmit.disabled = false;
-        applyGlobalWithdrawalLock(withdrawalGlobalBlocked);
-        (withdrawalAmount.disabled ? withdrawalSubmit : withdrawalAmount).focus();
-      } catch (error) {
-        if (withdrawalEmail === accountEmail && !withdrawalScreen.hidden) withdrawalMessage.textContent = `Não foi possível carregar o saque simulado: ${error.message}`;
-      }
+      withdrawalMessage.textContent = 'Carregando histórico...';
+      document.querySelector('#withdrawal-back').focus();
+      await loadWithdrawalHistory();
     }
-    withdrawalAmount.addEventListener('input', updateWithdrawalSummary);
     function closeWithdrawalScreen() {
       withdrawalScreen.hidden = true;
-      withdrawalReady = false;
+      withdrawalHistorySequence++;
       menuButton.focus();
     }
     document.querySelector('#withdrawal-back').addEventListener('click', closeWithdrawalScreen);
     document.querySelector('#withdrawal-close').addEventListener('click', closeWithdrawalScreen);
-    withdrawalForm.addEventListener('submit', async (event) => {
-      event.preventDefault();
-      withdrawalMessage.dataset.status = '';
-      const cents = withdrawalAmountCents(withdrawalAmount.value);
-      if (cents === null || cents < 3000 || cents > 10000) {
-        withdrawalMessage.textContent = 'Informe um valor entre R$ 30,00 e R$ 100,00.';
-        return;
-      }
-      withdrawalSubmit.disabled = true;
-      withdrawalAmount.disabled = true;
-      withdrawalSending = true;
-      const accountEmail = withdrawalEmail;
-      const storageKey = withdrawalStorageKey();
-      let pendingStored = false;
-      let blockedByRetro = false;
-      try {
-        const saved = sessionStorage.getItem(storageKey);
-        const pending = saved ? JSON.parse(saved) : { requestId: createPositionConfirmationId(), amount: withdrawalAmount.value.trim() };
-        sessionStorage.setItem(storageKey, JSON.stringify(pending));
-        pendingStored = true;
-        const result = await request('/api/withdrawals', {
-          method: 'POST',
-          body: JSON.stringify(pending)
-        });
-        if (!result.withdrawal || result.withdrawal.id !== pending.requestId ||
-            result.withdrawal.amountCents !== cents || !Number.isFinite(result.balance)) {
-          throw new Error('Resposta de saque inválida; confirme novamente para verificar a solicitação.');
-        }
-        sessionStorage.removeItem(storageKey);
-        if (withdrawalEmail !== accountEmail) return;
-        currentBalance = String(result.balance);
-        updateBalanceDisplay();
-        updateWithdrawalBalance(result.balance);
-        withdrawalAmount.value = '';
-        withdrawalAmount.disabled = withdrawalGlobalBlocked;
-        updateWithdrawalSummary();
-        withdrawalMessage.dataset.status = 'success';
-        withdrawalMessage.textContent = 'Solicitação de saque enviada. Aguardando a confirmação do sistema bancário.';
-      } catch (error) {
-        if (withdrawalEmail !== accountEmail) return;
-        if (error.code === 'WITHDRAWAL_SCHEDULE_BLOCKED') {
-          applyGlobalWithdrawalLock(true);
-          withdrawalMessage.textContent = error.message;
-        } else if (error.code === 'WITHDRAWAL_RETRO_BLOCKED') {
-          blockedByRetro = true;
-          withdrawalMessage.textContent = error.message;
-        } else if (['INVALID_WITHDRAWAL_AMOUNT', 'INVALID_WITHDRAWAL_ID', 'WITHDRAWAL_PIX_REQUIRED', 'WITHDRAWAL_INSUFFICIENT_BALANCE', 'WITHDRAWAL_ID_REUSED'].includes(error.code)) {
-          sessionStorage.removeItem(storageKey);
-          withdrawalAmount.disabled = false;
-          withdrawalMessage.textContent = error.message;
-        } else if (!pendingStored) {
-          withdrawalAmount.disabled = false;
-          withdrawalMessage.textContent = 'Não foi possível guardar a solicitação nesta sessão. Verifique o armazenamento do navegador.';
-        } else {
-          withdrawalMessage.textContent = `${error.message} Confirme novamente para verificar a mesma solicitação.`;
-        }
-      } finally {
-        withdrawalSending = false;
-        if (withdrawalEmail === accountEmail) {
-          withdrawalSubmit.disabled = blockedByRetro || withdrawalGlobalBlocked;
-          if (withdrawalGlobalBlocked) withdrawalAmount.disabled = true;
-        }
-      }
-    });
 
     balanceVisibilityButton.addEventListener('click', () => {
       balanceHidden = !balanceHidden;
@@ -5763,49 +5638,8 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
     backToLoginButton.addEventListener('click', returnToLogin);
     recoveryRequestForm.addEventListener('submit', requestPasswordRecovery);
     recoveryResetForm.addEventListener('submit', resetPassword);
-    async function syncWithdrawalMenu() {
-      const accountEmail = withdrawalEmail;
-      const sequence = ++withdrawalLockSequence;
-      const render = (label, explanation, disabled) => {
-        withdrawalMenuButton.disabled = disabled;
-        withdrawalMenuButton.textContent = label;
-        withdrawalMenuButton.dataset.lockLabel = label;
-        withdrawalMenuButton.title = explanation;
-        withdrawalMenuButton.setAttribute('aria-label', explanation);
-      };
-      render('Verificando saques', 'Verificando disponibilidade de saques.', true);
-      try {
-        const state = await request('/api/withdrawal-lock', { cache: 'no-store' });
-        if (sequence !== withdrawalLockSequence || accountEmail !== withdrawalEmail) return null;
-        if (typeof state.blocked !== 'boolean') throw new Error('Resposta inválida do servidor.');
-        if (typeof state.globalBlocked !== 'boolean') throw new Error('Resposta inválida do servidor.');
-        applyGlobalWithdrawalLock(state.globalBlocked);
-        if (state.globalBlocked) {
-          render('Saques', 'Saques bloqueados por horário.', false);
-          return false;
-        }
-        if (state.blocked) {
-          render('Saques bloqueados', 'Saques bloqueados: sua posição é a primeira da retroalimentação.', true);
-          if (!withdrawalScreen.hidden) {
-            closeWithdrawalScreen();
-            setMenuOpen(true);
-          }
-        } else {
-          render('Saques', 'Saques', false);
-        }
-        return state.blocked;
-      } catch (error) {
-        if (sequence === withdrawalLockSequence && accountEmail === withdrawalEmail) {
-          console.error('Não foi possível verificar os saques:', error);
-          render('Saques indisponíveis', `Não foi possível verificar os saques: ${error.message}`, true);
-        }
-        return null;
-      }
-    }
     menuButton.addEventListener('click', () => {
-      const opening = menuDropdown.hidden;
-      setMenuOpen(opening);
-      if (opening) syncWithdrawalMenu();
+      setMenuOpen(menuDropdown.hidden);
     });
     function openDepositFlow() {
       setMenuOpen(false);
@@ -5882,12 +5716,10 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
       if (accountEvents) accountEvents.close();
       accountEvents = new EventSource('/api/account/events');
       accountEvents.addEventListener('open', syncAccountLock);
-      accountEvents.addEventListener('open', () => { if (!withdrawalScreen.hidden) syncWithdrawalMenu(); });
       accountEvents.addEventListener('message', syncAccountLock);
-      accountEvents.addEventListener('message', () => { if (!withdrawalScreen.hidden) syncWithdrawalMenu(); });
       accountEvents.addEventListener('error', () => console.error('Conexão de bloqueio interrompida; tentando reconectar.'));
     }
-    window.setInterval(() => { if (!withdrawalScreen.hidden && withdrawalEmail) syncWithdrawalMenu(); }, 5000);
+    window.setInterval(() => { if (!withdrawalScreen.hidden && withdrawalEmail) loadWithdrawalHistory(); }, 5000);
 
     function dispatchMenuAction(action) {
       if ((recommitmentState.blocked || recommitmentChecking) && !currentAccountIsAdmin) {
@@ -6349,7 +6181,8 @@ body:has(#site-header.auth-mode) #auth-screen.auth-card {
         quickActions.hidden = true;
         withdrawalScreen.hidden = true;
         withdrawalEmail = '';
-        withdrawalLockSequence++;
+        withdrawalHistorySequence++;
+        document.querySelector('#withdrawal-history').replaceChildren();
         recommitmentAppliedSequence = ++recommitmentSequence;
         if (accountEvents) {
           accountEvents.close();
