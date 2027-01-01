@@ -73,6 +73,7 @@ for (const storage of ['local', 'supabase']) {
     }]));
     let conflict = false;
     let unavailable = false;
+    let missingMigration = false;
     const fetchImpl = async (input, options) => {
       const url = new URL(input);
       if (url.pathname.endsWith('/amigos_usuarios') && options.method === 'GET') {
@@ -80,16 +81,15 @@ for (const storage of ['local', 'supabase']) {
         const selected = filter ? [rows.get(filter.slice(3))].filter(Boolean) : [...rows.values()];
         return new Response(JSON.stringify(selected), { status: 200 });
       }
-      if (url.pathname.endsWith('/amigos_usuarios') && options.method === 'PATCH') {
+      if (url.pathname.endsWith('/rpc/amigos_excluir_historico_compra')) {
+        assert.equal(url.search, '');
+        if (missingMigration) return new Response('{"code":"PGRST202"}', { status: 404 });
         if (unavailable) return new Response('unavailable', { status: 503 });
-        const email = url.searchParams.get('email').slice(3);
-        const row = rows.get(email);
-        const expected = JSON.parse(url.searchParams.get('user_data').slice(3));
-        if (conflict || JSON.stringify(row.user_data) !== JSON.stringify(expected)) {
-          return new Response('[]', { status: 200 });
-        }
-        row.user_data = JSON.parse(options.body).user_data;
-        return new Response(JSON.stringify([{ email }]), { status: 200 });
+        if (conflict) return new Response('{"error":"PURCHASE_HISTORY_CHANGED"}', { status: 200 });
+        const body = JSON.parse(options.body);
+        const data = rows.get(body.p_email).user_data;
+        data.deletedPurchaseHistoryIds = [...(data.deletedPurchaseHistoryIds || []), body.p_id];
+        return new Response(JSON.stringify({ deletedIds: data.deletedPurchaseHistoryIds }), { status: 200 });
       }
       if (url.pathname.endsWith('/rpc/amigos_caixa_resumo')) {
         return new Response(JSON.stringify({ totalEntriesCents: '0', totalExitsCents: '0' }), { status: 200 });
@@ -142,6 +142,9 @@ for (const storage of ['local', 'supabase']) {
       unavailable = true;
       assert.equal((await remove(admin, 'same-id')).status, 503);
       unavailable = false;
+      missingMigration = true;
+      assert.match((await (await remove(admin, 'same-id')).json()).error, /supabase-excluir-historico-compra\.sql/);
+      missingMigration = false;
       assert.deepEqual(rows.get(ownerEmail).user_data, initialUsers[ownerEmail]);
     }
     assert.equal((await remove(admin, 'same-id')).status, 200);

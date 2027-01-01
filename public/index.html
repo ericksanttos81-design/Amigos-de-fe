@@ -2484,10 +2484,14 @@ body:has(#withdrawal-screen:not([hidden])) .withdrawal-navigation button{color:#
         ...options,
         headers: { 'Content-Type': 'application/json', ...options.headers }
       });
-      const data = await response.json();
+      const data = await response.json().catch((parseError) => {
+        if (response.ok) throw parseError;
+        return {};
+      });
       if (!response.ok) {
         const error = new Error(data.error || 'Não foi possível concluir a ação.');
         Object.assign(error, data);
+        error.httpStatus = response.status;
         throw error;
       }
       return data;
@@ -3776,7 +3780,7 @@ body:has(#withdrawal-screen:not([hidden])) .withdrawal-navigation button{color:#
         adminMessage.dataset.status = 'error';
         adminMessage.textContent = error.name === 'AbortError'
           ? 'Não foi possível confirmar a exclusão. Atualize o painel antes de tentar novamente.'
-          : error.message;
+          : `${error.message}${error.httpStatus ? ` (HTTP ${error.httpStatus}${error.code ? `, ${error.code}` : ''})` : ''}`;
       } finally {
         clearTimeout(timeout);
       }

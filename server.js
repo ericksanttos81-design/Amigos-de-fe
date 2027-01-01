@@ -1389,38 +1389,14 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
   }
 
   async function deletePurchaseHistory(email, accountGeneration, purchaseId) {
-    const signal = AbortSignal.timeout(10000);
-    const rows = await request('amigos_usuarios', 'GET',
-      `?email=eq.${encodeURIComponent(email)}&select=user_data`, undefined, undefined, false, signal);
-    if (!Array.isArray(rows) || rows.length !== 1 || !rows[0].user_data ||
-        typeof rows[0].user_data !== 'object' || Array.isArray(rows[0].user_data)) {
-      throw new Error('Conta não encontrada no armazenamento.');
-    }
-    const current = rows[0].user_data;
-    if (current.deletedPurchaseHistoryIds !== undefined && !Array.isArray(current.deletedPurchaseHistoryIds)) {
-      throw new Error('Histórico administrativo inválido no armazenamento.');
-    }
-    const matches = Array.isArray(current.state?.positionPurchases)
-      ? current.state.positionPurchases.filter((item) => item && item.id === purchaseId)
-      : [];
-    if (current.accountGeneration !== accountGeneration || matches.length !== 1 ||
-        !['aprovado', 'rejeitado'].includes(matches[0].status) ||
-        matches[0].source === 'referral_bonus' || ![5, 10].includes(matches[0].unitValue) ||
-        !Number.isInteger(matches[0].quantity) || matches[0].quantity <= 0 ||
-        (Array.isArray(current.deletedPurchaseHistoryIds) && current.deletedPurchaseHistoryIds.includes(purchaseId))) {
+    const result = await request('rpc/amigos_excluir_historico_compra', 'POST', '',
+      { p_email: email, p_generation: accountGeneration || '', p_id: purchaseId },
+      undefined, false, AbortSignal.timeout(10000));
+    if (result?.error === 'PURCHASE_HISTORY_CHANGED') {
       throw new HttpError(409, 'O registro foi alterado. Recarregue o painel.', 'PURCHASE_HISTORY_CHANGED');
     }
-    const updated = {
-      ...current,
-      deletedPurchaseHistoryIds: [...(current.deletedPurchaseHistoryIds || []), purchaseId]
-    };
-    const saved = await request('amigos_usuarios', 'PATCH',
-      `?email=eq.${encodeURIComponent(email)}&user_data=eq.${encodeURIComponent(JSON.stringify(current))}&select=email`,
-      { user_data: updated }, 'return=representation', false, signal);
-    if (!Array.isArray(saved) || saved.length !== 1) {
-      throw new HttpError(409, 'O registro foi alterado. Recarregue o painel.', 'PURCHASE_HISTORY_CHANGED');
-    }
-    return updated.deletedPurchaseHistoryIds;
+    if (!Array.isArray(result?.deletedIds)) throw new Error('Resposta inválida ao excluir o histórico.');
+    return result.deletedIds;
   }
 
   async function cleanupPurchaseHistory(email, accountGeneration, purchases, cutoff) {
@@ -4579,8 +4555,14 @@ function createServer(options = {}) {
               owner.deletedPurchaseHistoryIds = await supabaseStore.deletePurchaseHistory(ownerEmail, owner.accountGeneration, purchaseId);
             } catch (error) {
               if (error instanceof HttpError) throw error;
-              console.error('Falha ao excluir registro do histórico administrativo:', error);
-              throw new HttpError(503, 'Não foi possível excluir o registro do histórico.', 'PURCHASE_HISTORY_STORAGE_FAILED');
+              console.error('Falha ao excluir registro do histórico administrativo:', error, error.responseBody || '');
+              const reason = error.code === 'PGRST202'
+                ? 'execute supabase-excluir-historico-compra.sql no Supabase'
+                : error.status
+                  ? `o Supabase respondeu HTTP ${error.status}${error.code ? ` (${error.code})` : ''}`
+                  : 'sem resposta válida do Supabase';
+              throw new HttpError(503, `Não foi possível excluir o registro do histórico: ${reason}.`,
+                'PURCHASE_HISTORY_STORAGE_FAILED');
             }
             try {
               await saveUsers(users, usersFilePath);
