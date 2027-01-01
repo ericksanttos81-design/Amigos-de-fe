@@ -3297,7 +3297,9 @@ body:has(#withdrawal-screen:not([hidden])) .withdrawal-navigation button{color:#
             withdrawal.createdAt || withdrawal.date,
             withdrawal.status === 'pendente' && withdrawal.id
               ? `<div class="adm-compra-acoes"><button type="button" class="adm-btn-aprovar" data-withdrawal-decision="approve" data-withdrawal-email="${encodeURIComponent(user.email)}" data-withdrawal-id="${encodeURIComponent(withdrawal.id)}">Aprovar</button><button type="button" class="adm-btn-rejeitar" data-withdrawal-decision="reject" data-withdrawal-email="${encodeURIComponent(user.email)}" data-withdrawal-id="${encodeURIComponent(withdrawal.id)}">Rejeitar</button></div>`
-              : '-'
+              : ['aprovado', 'rejeitado'].includes(withdrawal.status) && withdrawal.id
+                ? `<button type="button" class="adm-btn-rejeitar" data-delete-withdrawal-id="${encodeURIComponent(withdrawal.id)}" data-delete-withdrawal-email="${encodeURIComponent(user.email)}" aria-label="Excluir saque definitivamente" title="Excluir saque definitivamente">🗑️</button>`
+                : '-'
           ];
         }));
       const referrals = users.map((user) => {
@@ -3690,7 +3692,32 @@ body:has(#withdrawal-screen:not([hidden])) .withdrawal-navigation button{color:#
       }
     });
 
+    async function deleteAdminWithdrawal(button) {
+      if (button.disabled || !confirm('Este registro será excluído definitivamente do histórico de saques. Deseja continuar?')) return;
+      button.disabled = true;
+      try {
+        await request('/api/admin/withdrawals', {
+          method: 'DELETE',
+          body: JSON.stringify({
+            email: decodeURIComponent(button.dataset.deleteWithdrawalEmail),
+            id: decodeURIComponent(button.dataset.deleteWithdrawalId)
+          })
+        });
+        button.closest('tr').remove();
+        adminMessage.dataset.status = 'success';
+        adminMessage.textContent = 'Saque excluído do histórico.';
+        await loadAdminOverview({ silent: true });
+      } catch (error) {
+        console.error('Falha ao excluir saque:', error);
+        button.disabled = false;
+        adminMessage.dataset.status = 'error';
+        adminMessage.textContent = `Não foi possível excluir o saque: ${error.message}`;
+      }
+    }
+
     document.querySelector('#admin-withdrawals-body').addEventListener('click', async (event) => {
+      const deleteButton = event.target.closest('button[data-delete-withdrawal-id]');
+      if (deleteButton) return deleteAdminWithdrawal(deleteButton);
       const button = event.target.closest('button[data-withdrawal-decision]');
       if (!button) return;
       const buttons = [...button.closest('td').querySelectorAll('button')];

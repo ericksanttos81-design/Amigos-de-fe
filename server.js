@@ -1918,6 +1918,10 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     }
   }
 
+  async function deleteWithdrawal(email, withdrawalId) {
+    return request('rpc/amigos_excluir_saque', 'POST', '', { p_email: email, p_id: withdrawalId });
+  }
+
   async function decideWithdrawal(email, withdrawalId, decision, entry, processedAt) {
     return request('rpc/amigos_decidir_saque', 'POST', '', {
       p_email: email,
@@ -1928,7 +1932,7 @@ function createSupabaseUserStore({ url, secretKey, fetchImpl = globalThis.fetch 
     });
   }
 
-  return { load, save, createUser, deletePurchaseHistory, cleanupPurchaseHistory, claimPurchaseHistoryCleanup, loadPaymentPlans, savePaymentPlans, loadPositionLocks, savePositionLocks, loadWithdrawalLock, saveWithdrawalLock, loadAppDownloadUrl, saveAppDownloadUrl, loadSupportWhatsapp, saveSupportWhatsapp, loadNewYearCampaignConfig, saveNewYearCampaignConfig, saveRecommitmentConfig, saveRecommitmentRequest, decideRecommitment, loadCash, saveCash, setCashAutomatic, setTenCashAutomatic, resetTestData, approvePurchase, getReferralBonus, setReferralBonus, approveReferredPurchase, processCashStep, checkConsolidatedQueueFeature, checkConsolidatedQueueMigration, checkManualCycleRestartMigration, confirmInitialQueuePurchase, listOperationalQueue, moveOperationalQueue, deferOperationalQueue, loadCurrentCheckoutPlans, retroCheckout, listRetroCheckoutSubmissions, approveManualRetro, approveManualCycleRestart, processConsolidatedStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteUser };
+  return { load, save, createUser, deletePurchaseHistory, cleanupPurchaseHistory, claimPurchaseHistoryCleanup, loadPaymentPlans, savePaymentPlans, loadPositionLocks, savePositionLocks, loadWithdrawalLock, saveWithdrawalLock, loadAppDownloadUrl, saveAppDownloadUrl, loadSupportWhatsapp, saveSupportWhatsapp, loadNewYearCampaignConfig, saveNewYearCampaignConfig, saveRecommitmentConfig, saveRecommitmentRequest, decideRecommitment, loadCash, saveCash, setCashAutomatic, setTenCashAutomatic, resetTestData, approvePurchase, getReferralBonus, setReferralBonus, approveReferredPurchase, processCashStep, checkConsolidatedQueueFeature, checkConsolidatedQueueMigration, checkManualCycleRestartMigration, confirmInitialQueuePurchase, listOperationalQueue, moveOperationalQueue, deferOperationalQueue, loadCurrentCheckoutPlans, retroCheckout, listRetroCheckoutSubmissions, approveManualRetro, approveManualCycleRestart, processConsolidatedStage3, setManualCycleBlock, deleteCyclePosition, registerWithdrawal, decideWithdrawal, deleteWithdrawal, deleteUser };
 }
 
 function createRecoveryEmailSender(env = process.env) {
@@ -5712,6 +5716,67 @@ function createServer(options = {}) {
           if (readSession(client.request, authenticatedSessions)) client.response.write('data: bloqueio-atualizado\n\n');
         }
         sendJson(response, 200, { blocked: body.blocked });
+        return;
+      }
+
+      if (request.method === 'DELETE' && url.pathname === '/api/admin/withdrawals') {
+        if (!email || !users.users[email]) {
+          throw new HttpError(401, 'Entre na conta de ADM para continuar.', 'ADMIN_AUTHENTICATION_REQUIRED');
+        }
+        if (!isAuthorizedAdministrator(users.users[email], email)) {
+          throw new HttpError(403, 'Acesso restrito à conta de ADM.', 'ADMIN_ACCESS_REQUIRED');
+        }
+        const body = await readBody(request);
+        const ownerEmail = body && normalizeEmailAddress(body.email);
+        if (!ownerEmail || typeof body.id !== 'string' || !body.id) {
+          throw new HttpError(400, 'Solicitação de saque inválida.', 'INVALID_WITHDRAWAL_DELETION');
+        }
+        const notFound = () => new HttpError(404, 'Solicitação de saque não encontrada.', 'WITHDRAWAL_NOT_FOUND');
+        const notFinished = () => new HttpError(409,
+          'Somente saques aprovados ou rejeitados podem ser excluídos.', 'WITHDRAWAL_NOT_DELETABLE');
+        await withStoreWrite(async () => {
+          const owner = users.users[ownerEmail];
+          if (owner && owner.withdrawals !== undefined && !Array.isArray(owner.withdrawals)) {
+            throw new Error('Histórico de saques inválido.');
+          }
+          if (supabaseStore) {
+            let saved;
+            try {
+              saved = await supabaseStore.deleteWithdrawal(ownerEmail, body.id);
+            } catch (error) {
+              console.error('Falha ao excluir saque no Supabase:', error);
+              throw new HttpError(503, 'Não foi possível excluir o saque. Confira se supabase-excluir-saque.sql foi aplicado e tente novamente.', 'WITHDRAWAL_DELETE_STORAGE_FAILED');
+            }
+            if (saved && saved.error === 'WITHDRAWAL_NOT_FOUND') throw notFound();
+            if (saved && saved.error === 'WITHDRAWAL_NOT_DELETABLE') throw notFinished();
+            if (!saved || !Array.isArray(saved.withdrawals) ||
+                saved.withdrawals.some((item) => item && item.id === body.id)) {
+              throw new Error('Resposta inválida do armazenamento de saques.');
+            }
+            if (owner) {
+              owner.withdrawals = saved.withdrawals;
+              try {
+                await saveUsers(users, usersFilePath);
+              } catch (error) {
+                console.error('O saque foi excluído no Supabase, mas a cópia local não pôde ser atualizada:', error);
+              }
+            }
+            return;
+          }
+          const previousWithdrawals = owner && owner.withdrawals;
+          const current = (previousWithdrawals || []).find((item) => item && item.id === body.id);
+          if (!current) throw notFound();
+          if (!['aprovado', 'rejeitado'].includes(current.status)) throw notFinished();
+          owner.withdrawals = previousWithdrawals.filter((item) => item !== current);
+          try {
+            await writeUsers(users);
+          } catch (error) {
+            owner.withdrawals = previousWithdrawals;
+            console.error('Falha ao excluir saque no armazenamento local:', error);
+            throw new HttpError(503, 'Não foi possível excluir o saque. Tente novamente.', 'WITHDRAWAL_DELETE_STORAGE_FAILED');
+          }
+        });
+        sendJson(response, 200, { deleted: true });
         return;
       }
 

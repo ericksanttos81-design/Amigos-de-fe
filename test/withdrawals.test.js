@@ -98,6 +98,29 @@ test('registra saque simulado com validação, idempotência e persistência', a
   assert.equal(user.withdrawals.length, 3);
   assert.equal(user.withdrawals[0].status, 'pendente');
 
+  const remove = (sessionCookie, id) => fetch(`${url()}/api/admin/withdrawals`, {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json', Cookie: sessionCookie },
+    body: JSON.stringify({ email: userEmail, id })
+  });
+  const [kept, approved] = user.withdrawals;
+  assert.equal((await remove(adminCookie, approved.id)).status, 409);
+  const decided = await fetch(`${url()}/api/admin/withdrawals/decision`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+    body: JSON.stringify({ email: userEmail, id: approved.id, decision: 'approve' })
+  });
+  assert.equal(decided.status, 200);
+  assert.equal((await remove(cookie, approved.id)).status, 403);
+  const beforeDelete = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
+  assert.equal((await remove(adminCookie, approved.id)).status, 200);
+  assert.equal((await remove(adminCookie, approved.id)).status, 404);
+  const afterDelete = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
+  beforeDelete.users[userEmail].withdrawals = beforeDelete.users[userEmail].withdrawals
+    .filter((item) => item.id !== approved.id);
+  assert.deepEqual(afterDelete, beforeDelete);
+  assert.ok(afterDelete.users[userEmail].withdrawals.some((item) => item.id === kept.id));
+
   await close();
   server = createServer({ usersFilePath, supabaseEnabled: false, simulationEnabled: true });
   await start();
@@ -106,7 +129,7 @@ test('registra saque simulado com validação, idempotência e persistência', a
   assert.equal((await stateResponse.json()).balance, 29.91);
   assert.equal((await submit(restartedCookie, '30,00', 'request-1')).status, 200);
   const persisted = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
-  assert.equal(persisted.users[userEmail].withdrawals.length, 3);
+  assert.equal(persisted.users[userEmail].withdrawals.length, 2);
 });
 
 test('bloqueia saques somente dos donos da primeira posição de cada retroalimentação', async (context) => {
