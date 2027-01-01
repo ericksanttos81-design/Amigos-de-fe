@@ -32,7 +32,7 @@ test('aprovação move somente o topo e credita a etapa inicial de R$ 5 uma vez'
         sourceId: `p${amount}-${i}`, sourcePositionIndex: 0, unitValue: amount, quantity: 1,
         approvedAt: 4, cycleApproved: false }];
       users[email] = { email, name: email, accountGeneration: `generation-${amount}-${i}`,
-        passwordHash, state };
+        pixKey: { type: 'email', value: `pix-${amount}-${i}@example.test` }, passwordHash, state };
     }
   }
   await fs.writeFile(usersFilePath, JSON.stringify({ users, cashHistoryInUsers: true,
@@ -76,6 +76,17 @@ test('aprovação move somente o topo e credita a etapa inicial de R$ 5 uma vez'
     return { status: response.status, data: await response.json() };
   }
   let queue = await overview();
+  const adminOverviewResponse = await fetch(`${client.url}/api/admin/overview`, { headers: { Cookie: client.cookie } });
+  const adminOverview = await adminOverviewResponse.json();
+  assert.equal(adminOverview.users.find((user) => user.email === 'u5-0@example.test').pixKey.value, 'pix-5-0@example.test');
+  const userLogin = await fetch(`${client.url}/api/login`, { method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'u5-0@example.test', password }) });
+  assert.equal(userLogin.status, 200);
+  const userCookie = userLogin.headers.get('set-cookie').split(';', 1)[0];
+  assert.equal((await fetch(`${client.url}/api/admin/overview`, { headers: { Cookie: userCookie } })).status, 403);
+  const userQueues = await (await fetch(`${client.url}/api/queues`, { headers: { Cookie: userCookie } })).text();
+  assert.doesNotMatch(userQueues, /pix-5-0@example\.test|pix-5-1@example\.test/);
   const before = JSON.parse(await fs.readFile(usersFilePath, 'utf8'));
   for (const amount of [5, 10]) {
     const initial = queue.filter((entry) => entry.unitValue === amount && entry.stage === 'initial');
@@ -434,12 +445,14 @@ test('as duas telas habilitam somente o topo e atualizam depois da aprovação',
     const element = () => ({
       children: [], append(...children) { this.children.push(...children); },
       replaceChildren(...children) { this.children = children; },
+      setAttribute() {},
       addEventListener(_type, listener) { this.click = listener; }
     });
     const container = element();
     const requests = [];
     let refreshes = 0;
     const context = {
+      currentAccountIsAdmin: true,
       document: {
         createElement: element,
         querySelector: () => container,
@@ -458,7 +471,7 @@ test('as duas telas habilitam somente o topo e atualizam depois da aprovação',
       { id: 'two', name: 'Dois', email: 'b@example.test', unitValue: 5, stage: 'initial', revision: 1 },
       { id: 'three', name: 'Três', email: 'c@example.test', unitValue: 5, stage: 'retro', revision: 2 }
     ];
-    render(entries, 5);
+    render(entries, 5, []);
     const initialButtons = container.children[1].children.map((item) => item.children[1]);
     const retroButton = container.children[3].children[0].children[1];
     assert.equal(initialButtons[0].disabled, false);
@@ -481,5 +494,85 @@ test('as duas telas habilitam somente o topo e atualizam depois da aprovação',
     assert.equal(requests.length, 3);
     assert.deepEqual(requests[1], requests[2]);
     assert.equal(refreshes, 2);
+  }
+});
+
+test('repasse aparece somente para o primeiro de cada etapa no painel ADM', async () => {
+  for (const file of ['index.html', path.join('public', 'index.html')]) {
+    const html = await fs.readFile(path.join(__dirname, '..', file), 'utf8');
+    const start = html.indexOf('    function renderOperationalQueue(');
+    const end = html.indexOf('    async function approveOperationalQueue(', start);
+    assert.ok(start !== -1 && end !== -1);
+    function element() {
+      return {
+        children: [], style: {}, textContent: '',
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        setAttribute() {},
+        addEventListener(_type, listener) { this.click = listener; },
+        focus() {}, select() {}, remove() {}
+      };
+    }
+    const container = element();
+    const body = element();
+    let copied = '';
+    let fallback = false;
+    const context = {
+      currentAccountIsAdmin: true, adminCyclesSaving: false, approveOperationalQueue() {},
+      navigator: { clipboard: { writeText: async (value) => { copied = value; } } },
+      document: {
+        body, createElement: element, querySelector: () => container,
+        execCommand: () => { fallback = true; copied = body.children.at(-1).value; return true; }
+      },
+      setTimeout() {}
+    };
+    const render = vm.runInNewContext(`${html.slice(start, end)}; renderOperationalQueue`, context);
+    const key1 = 'chave-muito-longa-1234567890-abcdefghijklmnopqrstuvwxyz@example.test';
+    const users = [
+      { email: 'first@example.test', pixKey: { value: key1 } },
+      { email: 'second@example.test', pixKey: { value: 'segunda-chave' } },
+      { email: 'retro@example.test', pixKey: { value: 'chave-retro' } }
+    ];
+    for (const amount of [5, 10, 15]) {
+      const entries = [
+        { email: 'FIRST@example.test', unitValue: amount, stage: 'initial' },
+        { email: 'second@example.test', unitValue: amount, stage: 'initial' },
+        { email: 'retro@example.test', unitValue: amount, stage: 'retro' },
+        { email: 'second@example.test', unitValue: amount, stage: 'retro' }
+      ];
+      render(entries, amount, users);
+      const initial = container.children[1].children;
+      const retro = container.children[3].children;
+      assert.equal(initial[0].children[2].children[0].textContent, `Chave Pix: ${key1}`);
+      assert.equal(initial[0].children[2].children[3].textContent, `Valor a receber: R$ ${amount}`);
+      assert.equal(retro[0].children[2].children[3].textContent, `Valor a receber: R$ ${amount * 2}`);
+      assert.equal(initial[1].children.length, 2);
+      assert.equal(retro[1].children.length, 2);
+      const copyButton = initial[0].children[2].children[1];
+      assert.equal(copyButton.textContent, 'Copiar');
+      await copyButton.click();
+      assert.equal(copied, key1);
+      assert.equal(initial[0].children[2].children[2].textContent, ' Copiado');
+      context.navigator.clipboard.writeText = async () => { throw new Error('Permissão negada'); };
+      await copyButton.click();
+      assert.equal(fallback, true);
+      assert.equal(copied, key1);
+      context.document.execCommand = () => false;
+      await copyButton.click();
+      assert.match(initial[0].children[2].children[2].textContent, /Não foi possível copiar/);
+      context.document.execCommand = () => { fallback = true; copied = body.children.at(-1).value; return true; };
+      context.navigator.clipboard.writeText = async (value) => { copied = value; };
+      render(entries.slice(1), amount, users);
+      assert.equal(container.children[1].children[0].children[2].children[0].textContent, 'Chave Pix: segunda-chave');
+      render(entries.filter((entry) => entry.email !== 'retro@example.test'), amount, users);
+      assert.equal(container.children[3].children[0].children[2].children[0].textContent, 'Chave Pix: segunda-chave');
+      render(entries, amount, []);
+      assert.equal(container.children[1].children[0].children[2].children[0].textContent, 'Chave Pix: Não cadastrada');
+      assert.equal(container.children[1].children[0].children[2].children.length, 2);
+      context.currentAccountIsAdmin = false;
+      render(entries, amount, users);
+      assert.equal(container.children.length, 0);
+      context.currentAccountIsAdmin = true;
+    }
   }
 });
