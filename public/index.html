@@ -4052,7 +4052,32 @@ body:has(#withdrawal-screen:not([hidden])) .withdrawal-navigation button{color:#
               details.append(copy, status);
             }
             const value = document.createElement('div');
-            value.textContent = `Valor a receber: R$ ${entry.unitValue * (stage === 'retro' ? 2 : 1)}`;
+            let multiplier = 2;
+            if (stage === 'initial') {
+              const email = String(entry.email || '').trim().toLowerCase();
+              if (!email) throw new Error('Usuário da posição da fila inicial inválido.');
+              multiplier = entry.purchasedPositions;
+              if (multiplier === undefined || multiplier === null || multiplier === '') {
+                multiplier = positions.filter((position) =>
+                  String(position.email || '').trim().toLowerCase() === email).length;
+              }
+              if (!Number.isSafeInteger(multiplier) || multiplier < 1) {
+                throw new Error('Quantidade de posições da fila inicial inválida.');
+              }
+            } else {
+              const email = String(entry.email || '').trim().toLowerCase();
+              if (!email) throw new Error('Usuário da posição da retroalimentação inválido.');
+              let quantity = entry.purchasedPositions;
+              if (quantity === undefined || quantity === null || quantity === '') {
+                quantity = positions.filter((position) =>
+                  String(position.email || '').trim().toLowerCase() === email).length;
+              }
+              if (!Number.isSafeInteger(quantity) || quantity < 1) {
+                throw new Error('Quantidade de posições da retroalimentação inválida.');
+              }
+              multiplier = quantity * 2;
+            }
+            value.textContent = `Valor a receber: R$ ${entry.unitValue * multiplier}`;
             details.append(value);
             item.append(details);
           }

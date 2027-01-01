@@ -92,6 +92,7 @@ test('aprovação move somente o topo e credita a etapa inicial de R$ 5 uma vez'
     const initial = queue.filter((entry) => entry.unitValue === amount && entry.stage === 'initial');
     const retro = queue.filter((entry) => entry.unitValue === amount && entry.stage === 'retro');
     assert.equal(initial.length, 4);
+    assert.equal(initial[0].purchasedPositions, 2);
     assert.equal(retro.length, 1);
     assert.equal(initial[0].blocked, true);
     assert.equal(retro[0].blocked, true);
@@ -574,5 +575,59 @@ test('repasse aparece somente para o primeiro de cada etapa no painel ADM', asyn
       assert.equal(container.children.length, 0);
       context.currentAccountIsAdmin = true;
     }
+
+    const row = (email, stage = 'initial', extra = {}) => ({ email, unitValue: 5, stage, ...extra });
+    const displayedValue = (listIndex) => container.children[listIndex].children[0].children[2].children.at(-1).textContent;
+    for (const quantity of [1, 2, 3]) {
+      render([row('first@example.test', 'initial', { purchasedPositions: quantity }),
+        row('retro@example.test', 'retro', { purchasedPositions: quantity })], 5, users);
+      assert.equal(displayedValue(1), `Valor a receber: R$ ${5 * quantity}`);
+      assert.equal(displayedValue(3), `Valor a receber: R$ ${10 * quantity}`);
+      render([{ ...row('retro@example.test', 'retro', { purchasedPositions: quantity }), unitValue: 10 }], 10, users);
+      assert.equal(displayedValue(3), `Valor a receber: R$ ${20 * quantity}`);
+    }
+
+    const withoutQuantity = [
+      row(' FIRST@example.test '), row('second@example.test'), row('first@example.test'),
+      row('first@example.test'), row('first@example.test', 'retro'),
+      { ...row('first@example.test'), unitValue: 10 }
+    ];
+    for (const missing of [undefined, null, '']) {
+      withoutQuantity[0].purchasedPositions = missing;
+      render(withoutQuantity, 5, users);
+      assert.equal(displayedValue(1), 'Valor a receber: R$ 15');
+    }
+    render(withoutQuantity.slice(1), 5, users);
+    assert.equal(displayedValue(1), 'Valor a receber: R$ 5');
+    assert.equal(container.children[1].children[0].children[2].children[0].textContent, 'Chave Pix: segunda-chave');
+    assert.equal(container.children[1].children[1].children.length, 2);
+    assert.throws(() => render([row('first@example.test', 'initial', { purchasedPositions: 0 })], 5, users),
+      /Quantidade de posições da fila inicial inválida/);
+
+    const retroWithoutQuantity = [
+      row('first@example.test'),
+      row(' RETRO@example.test ', 'retro'),
+      row('second@example.test', 'retro'),
+      row('retro@example.test', 'retro'),
+      row('retro@example.test', 'retro'),
+      row('retro@example.test'),
+      { ...row('retro@example.test', 'retro'), unitValue: 10 }
+    ];
+    for (const missing of [undefined, null, '']) {
+      retroWithoutQuantity[1].purchasedPositions = missing;
+      render(retroWithoutQuantity, 5, users);
+      assert.equal(displayedValue(1), 'Valor a receber: R$ 5');
+      assert.equal(displayedValue(3), 'Valor a receber: R$ 30');
+      assert.equal(container.children[3].children[1].children.length, 2);
+    }
+    render(retroWithoutQuantity.filter((entry) => entry.email.trim().toLowerCase() !== 'retro@example.test'), 5, users);
+    assert.equal(displayedValue(3), 'Valor a receber: R$ 10');
+    const newHead = container.children[3].children[0].children[2];
+    assert.equal(newHead.children[0].textContent, 'Chave Pix: segunda-chave');
+    assert.equal(newHead.children[1].textContent, 'Copiar');
+    await newHead.children[1].click();
+    assert.equal(copied, 'segunda-chave');
+    assert.throws(() => render([row('retro@example.test', 'retro', { purchasedPositions: 0 })], 5, users),
+      /Quantidade de posições da retroalimentação inválida/);
   }
 });
